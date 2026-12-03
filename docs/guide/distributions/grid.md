@@ -37,6 +37,14 @@ The solve has three parts:
   which keep the number of iterations roughly constant in `N`.
 * **coarse to fine**: the solve starts on a 64 x 64 grid, then each level starts from the interpolated solution of the
   coarser one.
+* **contrasted targets**: a start that leaves cells far under their masses ( the Voronoi start on a contrasted image, a bad
+  `weights0` ), or a finest level that stalls far from the tolerance, goes through a width continuation: the target blurred,
+  then sharpened step by step. What still does not converge is solved again by the generic solver
+  ( `stats[ "grid_fallback" ]` says so ).
+* **the Newton step**: the same rule as the generic solver ( `Tuning( step = ... )`, `optimal` by default ): when a step was
+  cut, the first trial is the largest step that keeps every cell above the floor, each cell's mass followed along the
+  direction with its edges frozen; a refused trial then says where the next one goes ( where its emptied cells crossed the
+  floor, or the secant of the dual's slope ) instead of halving.
 
 The dedicated solver applies in 2D, to `N x N` grids with `N` a power of two and square cells, when the target lies on the
 box of the grid. The target can be uniform ( `Box` ), an `Image`, a `SumOfGaussians`, or any density sdot integrates on a

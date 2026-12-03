@@ -11,10 +11,11 @@
 #include <limits>
 #include <utility>
 #include "StencilTables.h"
+#include "GridDims.h"
 
 namespace sdot::grid {
 
-/// RING 1 OF A ROW BLOCK, IN REGISTERS ( 2D, unrolled, asimd ): the cells ( a, b0 .. b0 + B - 1 ) of an N x N grid, lanes along b,
+/// RING 1 OF A ROW BLOCK, IN REGISTERS ( 2D, unrolled, asimd ): the cells ( a, b0 .. b0 + B - 1 ) of an na x nb grid ( `Dims` ), lanes along b,
 /// what `StencilKernel<1>::row_block` computes ( vertex k between the directions k and k + 1, relative to the seed, edge k from
 /// vertex k - 1 to vertex k ), in the same operations, so the same values.
 ///
@@ -23,7 +24,7 @@ namespace sdot::grid {
 /// the right of a vector are `ext_lanes` of the vector before, the vector itself and the vector after ( `ROT` ), or unaligned loads
 /// ( `! ROT`, to compare ).
 ///
-/// `psi_pad`: psi padded by one cell of -inf ( `Evaluator::pad( 1 )` ), P = N + 2 columns. Outputs: the vertices, `ok[ k ]` the lanes
+/// `psi_pad`: psi padded by one cell of -inf ( `Evaluator::pad( 1 )` ), P = nb + 2 columns. Outputs: the vertices, `ok[ k ]` the lanes
 /// whose edge k has a seed ( bit x: cell b0 + x; not the box, not a seed out of the grid ), the area ( 2 x the signed area / 2 ).
 ///
 /// With an `Ext` ( the zone certificate ), while the vertices are still in registers: the box of each cell, the inversion test and the
@@ -39,7 +40,7 @@ struct Ring1Reg {
     using V = asimd::SimdVec<T,W>;
     using U = unsigned long long;
 
-    /// the extra outputs for the zone certificate. `p2`: psi padded by two cells of -inf ( `Evaluator::pad( 2 )` ), N + 4 columns
+    /// the extra outputs for the zone certificate. `p2`: psi padded by two cells of -inf ( `Evaluator::pad( 2 )` ), nb + 4 columns
     struct Ext {
         const T *p2;
         bool predict = true;                              // false: no prediction ( cut2, cuto stay 0: the caller predicts )
@@ -93,7 +94,7 @@ struct Ring1Reg {
 
     // one vector of W cells: L, C, R the psi of the rows a - 1, a, a + 1 at columns b - 1, b, b + 1 ( lane by lane )
     // ( `q`: with an `Ext`, the rows a - 2 .. a + 2 of `p2` at the column of the first lane of this vector )
-    [[gnu::always_inline]] static void cells( int N, int a, int bv, const V ( &L )[ 3 ], const V ( &C )[ 3 ], const V ( &R )[ 3 ],
+    [[gnu::always_inline]] static void cells( const Dims &g, int a, int bv, const V ( &L )[ 3 ], const V ( &C )[ 3 ], const V ( &R )[ 3 ],
                                               T ( &vx )[ D ][ B ], T ( &vy )[ D ][ B ], unsigned long long ( &ok )[ D ], T *ar, int j,
                                               Ext *ex = nullptr, const T *const *q = nullptr ) {
         const T inf = std::numeric_limits<T>::infinity();
@@ -107,7 +108,7 @@ struct Ring1Reg {
         }( std::make_integer_sequence<int,D>() );
         // the box ( it wins ties, as in `row_block` )
         const V bb = V::iota( T( bv ) );
-        const V hb[ 4 ] = { V( T( N ) - T( 0.5 ) - T( a ) ), V( T( a ) + T( 0.5 ) ), V( T( N ) - T( 0.5 ) ) - bb, bb + V( T( 0.5 ) ) };
+        const V hb[ 4 ] = { V( T( g.ha ) - T( 0.5 ) - T( a ) ), V( T( a ) + T( 0.5 ) ), V( T( g.hb ) - T( 0.5 ) ) - bb, bb + V( T( 0.5 ) ) };
         constexpr int bd[ 4 ] = { Tb::dir_px, Tb::dir_mx, Tb::dir_py, Tb::dir_my };
         const unsigned long long lanes = ( ( W == 64 ? ~0ull : ( 1ull << W ) - 1 ) ) << ( j * W );
         for( int q = 0; q < 4; ++q ) {
@@ -162,17 +163,17 @@ struct Ring1Reg {
         ex.cut2 |= U( asimd::to_bits( c2 > zero ) ) << ( j * W );
     }
 
-    /// the cells ( a, b0 .. b0 + B - 1 ); b0 + B <= N ( a shorter block: `block_tail` )
-    static void block( int N, const T *psi_pad, int a, int b0, T ( &vx )[ D ][ B ], T ( &vy )[ D ][ B ], unsigned long long ( &ok )[ D ], T *ar, Ext *ex = nullptr ) {
-        const int P = N + 2;
+    /// the cells ( a, b0 .. b0 + B - 1 ); b0 + B <= nb ( a shorter block: `block_tail` )
+    static void block( const Dims &g, const T *psi_pad, int a, int b0, T ( &vx )[ D ][ B ], T ( &vy )[ D ][ B ], unsigned long long ( &ok )[ D ], T *ar, Ext *ex = nullptr ) {
+        const int P = g.nb + 2;
         const T *r[ 3 ] = { psi_pad + size_t( a ) * P + b0 + 1, psi_pad + size_t( a + 1 ) * P + b0 + 1, psi_pad + size_t( a + 2 ) * P + b0 + 1 };
         for( int k = 0; k < D; ++k ) ok[ k ] = 0;
         if( ex ) {
-            const int P2 = N + 4;
+            const int P2 = g.nb + 4;
             const T *q[ 5 ];
             for( int d = 0; d < 5; ++d ) q[ d ] = ex->p2 + size_t( a + d ) * P2 + b0 + 2;
             ex->inv = ex->cut2 = 0; for( auto &c : ex->cuto ) c = 0;
-            rows( N, r, a, b0, vx, vy, ok, ar, ex, q );
+            rows( g, r, a, b0, vx, vy, ok, ar, ex, q );
         } else if constexpr ( ROT ) {
             // the vectors of the three rows roll: prev, cur, next; only next is loaded ( the halos: one scalar each end )
             V pv[ 3 ], cu[ 3 ], nx[ 3 ];
@@ -182,18 +183,18 @@ struct Ring1Reg {
                     for( int d = 0; d < 3; ++d ) nx[ d ] = j + 1 < NV ? V::load_unaligned( r[ d ] + ( j + 1 ) * W ) : V( r[ d ][ B ] );
                     V L[ 3 ], R[ 3 ];
                     for( int d = 0; d < 3; ++d ) { L[ d ] = asimd::ext_lanes( pv[ d ], cu[ d ], asimd::N<W-1>() ); R[ d ] = asimd::ext_lanes( cu[ d ], nx[ d ], asimd::N<1>() ); }
-                    cells( N, a, b0 + j * W, L, cu, R, vx, vy, ok, ar, j );
+                    cells( g, a, b0 + j * W, L, cu, R, vx, vy, ok, ar, j );
                     for( int d = 0; d < 3; ++d ) { pv[ d ] = cu[ d ]; cu[ d ] = nx[ d ]; }
                 }() ), ... );
             }( std::make_integer_sequence<int,NV>() );
         } else
-            rows( N, r, a, b0, vx, vy, ok, ar );
+            rows( g, r, a, b0, vx, vy, ok, ar );
     }
 
     /// a block of n < B cells at the end of a row: the three rows copied with their -inf padding ( lanes past n: -inf seeds )
-    static void block_tail( int N, const T *psi_pad, int a, int b0, int n, T ( &vx )[ D ][ B ], T ( &vy )[ D ][ B ], unsigned long long ( &ok )[ D ], T *ar, Ext *ex = nullptr ) {
+    static void block_tail( const Dims &g, const T *psi_pad, int a, int b0, int n, T ( &vx )[ D ][ B ], T ( &vy )[ D ][ B ], unsigned long long ( &ok )[ D ], T *ar, Ext *ex = nullptr ) {
         const T inf = std::numeric_limits<T>::infinity();
-        const int P = N + 2, S = B + 2 * W;
+        const int P = g.nb + 2, S = B + 2 * W;
         alignas( 64 ) T loc[ 3 * S ];
         for( int q = 0; q < 3 * S; ++q ) loc[ q ] = -inf;
         const T *r[ 3 ];
@@ -202,9 +203,9 @@ struct Ring1Reg {
             r[ d ] = loc + d * S + W;
         }
         for( int k = 0; k < D; ++k ) ok[ k ] = 0;
-        if( ! ex ) { rows( N, r, a, b0, vx, vy, ok, ar ); return; }
+        if( ! ex ) { rows( g, r, a, b0, vx, vy, ok, ar ); return; }
         // ( and the five rows of p2, padded the same way )
-        const int P2 = N + 4;
+        const int P2 = g.nb + 4;
         alignas( 64 ) T loc2[ 5 * S ];
         for( int q = 0; q < 5 * S; ++q ) loc2[ q ] = -inf;
         const T *q[ 5 ];
@@ -213,18 +214,18 @@ struct Ring1Reg {
             q[ d ] = loc2 + d * S + W;
         }
         ex->inv = ex->cut2 = 0; for( auto &c : ex->cuto ) c = 0;
-        rows( N, r, a, b0, vx, vy, ok, ar, ex, q );
+        rows( g, r, a, b0, vx, vy, ok, ar, ex, q );
     }
 
 private:
     // the cells of the block from the three rows ( pointers on the column of the first cell ), unaligned loads
-    static void rows( int N, const T *const ( &r )[ 3 ], int a, int b0, T ( &vx )[ D ][ B ], T ( &vy )[ D ][ B ], unsigned long long ( &ok )[ D ], T *ar,
+    static void rows( const Dims &g, const T *const ( &r )[ 3 ], int a, int b0, T ( &vx )[ D ][ B ], T ( &vy )[ D ][ B ], unsigned long long ( &ok )[ D ], T *ar,
                       Ext *ex = nullptr, const T *const *q = nullptr ) {
         [&]<int... j>( std::integer_sequence<int,j...> ) SDOT_INLINE_LAMBDA {
             ( ( [&]() SDOT_INLINE_LAMBDA {
                 V L[ 3 ], C[ 3 ], R[ 3 ];
                 for( int d = 0; d < 3; ++d ) { L[ d ] = V::load_unaligned( r[ d ] + j * W - 1 ); C[ d ] = V::load_unaligned( r[ d ] + j * W ); R[ d ] = V::load_unaligned( r[ d ] + j * W + 1 ); }
-                cells( N, a, b0 + j * W, L, C, R, vx, vy, ok, ar, j, ex, q );
+                cells( g, a, b0 + j * W, L, C, R, vx, vy, ok, ar, j, ex, q );
             }() ), ... );
         }( std::make_integer_sequence<int,NV>() );
     }

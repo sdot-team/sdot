@@ -25,7 +25,7 @@ HOW THE OPTIONS MAP onto the old ones ( more in `bench/README.md` ):
   `--residu log` + switch to lin ( the old default ) --residual=log ( the default ), --residual-switch=2
   `--residu lin`                                     --residual=lin
   `--residu puissance --puis p`                      --residual=power --residual-power=p
-  `--solver chol | amg | cg | mg`                    --linear-solver=cholesky | amg | cg | mg  ( `auto`: see Linear.cpp ); --amg-variant, --linear-tol
+  `--solver chol | amg | cg | mg`                    --linear-solver=cholesky | cg | mg  ( `auto` = mg: see Linear.cpp ); --linear-tol
   `--newton-tol 1e-6` ( relative )                   --rtol=1e-6 --tol=0
   `--newton-max`                                     --max-iter
   `--kernel double | float`                          --kernel=double | float  ( no `mixte` )
@@ -63,16 +63,16 @@ if p := bench( "newton",
                n             = Param( 0, help = "number of seeds ( 0: the case of the campaign: 1e5 for the uniform ones, the file's size otherwise )" ),
                threads       = Param( 0, help = "workers ( 0: all the cores, -1: the physical ones; the campaign: 8 )" ),
                pin           = Param( "yes", choices = [ "yes", "no", "env" ], help = "pin worker w to core w ( SDOT_PIN_THREADS ); `env`: leave the variable alone" ),
+               pool          = Param( "affine", choices = [ "claimed", "affine" ], help = "loom's thread pool: `affine` ( the default: worker w first runs its own virtual threads, then steals ), or `claimed` ( SDOT_AFFINE_THREADS=0: taken by the first free thread )" ),
                kernel        = Param( "double", choices = [ "double", "float", "mixed" ], help = "the kernel float type ( the campaign: double; mixed: the card's float then double )" ),
                step          = Param( "trials", choices = [ "trials", "limits", "auto" ], help = "trials = KMT damping ( the old base ), limits = the limits step ( 2D ), auto = the library's choice" ),
-               linear_solver = Param( "auto", choices = [ "auto", "cholesky", "amg", "cg", "mg" ], help = "the linear solver ( mg: the in-house multigrid, `sdotplan/Multigrid.h` )" ),
+               linear_solver = Param( "auto", choices = [ "auto", "cholesky", "cg", "mg" ], help = "the linear solver ( mg: the in-house multigrid, `sdotplan/Multigrid.h` )" ),
                residual      = Param( "log", choices = [ "log", "lin", "power" ], help = "the residual of the direction and of the merit: log + switch to lin ( the old default ), lin ( KMT ), power ( g_p )" ),
                residual_power = Param( 0.5, help = "the exponent p of `--residual=power` ( the old `--puis` )" ),
                residual_switch = Param( 2.0, help = "back to lin once max|a-nu|/nu <= this ( the old `--bascule-residu`; 0: never )" ),
                restart_factor = Param( 4.0, help = "TRIALS: the next trial starts from this times the last step ( the old KMT restarts from 1: use 1e9 )" ),
-               amg_variant   = Param( "auto", choices = [ "auto", "sa_spai0", "sa_gs", "rs_gs" ], help = "AMGCL: auto = aggregation + spai0 ( the old default )" ),
-               linear_tol    = Param( 0.0, help = "relative tolerance of the AMG / CG ( 0: 1e-6 for the AMG; the old `newton` default was 1e-10 )" ),
-               mg_pack       = Param( 0, help = "MG: seeds per aggregate, a power of two ( 0: 8 )" ),
+               linear_tol    = Param( 0.0, help = "relative tolerance of the MG / CG ( 0: 1e-6 for the MG; the old `newton` default was 1e-10 )" ),
+               mg_pack       = Param( 0, help = "card MG only: seeds per aggregate, a power of two" ),
                mg_recycle    = Param( -1, help = "MG: solutions kept for the start by projection ( -1: 2, 0: off )" ),
                mg_rebuild    = Param( 0, help = "MG: solves per hierarchy ( 0: 4 )" ),
                mg_stop       = Param( 0, help = "MG: coarsening stops under this many unknowns ( 0: 1000 )" ),
@@ -110,6 +110,9 @@ if p := bench( "newton",
     benchlib.set_device( p.device )                # BEFORE importing loom: the device is decided once
     benchlib.set_kernels( p.kernels )                 # BEFORE importing loom
     benchlib.set_threads( p.threads, p.pin )          # BEFORE the first kernel: the pool reads them once
+    if p.pool == "claimed":
+        import os
+        os.environ[ "SDOT_AFFINE_THREADS" ] = "0"
     benchlib.set_kernel_timing()                      # ( the card only: events around each launch, read once per library )
     if p.card_graphs == "no":
         import os
@@ -156,7 +159,7 @@ if p := bench( "newton",
                           aggregate = p.aggregate == "yes",
                           tuning = Tuning( step = p.step, linear_solver = p.linear_solver, mass_rtol = p.rtol,
                                            residual = p.residual, residual_power = p.residual_power, residual_switch = p.residual_switch,
-                                           restart_factor = p.restart_factor, amg_variant = p.amg_variant, linear_tol = p.linear_tol or None,
+                                           restart_factor = p.restart_factor, linear_tol = p.linear_tol or None,
                                            conv_start = ( p.conv_start or None ) if density else None,
                                            mg_pack = p.mg_pack or None, mg_recycle = None if p.mg_recycle < 0 else p.mg_recycle,
                                            mg_rebuild = p.mg_rebuild or None, mg_stop = p.mg_stop or None, mg_nu = p.mg_nu or None,
@@ -271,7 +274,7 @@ if p := bench( "newton",
     res_rel = st[ "residual" ] * n                    # max|a - nu| / nu, with nu = 1 / n
     p.results.update( benchlib.hardware() )
     p.results.update( n = n, dim = d, threads = benchlib.nb_threads(), kernel = p.kernel, step = p.step,
-                      residual = p.residual, linear_solver = p.linear_solver, amg_variant = p.amg_variant, linear_tol = p.linear_tol,
+                      residual = p.residual, linear_solver = p.linear_solver, linear_tol = p.linear_tol,
                       it_switch = st[ "it_switch" ], lin_nb_hierarchies = st[ "lin_nb_hierarchies" ], status = st[ "status" ],
                       converged = int( st[ "status" ] in ( "converged", "converged (aggregated)" ) ),
                       aggregate = p.aggregate, nb_clusters = st[ "nb_clusters" ], nb_aggregated = st[ "nb_aggregated" ], nb_duplicates = st[ "nb_duplicates" ],

@@ -88,7 +88,9 @@
 #include "Bounds.h"
 #include "Newton.h"
 #include "Report.h"
+#include "StartRules.h"
 #include "WarmRepair.h"
+#include <optional>
 
 namespace sdot {
 namespace sdotplan {
@@ -378,10 +380,20 @@ void solve( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom,
         if ( min_mass( a0 ) > min_mass( a ) ) { w.swap( w0 ); a.swap( a0 ); fa.swap( fa0 ); start = START_VORONOI; }
         else newton.bal.set_weights( w );
     }
-    if constexpr ( DECAYED_TYPE_OF( pd.box_min )::is_valid ) {
-        if ( ! sink && min_mass( a ) <= 0 && ! ( given && o.keep_start ) ) {   // seeds outside the domain: the similarity
+    // SEEDS OUTSIDE THE SUPPORT ( outside the domain, in a hole, beyond the convex zone of the density ): the similarity packs the
+    // cloud into a box inside the support ( `start_box_in`, the target's inscribed box, else the box of the domain ), where every cell
+    // holds a neighbourhood of its seed, hence mass. Tried on an EMPTY cell, and on a cell under the threshold of AUTO when no blur
+    // can bring it mass ( a distribution without `Convolved`, AUTO off ); kept when it does better: a larger smallest mass, or as
+    // large with fewer cells under the threshold. Any domain: without a box, the inscribed box alone
+    {
+        constexpr bool has_box = DECAYED_TYPE_OF( pd.box_min )::is_valid;
+        const SimilarityRule rule{ o.continuation_threshold * nu_min, ! ground && o.continuation == SolverOptions::AUTO && Convolved<Dist>::possible };
+        const double small = rule.small;
+        const bool boxed = has_box || double( start_box_in( 0 ) ) > 0;
+        if ( boxed && ! sink && rule.tried( min_mass( a ) ) && ! ( given && o.keep_start ) ) {
             double lo[ D ], hi[ D ];
-            for ( int d = 0; d < D; ++d ) { lo[ d ] = double( pd.box_min( d ) ); hi[ d ] = double( pd.box_max( d ) ); }
+            if constexpr ( has_box )
+                for ( int d = 0; d < D; ++d ) { lo[ d ] = double( pd.box_min( d ) ); hi[ d ] = double( pd.box_max( d ) ); }
             if ( double( start_box_in( 0 ) ) > 0 )       // the density is not positive on all the domain: its inscribed box
                 for ( int d = 0; d < D; ++d ) { lo[ d ] = double( start_box_in( 1 + d ) ); hi[ d ] = double( start_box_in( 1 + D + d ) ); }
             std::vector<double> w1, a1;
@@ -390,7 +402,25 @@ void solve( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom,
             as_unknowns( w1, false );
             newton.measures_and_facets( w1, a1, fa1 );
             raised( w1, a1, fa1 );
-            if ( min_mass( a1 ) > min_mass( a ) ) { w.swap( w1 ); a.swap( a1 ); fa.swap( fa1 ); start = START_SIMILARITY; }
+            auto nb_small = [&]( const std::vector<double> &m ) {
+                SI r = 0;
+                for ( PI i = 0; i < m.size(); ++i ) r += ! newton.agg.is_dup( i ) && m[ i ] < small;
+                return r;
+            };
+            double m0 = min_mass( a ), m1 = min_mass( a1 );
+            // ( a tie with a blur: the two starts judged on the WIDEST stage, where the continuation would start -- seeds outside
+            //   the convex envelope of a mesh have no mass at any width from the Voronoi, and some from the similarity in it )
+            if ( rule.wide_tie( m1, m0 ) ) {
+                std::vector<double> aw;
+                std::vector<Facet> fw;
+                bal.dist = &conv.at( s0 );
+                newton.measures_and_facets( w, aw, fw );
+                m0 = min_mass( aw );
+                newton.measures_and_facets( w1, aw, fw );
+                m1 = min_mass( aw );
+                bal.dist = &conv.at( s_current );
+            }
+            if ( SimilarityRule::kept( m1, m0, nb_small( a1 ), nb_small( a ) ) ) { w.swap( w1 ); a.swap( a1 ); fa.swap( fa1 ); start = START_SIMILARITY; }
             else newton.bal.set_weights( w );
         }
     }
@@ -453,6 +483,7 @@ void solve( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom,
     // one stage: Newton at `s_current`, from `w`, whose measures at `s_current` are `a`, `fa`; what it leaves is in `newton`
     PI nb_stages = 0;
     double last_surprise = -1, last_t_surprise = 0;     // ( the surprise of the last stage's first step, `Newton.h` )
+    bool far_stagnated = false;                         // ( the last stage stagnated far from the tolerance: `NewtonRules.h::far_stagnation` )
     auto run_stage = [&]( int nb_planned ) {
         // the target mass, at the scale of what the domain contains of THIS density
         std::vector<double> nu_s = nu;
@@ -464,6 +495,7 @@ void solve( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom,
         newton.nu = nu_s;
         newton.a = a;
         newton.fa = fa;
+        newton.o.crush_residual = crush_of_stage( o.newton.crush_residual, nb_planned );   // ( off in a width continuation: `NewtonRules.h` )
         if ( o.newton.trace && nb_planned > 0 )
             std::printf( "  stage %d / %d : s = %.4e, domain mass %.6f, smallest mass %.3e\n",
                          int( nb_stages + 1 ), nb_planned, s_current, domain_mass, minimum( a ) );
@@ -471,20 +503,35 @@ void solve( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom,
             std::printf( "  stage %d ( adaptive ) : s = %.4e, domain mass %.6f, smallest mass %.3e\n",
                          int( nb_stages + 1 ), s_current, domain_mass, minimum( a ) );
 
-        // the step by the limits ( 2D ): the pass is plugged into Newton when it is requested
+        // the passes of the step along the direction, plugged into Newton when the step asks for them: the limits ( 2D, `Bounds2D` ),
+        // the crossings of the floor ( any dimension, `BoundsForward`: SEARCH, OPTIMAL )
+        using Bal = DECAYED_TYPE_OF( bal );
+        const int step_kind = o.newton.step;
+        LocalBounds ll;
+        std::optional<BoundsForward<Bal>> fwd;
+        if constexpr ( BoundsForward<Bal>::possible ) {
+            if ( step_kind == NewtonOptions::SEARCH || step_kind == NewtonOptions::OPTIMAL ) {
+                fwd.emplace( bal );
+                ll.crossing = [&]( const std::vector<double> &W, const std::vector<double> &Dd, const std::vector<double> &A, const std::vector<double> &B,
+                                   const std::vector<SI> *cells, double horizon, double eps, const Laplacian &L, SI &nb_cells ) {
+                    return fwd->crossing( W, Dd, A, B, cells, horizon, eps, L, nb_cells );
+                };
+            }
+        }
         if constexpr ( D == 2 && ! ground ) {
-            Bounds2D<decltype( bal )> lim( bal );
-            LocalBounds ll;
+            Bounds2D<Bal> lim( bal );
             ll.alpha_min = [&]( const std::vector<double> &W, const std::vector<double> &Dd, const std::vector<SI> &bad_cells,
                                 double horizon, double eps, const Laplacian &L, SI &nb_cells ) {
+                bal.ensure_majorants();                  // ( the limits walk the tree at `w + alpha d`: the majorants of `w` plus those of `d` )
                 return lim.alpha_min( W, Dd, bad_cells, horizon, eps, L, nb_cells );
             };
-            if ( o.newton.step == NewtonOptions::LIMITS )
-                newton.bounds = &ll;
+            newton.bounds = step_kind == NewtonOptions::LIMITS || ll.crossing ? &ll : nullptr;
             newton.solves( w, true );
-            newton.bounds = nullptr;
-        } else
+        } else {
+            newton.bounds = ll.crossing ? &ll : nullptr;
             newton.solves( w, true );
+        }
+        newton.bounds = nullptr;
 
         // its counters ( a stage tried and abandoned costs as much as an accepted one )
         nb_steps_before = nb_steps > 0 ? int( double( hist.rows( nb_steps - 1, int( H_STEP ) ) ) ) + 1 : 0;
@@ -500,6 +547,10 @@ void solve( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom,
         total.residual = newton.st.residual;
         ++nb_stages;
         const bool ok = newton.st.status == NewtonStats::CONVERGED || newton.st.status == NewtonStats::STAGNATION;
+        far_stagnated = newton.st.status == NewtonStats::STAGNATION &&
+                        far_stagnation( newton.st.residual, newton.st.residual_rel, newton.o.tol_abs, newton.o.tol_rel );
+        if ( o.newton.trace && far_stagnated )
+            std::printf( "  stagnation far from the tolerance ( max|a-nu| %.3e, relative %.3e )\n", newton.st.residual, newton.st.residual_rel );
         last_surprise = newton.st.surprise;
         last_t_surprise = newton.st.t_surprise;
         newton.st = NewtonStats{};
@@ -696,11 +747,30 @@ void solve( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom,
             if ( total.status == NewtonStats::LINEAR_FAILURE )
                 break;
         }
-        if ( ! ok && can_continue ) {                   // AUTO, the plain Newton failed: the continuation, from the same start
+        // AUTO, the plain Newton failed -- or STAGNATED FAR from the tolerance ( `NewtonRules.h::far_stagnation`: stuck early, not at the
+        // floor of the doubles ): the continuation, from the same start
+        if ( ( ! ok || far_stagnated ) && can_continue ) {
             if ( o.newton.trace ) std::printf( "  the plain Newton did not converge: width continuation from the start\n" );
+            // ( a stagnated plain Newton is kept if the continuation does no better: it is on the density itself )
+            const bool keep_plain = ok;
+            std::vector<double> w_plain, a_plain;
+            std::vector<Facet> fa_plain;
+            const NewtonStats st_plain = total;
+            if ( keep_plain ) { w_plain = w; a_plain = a; fa_plain = fa; }
             w = w_start;
             enter_continuation();
             run_adaptive();
+            if ( keep_plain && total.status != NewtonStats::CONVERGED && ( s_current > 0 || ! ( total.residual < st_plain.residual ) ) ) {
+                if ( o.newton.trace ) std::printf( "  ( the continuation does no better: the stagnated plain Newton is kept )\n" );
+                w.swap( w_plain );
+                a.swap( a_plain );
+                fa.swap( fa_plain );
+                s_current = 0;
+                bal.dist = &conv.at( 0 );
+                newton.bal.set_weights( w );
+                total.status = st_plain.status;
+                total.residual = st_plain.residual;
+            }
         }
     } else
         run_adaptive();

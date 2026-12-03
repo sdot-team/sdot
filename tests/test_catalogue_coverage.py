@@ -20,7 +20,7 @@ if test( "sizes_the_catalogue_was_not_built_with_are_served_by_it" ):
 
     tag = loom.resolved_device().current_catalogue_tag()
     if tag not in loom_catalogue.registered_tags():
-        skip( f"no catalogue for { tag } here", hint = "python -m sdot.catalogue builds one" )
+        skip( f"no catalogue for { tag } here", hint = "python -m sdot.catalogue builds one, SDOT_CATALOGUE_DIR=$( python -m loom.compilation.cli catalogue sdot ) serves it" )
     if loom.resolved_framework().module_name == "jax" and not loom_catalogue.serves_jax_kernels( tag ):
         skip( f"the Jax kernels of the catalogue for { tag } are not for this jaxlib", hint = "python -m sdot.catalogue rebuilds it" )
 

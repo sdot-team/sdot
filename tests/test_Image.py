@@ -140,3 +140,43 @@ if test( "polynomial_continuation" ):
             for cont in ( "auto", "always" ):
                 sol = OtProblem( SumOfDiracs( pos ), target ).solve( Iterative( continuation = cont ) )
                 assert sol.converged, ( d, p, cont, sol.stats[ "status" ] )
+
+
+if test( "the_inscribed_box_is_a_cube_of_positive_pixels" ):
+    # where the similarity start packs the seeds ( `Image.inscribed_box` ): a cube of positive pixels, the largest one; `None` when
+    # every pixel is positive ( the box of the domain is right then )
+    import numpy
+    from sdot.distributions.Image import Image
+    v = numpy.zeros( ( 32, 32 ) )
+    v[ :12, : ] = 1
+    lo, hi = Image( values = v, frame = [ 1.0, 1.0 ] ).inscribed_box()
+    assert lo[ 0 ] >= 0 and hi[ 0 ] <= 12 / 32 and numpy.allclose( hi - lo, 12 / 32 ), ( lo, hi )
+    v = numpy.zeros( ( 32, 32 ) )
+    v[ 4:28, 4:28 ] = 1
+    v[ 10:22, 10:22 ] = 0                                  # ( a square ring: the largest cube is 6 pixels in one of its sides )
+    lo, hi = Image( values = v, frame = [ 1.0, 1.0 ], origin = [ 1.0, 2.0 ] ).inscribed_box()
+    assert numpy.allclose( hi - lo, 6 / 32 ), ( lo, hi )
+    assert Image( values = numpy.ones( ( 4, 4 ) ), frame = [ 1.0, 1.0 ] ).inscribed_box() is None
+
+
+if test( "seeds_outside_the_support_of_an_image_converge" ):
+    # seeds where the image is black, or outside its box altogether: the Voronoi start leaves their cells empty at every width of the
+    # blur ( a power cell of no volume in the support ). The similarity start packs them into the largest cube of positive pixels,
+    # where each cell has mass, and the solve converges
+    import numpy
+    from loom.testing import need
+    # ( the CPU: the card's similarity start, `gpu/Newton2D.cuh`, keeps the old rule )
+    need( "cpu" )
+    from sdot.OtProblem import Iterative, OtProblem
+    from sdot.distributions.Image import Image
+    from sdot.distributions.SumOfDiracs import SumOfDiracs
+    rng = numpy.random.default_rng( 3 )
+    v = numpy.zeros( ( 32, 32 ) )
+    v[ :12, : ] = 1                                        # ( the support: x < 0.375 )
+    img = Image( values = v, frame = [ 1.0, 1.0 ] )
+    n = 100
+    for name, x in ( ( "black part", rng.uniform( 0.6, 0.95, n ) ), ( "outside the box", rng.uniform( 1.5, 2.5, n ) ) ):
+        pos = numpy.c_[ x, rng.uniform( 0.05, 0.95, n ) ]
+        plan = OtProblem( SumOfDiracs( pos ), img ).solve( Iterative() )
+        m = numpy.asarray( plan.cell_masses ).reshape( -1 )
+        assert plan.converged and numpy.abs( m * n - 1 ).max() < 1e-5, ( name, plan.stats[ "status" ], plan.stats[ "start" ] )

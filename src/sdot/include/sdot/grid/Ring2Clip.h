@@ -6,6 +6,7 @@
 #include <limits>
 #include <utility>
 #include "StencilTables.h"
+#include "GridDims.h"
 
 namespace sdot::grid {
 
@@ -49,9 +50,9 @@ struct Ring2Clip {
         return -1;
     }
 
-    /// the cells of `pd`, `p2`: psi padded by two cells of -inf ( N + 4 columns ). `empty`: bit x, the cell x is empty ( every slot cut )
-    static void cells_verts( int N, const T *p2, const Pending &pd, T ( &vx )[ D ][ B ], T ( &vy )[ D ][ B ], signed char ( &own )[ D ][ B ], T *ar, U &empty ) {
-        const int P2 = N + 4, n = pd.n;
+    /// the cells of `pd`, `p2`: psi padded by two cells of -inf ( nb + 4 columns ). `empty`: bit x, the cell x is empty ( every slot cut )
+    static void cells_verts( const Dims &g, const T *p2, const Pending &pd, T ( &vx )[ D ][ B ], T ( &vy )[ D ][ B ], signed char ( &own )[ D ][ B ], T *ar, U &empty ) {
+        const int N = g.nb, P2 = N + 4, n = pd.n;
         alignas( 64 ) T pi[ B ], pj[ 16 ][ B ];
         for( int x = 0; x < B; ++x ) {
             const int c = pd.cl[ x < n ? x : n - 1 ];

@@ -12,6 +12,7 @@
 #include <limits>
 #include <utility>
 #include "StencilTables.h"
+#include "GridDims.h"
 
 namespace sdot::grid {
 
@@ -23,7 +24,7 @@ namespace sdot::grid {
 /// h ( exact: an optimal LP basis has 2 elements ), ht_k = min( h_k, lam h_j + mu h_l over the 21 pairs around k ), the vertices from
 /// consecutive ht, the area.
 ///
-/// The cells come as a list ( flat indices a * N + b, 1 <= n <= B, lanes past n repeat the last cell ): psi gathered per lane once.
+/// The cells come as a list ( flat indices a * nb + b, 1 <= n <= B, lanes past n repeat the last cell ): psi gathered per lane once.
 ///
 /// ( `GATHER`: the psi by AVX2 gathers rather than copied lane by lane; `TIGHT`: 1 the 21 pairs, 0 no tightening ( to time it apart ),
 /// 100 + P: P sweeps on the neighbours only ( ht_k = min( ht_k, lam ht_{k-1} + mu ht_{k+1} ), in place ), 200 + S: the pairs of span
@@ -114,14 +115,14 @@ struct Ring2Reg {
     // the seeds of each direction ( 1 or 2 ), in the order of the table ( a later one wins only if strictly smaller, as in `K2` )
     static constexpr int seed( int d, int r ) { for( int q = 0; q < NO; ++q ) if( Tb::off_dir[ q ] == d && r-- == 0 ) return q; return -1; }
 
-    /// `psi_pad`: psi padded by two cells of -inf ( N + 4 columns ). Outputs as `StencilKernel<2>::cells_verts`
+    /// `psi_pad`: psi padded by two cells of -inf ( nb + 4 columns ). Outputs as `StencilKernel<2>::cells_verts`
     ///
     /// ( registers: the 16 h stay live through the tightening; the owners leave as bit masks at once, decoded at the end, and the psi
     /// come by gathers, so that the 16 ymm of AVX2 hold the h and the running min )
-    static void cells_verts( int N, const T *psi_pad, const int *cells, int n, T ( &vx )[ D ][ B ], T ( &vy )[ D ][ B ], signed char ( &own )[ D ][ B ], T *ar ) {
+    static void cells_verts( const Dims &g, const T *psi_pad, const int *cells, int n, T ( &vx )[ D ][ B ], T ( &vy )[ D ][ B ], signed char ( &own )[ D ][ B ], T *ar ) {
         using VI = asimd::SimdVec<int,W>;
         using U = unsigned long long;
-        const int P = N + 4;
+        const int N = g.nb, P = N + 4;
         alignas( 64 ) int base[ B ];
         alignas( 64 ) T ca[ B ], cb[ B ], pi[ GATHER ? 1 : B ], pj[ GATHER ? 1 : NO ][ GATHER ? 1 : B ];
         for( int x = 0; x < B; ++x ) {
@@ -162,8 +163,8 @@ struct Ring2Reg {
                 }() ), ... );
             }( std::make_integer_sequence<int,D>() );
             // the box ( it wins ties )
-            const V a = V::load_aligned( ca + o ), b = V::load_aligned( cb + o ), hi( T( N ) - T( 0.5 ) );
-            const V hb[ 4 ] = { hi - a, a + half, hi - b, b + half };
+            const V a = V::load_aligned( ca + o ), b = V::load_aligned( cb + o ), hia( T( g.ha ) - T( 0.5 ) ), hib( T( g.hb ) - T( 0.5 ) );
+            const V hb[ 4 ] = { hia - a, a + half, hib - b, b + half };
             constexpr int bd[ 4 ] = { Tb::dir_px, Tb::dir_mx, Tb::dir_py, Tb::dir_my };
             for( int q = 0; q < 4; ++q ) {
                 fin[ bd[ q ] ] &= ~( U( ( 1ull << W ) - 1 ) << o ) | ( U( asimd::to_bits( hb[ q ] > h[ bd[ q ] ] ) ) << o );

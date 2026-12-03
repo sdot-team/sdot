@@ -764,3 +764,57 @@ if test( "exact_grids_on_a_torus" ):
                     mz = numpy.asarray( pd.measures ).reshape( -1 ) * m ** d
                     assert numpy.abs( mz - 1 ).max() < tol, ( kd, d, m, acc, numpy.flatnonzero( numpy.abs( mz - 1 ) >= tol ) )
     set_kernel_dtype( "FP64" )
+
+
+if test( "periodic_contrasted_image_goes_through_the_wrapped_blur" ):
+    # a periodic image of strong contrast ( two narrow bumps, one across the border of the period, on a background 1e-4 ): the plain
+    # Newton stops at its iteration limit; the continuation of the periodic image ( `Convolved<PeriodicDist>`, blurred around the
+    # torus: `Convolved<Image>::wrap_axes` ) converges
+    import numpy
+    from loom.testing import need
+    # ( the CPU: the card refuses a periodic image, and its similarity start keeps the old rule )
+    need( "cpu" )
+    from sdot.OtProblem import Iterative, OtProblem
+    from sdot.distributions.Image import Image
+    from sdot.distributions.SumOfDiracs import SumOfDiracs
+    x = ( numpy.arange( 64 ) + 0.5 ) / 64
+    X, Y = numpy.meshgrid( x, x, indexing = "ij" )
+    def bump( cx, cy, s ):                                 # ( periodic: the nearest copy of the centre )
+        dx, dy = ( X - cx + 0.5 ) % 1 - 0.5, ( Y - cy + 0.5 ) % 1 - 0.5
+        return numpy.exp( - ( dx ** 2 + dy ** 2 ) / s )
+    img = Image( values = 1e-4 + bump( 0.3, 0.7, 0.002 ) + 0.5 * bump( 0.97, 0.05, 0.001 ), frame = [ 1.0, 1.0 ] )
+    n = 200
+    pos = numpy.random.default_rng( 0 ).uniform( 0, 1, ( n, 2 ) )
+    # ( the step of the KMT trials: the CPU's default step, `optimal`, goes through this one without the continuation -- the wrapped
+    #   blur is what is tested here )
+    from sdot.OtProblem import Tuning
+    plain = OtProblem( SumOfDiracs( pos ), img, periodicity = True ).solve( Iterative( continuation = "never", on_failure = "ignore", tuning = Tuning( step = "trials" ) ) )
+    assert not plain.converged, plain.stats[ "status" ]
+    plan = OtProblem( SumOfDiracs( pos ), img, periodicity = True ).solve( Iterative( tuning = Tuning( step = "trials" ) ) )
+    m = numpy.asarray( plan.cell_masses ).reshape( -1 )
+    assert plan.converged and numpy.abs( m * n - 1 ).max() < 1e-5, ( plan.stats[ "status" ], numpy.abs( m * n - 1 ).max() )
+
+
+if test( "periodic_polynomial_image_goes_through_the_wrapped_blur" ):
+    # the same two bumps on a background 1e-4, as an image of degree 1 ( P1 Bernstein coefficients ): its blur ( `Convolved<Image>`
+    # of a polynomial image, a coarse Bernstein-Schoenberg ) goes AROUND the torus too ( `wrap_axes` ); the whole ladder of widths
+    # ( `continuation = "always"` ) converges stage by stage. CPU: the card takes no periodic image of degree 1
+    from loom.testing import need
+    need( "cpu" )
+    import numpy
+    from sdot.OtProblem import Iterative, OtProblem
+    from sdot.distributions.Image import Image
+    from sdot.distributions.SumOfDiracs import SumOfDiracs
+    from sdot.distributions._bernstein import from_function
+    def rho( x ):
+        def bump( cx, cy, s ):
+            dx, dy = ( x[ :, 0 ] - cx + 0.5 ) % 1 - 0.5, ( x[ :, 1 ] - cy + 0.5 ) % 1 - 0.5
+            return numpy.exp( - ( dx ** 2 + dy ** 2 ) / s )
+        return 1e-4 + bump( 0.3, 0.7, 0.002 ) + 0.5 * bump( 0.97, 0.05, 0.001 )
+    img = Image( from_function( rho, ( 48, 48 ), 1 ), degree = 1 )
+    n = 200
+    pos = numpy.random.default_rng( 0 ).uniform( 0, 1, ( n, 2 ) )
+    plan = OtProblem( SumOfDiracs( pos ), img, periodicity = True ).solve( Iterative( continuation = "always" ) )
+    m = numpy.asarray( plan.cell_masses ).reshape( -1 )
+    assert plan.converged and numpy.abs( m * n - 1 ).max() < 1e-5, ( plan.stats[ "status" ], numpy.abs( m * n - 1 ).max() )
+    assert plan.stats[ "nb_continuation_steps" ] >= 4, plan.stats

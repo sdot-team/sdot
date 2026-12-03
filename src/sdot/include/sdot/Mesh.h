@@ -637,3 +637,6 @@ struct Mesh {
 };
 
 } // namespace sdot
+
+// its convolved density, for the transport solver ( `sdotplan/Convolved.h`, `sdotplan/convolved/Mesh.h` )
+#include "sdotplan/convolved/Mesh.h"

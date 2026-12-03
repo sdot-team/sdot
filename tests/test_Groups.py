@@ -85,6 +85,40 @@ if test( "auto_groups_the_seeds_the_doubles_cannot_separate" ):
     assert PowerDiagram( pos, boundaries = box_half_spaces( [ 0, 0 ], [ 1, 1 ] ), groups = "auto" ).groups is None
 
 
+if test( "the_bounded_joins_find_the_tree_of_the_exact_ones" ):
+    import numpy
+    from sdot import groups as G
+    # `find_groups` on clouds whose near neighbours have large components ( lines of seeds, isolated clusters, clusters of
+    # clusters, with duplicates ): the joins between components found up to a bound only, and exactly beyond it when an aggregate
+    # needs them ( `groups._connect`, a sample of 4 points per component ), give the tree of the exact spanning tree ( the
+    # reference: `_BOUNDED = False` )
+    rng = numpy.random.default_rng( 7 )
+    n = 6000
+    ctr = rng.uniform( 0, 1, ( 30, 1, 2 ) )
+    blobs = ( ctr + 1e-5 * rng.standard_normal( ( 30, 60, 2 ) ) ).reshape( -1, 2 )
+    clouds = {
+        "lines": numpy.stack( [ rng.uniform( 0, 1, n ), ( rng.integers( 0, 16, n ) + 0.5 ) / 16 + 1e-4 * rng.standard_normal( n ) ], -1 ),
+        "isolated clusters": numpy.r_[ blobs, blobs[ ::9 ] ],
+        "clusters of clusters": ( ( ctr + 1e-3 * rng.standard_normal( ( 30, 4, 2 ) ) )[ :, :, None ] + 1e-7 * rng.standard_normal( ( 30, 4, 15, 2 ) ) ).reshape( -1, 2 ),
+        "lines 3d": numpy.stack( [ rng.uniform( 0, 1, n ), ( rng.integers( 0, 4, n ) + 0.5 ) / 4 + 1e-4 * rng.standard_normal( n ),
+                                   ( rng.integers( 0, 4, n ) + 0.5 ) / 4 + 1e-4 * rng.standard_normal( n ) ], -1 ),
+    }
+    clouds[ "lines and pairs" ] = numpy.r_[ clouds[ "lines" ], clouds[ "lines" ][ :20 ] + 1e-9 ]
+    old = G._SAMPLE
+    try:
+        for name, pos in clouds.items():
+            G._BOUNDED = False
+            ref = G.find_groups( pos )
+            G._BOUNDED, G._SAMPLE = True, 4
+            got = G.find_groups( pos )
+            assert ( ref is None ) == ( got is None ), name
+            if ref is not None:
+                for f in ( "parent", "agg_parent", "center", "scale", "outer", "dirs" ):
+                    assert numpy.array_equal( getattr( ref, f ), getattr( got, f ) ), ( name, f )
+    finally:
+        G._SAMPLE, G._BOUNDED = old, True
+
+
 if test( "the_kernel_cuts_the_groups_as_the_oracle" ):
     import numpy
     from loom.testing import need
@@ -264,9 +298,11 @@ if test( "groups_run_under_jit_and_refuse_what_they_cannot_read" ):
     # `"auto"` reads the positions: not under a trace
     with pytest.raises( ValueError, match = "readable" ):
         jax.jit( lambda p: PowerDiagram( p, w, boundaries = bnd, groups = "auto" ).measures.raw )( jnp.asarray( pos ) )
-    # not with a periodicity yet
-    with pytest.raises( NotImplementedError, match = "periodicity" ):
-        PowerDiagram( pos, w, boundaries = bnd, groups = g, periodicity = True )
+    # with a periodicity: the members tile the cell of their site ( the diagram without the duplicate )
+    from sdot.distributions.Box import Box
+    per = numpy.asarray( PowerDiagram( pos, w, distribution = Box( nb_dims = 2 ), groups = g, periodicity = True, kernel_dtype = "FP64" ).measures ).reshape( -1 )
+    ref = numpy.asarray( PowerDiagram( pos[ 1: ], w[ 1: ], distribution = Box( nb_dims = 2 ), periodicity = True, kernel_dtype = "FP64" ).measures ).reshape( -1 )
+    assert abs( per[ :2 ].sum() - ref[ 0 ] ) < 1e-14 and numpy.abs( per[ 2: ] - ref[ 1: ] ).max() < 1e-14 and ( per[ :2 ] > 0 ).all()
     # an exact duplicate outside the group of its position
     from sdot.groups import Groups
     with pytest.raises( ValueError, match = "same position" ):
@@ -308,3 +344,182 @@ if test( "the_frozen_levels_read_the_backend_rows" ):
         sv[ mem ], av[ : ] = rng.normal( size = len( mem ) ), rng.normal( size = g.nb_aggregates )
         x = ref.slots_of( w, sv, av )
         assert numpy.abs( numpy.asarray( jax.jit( lambda w, s, a: ref.slots_of( w, s, a ) )( *[ jnp.asarray( v ) for v in ( w, sv, av ) ] ) ) - x ).max() < 1e-15, name
+
+
+def _twin_clouds( seed = 3, n = 200 ):
+    """`{ name: positions }` in the unit square: an exact pair and an exact triple, or two pairs `1e-12` apart"""
+    rng = numpy.random.default_rng( seed )
+    base = rng.uniform( 0.05, 0.95, size = ( n, 2 ) )
+    dup, near = base.copy(), base.copy()
+    dup[ 1 ] = dup[ 0 ]
+    dup[ [ 7, 9 ] ] = dup[ 4 ]
+    near[ 1 ] = near[ 0 ] + 1e-12
+    near[ 9 ] = near[ 4 ] + numpy.array( [ 1e-12, -2e-12 ] )
+    return { "exact duplicates": dup, "pairs at 1e-12": near }
+
+
+def _on_card():
+    import loom
+    return bool( getattr( loom.resolved_device(), "is_cuda_gpu", False ) )
+
+
+if test( "a_sink_splits_the_twins_in_the_solve" ):
+    import numpy
+    from sdot.OtProblem import Iterative, OtProblem
+    from sdot.distributions.Box import Box
+    from sdot.distributions.SumOfDiracs import SumOfDiracs
+    # partial transport ( a sink ): the tree of aggregates gives every twin its own mass, as without a sink -- on the CPU ( the
+    # sink its node 0 ) as on the card ( the sink one more unknown of the host's blocks, `gpu/Newton2D.cuh` )
+    for name, pos in _twin_clouds().items():
+        n, tm = len( pos ), 0.5
+        pb = OtProblem( SumOfDiracs( pos, target_mass = tm ), Box( nb_dims = 2 ) )
+        p = pb.solve( Iterative( tol = 1e-11 ) )
+        assert p.converged, ( name, p.stats[ "status" ] )
+        m = numpy.asarray( p.cell_masses ).reshape( -1 )
+        assert numpy.abs( m - tm / n ).max() < 1e-11, ( name, numpy.abs( m - tm / n ).max() )      # ( the tolerance; the floor: ~1e-9 )
+        assert "groups" in p.stats[ "groups" ], p.stats[ "groups" ]
+        # ... and each member at its own mass when the masses differ
+        nu = numpy.linspace( 1, 2, n )
+        p = OtProblem( SumOfDiracs( pos, nu, target_mass = tm ), Box( nb_dims = 2 ) ).solve( Iterative( tol = 1e-11 ) )
+        assert p.converged, ( name, "masses", p.stats[ "status" ] )
+        want = tm * nu / nu.sum()
+        err = numpy.abs( numpy.asarray( p.cell_masses ).reshape( -1 ) - want ).max()
+        assert err < 1e-11, ( name, "masses", err )
+
+
+if test( "a_periodicity_splits_the_twins" ):
+    import numpy
+    from sdot.OtProblem import Iterative, OtProblem
+    from sdot.distributions.Box import Box
+    from sdot.distributions.SumOfDiracs import SumOfDiracs
+    # a torus: the tree of the folded seeds ( their images are ordinary seeds for the members ), every twin its own mass -- the
+    # duplicates were given 0 and twice the mass, the pairs left at the floor of the doubles ( ~1e-6 )
+    for name, pos in _twin_clouds().items():
+        for tm in ( None, 0.5 ):
+            n = len( pos )
+            src = SumOfDiracs( pos ) if tm is None else SumOfDiracs( pos, target_mass = tm )
+            p = OtProblem( src, Box( nb_dims = 2 ), periodicity = True ).solve( Iterative( tol = 1e-11 ) )
+            assert p.converged, ( name, tm, p.stats[ "status" ] )
+            nu = ( tm or 1.0 ) / n
+            err = numpy.abs( numpy.asarray( p.cell_masses ).reshape( -1 ) - nu ).max()
+            assert err < 1e-11, ( name, tm, err, p.stats.get( "groups" ) )       # ( the tolerance; the floor: ~1e-9 )
+
+
+if test( "a_group_across_the_edge_of_the_fold_stays_in_one_piece" ):
+    import numpy
+    from loom.testing import need
+    from sdot.OtProblem import Iterative, OtProblem
+    from sdot.distributions.Box import Box
+    from sdot.distributions.SumOfDiracs import SumOfDiracs
+    from sdot.groups import find_periodic_groups
+    from sdot.periodicity import setup_for
+    from sdot import box_half_spaces
+    need( "cpu" )
+    # two seeds `2e-13` apart through the torus only: the folding puts them on either side of the square. Found on the seeds moved
+    # by half a period, folded in one piece ( the map of their representative, a member a little outside the square ), and solved
+    # as any group: each its own mass
+    pos = next( iter( _twin_clouds().values() ) ).copy()[ 10: ]
+    pos[ 0 ], pos[ 1 ] = [ 1 - 1e-13, 0.5 ], [ 1e-13, 0.5 ]
+    n = len( pos )
+    ps, _ = setup_for( pos, box_half_spaces( [ 0, 0 ], [ 1, 1 ] ), True )
+    g, straddling = find_periodic_groups( pos, ps )
+    assert straddling == 1 and g.members() == { 0: [ 0, 1 ] }, ( straddling, g.members() )
+    assert find_periodic_groups( pos[ 2: ], ps ) == ( None, 0 )
+    p = OtProblem( SumOfDiracs( pos ), Box( nb_dims = 2 ), periodicity = True ).solve( Iterative( tol = 1e-11 ) )
+    assert p.converged, p.stats[ "status" ]
+    m = numpy.asarray( p.cell_masses ).reshape( -1 )
+    assert numpy.abs( m - 1 / n ).max() < 1e-11, numpy.abs( m - 1 / n ).max()
+    assert "fold" in p.stats[ "groups" ], p.stats[ "groups" ]
+    # the barycentres unfolded to the frame of each seed as given: the two pieces on either side of the edge
+    bar = numpy.asarray( p.barycenters ).reshape( n, 2 )
+    assert bar[ 0, 0 ] > 0.5 and bar[ 1, 0 ] < 0.5, bar[ :2 ]
+
+
+if test( "a_radial_integrand_splits_the_twins_after_the_aggregation" ):
+    import numpy
+    from loom.testing import need
+    from sdot.OtProblem import Iterative, OtProblem
+    from sdot.distributions.Box import Box
+    from sdot.distributions.SumOfDiracs import SumOfDiracs
+    from sdot.radial_funcs import RadialExp
+    need( "cpu" )
+    # `radial_func`: the solver aggregates ( its tree does not know the radial factor ), then `_split_groups` splits each cluster
+    # in a grouped diagram with the factor -- whose members integrate it with the outer weight of their root ( the virtual
+    # weights only split the cell: the pieces of a site tile the merged cell ). Every member its own mass
+    for name, pos in _twin_clouds().items():
+        n = len( pos )
+        p = OtProblem( SumOfDiracs( pos ), Box( nb_dims = 2 ), radial_func = RadialExp( 0.05 ) ).solve( Iterative( tol = 1e-11 ) )
+        assert p.converged, ( name, p.stats[ "status" ] )
+        m = numpy.asarray( p.cell_masses ).reshape( -1 )
+        assert numpy.abs( m - 1 / n ).max() < 1e-11, ( name, numpy.abs( m - 1 / n ).max() )
+        assert "split to" in p.stats[ "groups" ], p.stats[ "groups" ]
+
+
+def _chain_cloud( N = 400, h = 1e-8, row = True, x0 = 0.5, seed = 5 ):
+    """a CHAIN of `N` seeds `h` apart ( `1e-8` ) among 2000 uniform ones, with rows of seeds along it at `2000 h`, as far apart ( `row`: the
+    chain's length is not small against its join, it is EXTENDED ), and a pair `1e-15` apart on its 6th seed ( an aggregate nested
+    in it )"""
+    rng = numpy.random.default_rng( seed )
+    bg = rng.uniform( 0.02, 0.98, ( 2000, 2 ) )
+    bg = bg[ numpy.abs( bg[ :, 1 ] - 0.5003 ) > 1e-3 ]
+    chain = numpy.stack( [ x0 + h * numpy.arange( N ), numpy.full( N, 0.5003 ) ], -1 )
+    parts = [ bg, chain, chain[ 5:6 ] + [ 0, 1e-15 ] ]
+    if row:
+        dl = 2000 * h
+        xs = x0 + dl * numpy.arange( -2, 3 )
+        parts += [ numpy.stack( [ xs, numpy.full( 5, 0.5003 + dl ) ], -1 ), numpy.stack( [ xs, numpy.full( 5, 0.5003 - dl ) ], -1 ) ]
+    return numpy.concatenate( parts ), len( bg )
+
+
+if test( "a_chain_is_an_extended_aggregate" ):
+    import numpy
+    from sdot import groups as G
+    from sdot.periodicity import setup_for
+    from sdot import box_half_spaces
+    # a chain `1e-8` apart is ONE aggregate ( its linkage height passes `kappa` ), EXTENDED when its length is not small against its
+    # join ( `KAPPA_D` ): with rows of seeds at its length, but not alone among seeds `2e-2` apart; the nested pair is not
+    for row in ( True, False ):
+        pos, nb = _chain_cloud( row = row )
+        g = G.find_groups( pos )
+        top = numpy.flatnonzero( g.agg_parent < 0 )
+        assert len( top ) == 1 and g.depth == 2, g
+        a = top[ 0 ]
+        assert abs( g.extent[ a ] - 399e-8 ) < 1e-11, g.extent[ a ]
+        assert g.extended[ a ] == row and not g.extended[ g.agg_parent >= 0 ].any(), ( row, g.extended )
+    # the periodic variant: the chain across the edge of the fold, found folded in one piece, extended as well
+    pos, nb = _chain_cloud( x0 = 1 - 200e-8 )
+    pos = pos % 1.0
+    ps, _ = setup_for( pos, box_half_spaces( [ 0, 0 ], [ 1, 1 ] ), True )
+    g, straddling = G.find_periodic_groups( pos, ps )
+    assert straddling >= 1 and g is not None, ( straddling, g )
+    big = numpy.argmax( numpy.bincount( g.parent[ g.parent >= 0 ], minlength = g.nb_aggregates ) )
+    assert g.extended[ big ] and abs( g.extent[ big ] - 399e-8 ) < 1e-11, ( g.extended, g.extent[ big ] )
+
+
+if test( "a_chain_is_solved_in_true_weights_without_a_dense_block" ):
+    import numpy, time
+    from sdot.OtProblem import Iterative, OtProblem
+    from sdot.distributions.Box import Box
+    from sdot.distributions.SumOfDiracs import SumOfDiracs
+    # a tree of more than 256 inner slots ( a chain of 400 seeds `1e-8` apart, extended ) is dissolved for the linear solve
+    # ( `sdotplan/Groups.h::make_linear_view` ): its children's true weights in the root level, the nested pair still a dense
+    # block, the frames kept for the diagram -- every seed at its mass, as plain seeds would be
+    for row in ( True, False ):
+        pos, nb = _chain_cloud( row = row )
+        n = len( pos )
+        p = OtProblem( SumOfDiracs( pos ), Box( nb_dims = 2 ) ).solve( Iterative( tol = 1e-11 ) )
+        assert p.converged, ( row, p.stats[ "status" ] )
+        m = numpy.asarray( p.cell_masses ).reshape( -1 )
+        assert numpy.abs( m - 1 / n ).max() < 1e-11, ( row, numpy.abs( m - 1 / n ).max() )
+        assert "groups" in p.stats[ "groups" ], p.stats[ "groups" ]
+
+
+if test( "boruvka_stops_when_the_other_components_are_settled" ):
+    import numpy
+    from sdot.groups import _boruvka
+    # a component near the largest one, a lone point beyond `cutoff`: the first round merges the near one and settles the lone
+    # point ( nothing within `cutoff` ), so the second round has no point to query -- it used to index an empty sort
+    X = numpy.array( [ [ 0, 0 ], [ 0.1, 0 ], [ 0, 0.1 ], [ 0.3, 0 ], [ 0.4, 0 ], [ 5, 5 ] ], dtype = float )
+    a, b, l = _boruvka( X, numpy.array( [ 0, 0, 0, 1, 1, 2 ] ), 3, 1, cutoff = 1.0 )
+    assert sorted( zip( a.tolist(), b.tolist() ) ) in ( [ ( 3, 1 ) ], [ ( 1, 3 ) ] ), ( a, b )
+    assert numpy.allclose( l, 0.2 )

@@ -53,3 +53,6 @@ HD auto periodic_dist( const Dist &dist, const Shifts &shifts, const Linear &lin
 }
 
 } // namespace sdot
+
+// its convolved density, for the transport solver ( `sdotplan/Convolved.h` )
+#include "sdotplan/convolved/Periodic.h"

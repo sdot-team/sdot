@@ -46,9 +46,11 @@ struct HopelessDamping {
     bool refused( double t, double n2r, double nr, bool ok ) {
         if ( ! ok || ! ( nr > 0 ) ) { has_prev = false; return false; }
         const double s = ( nr - n2r ) / t;
-        const bool hopeless = has_prev && t_prev == 2 * t && s < nr / 4 && s_prev < nr / 4 &&
+        // ( the slope extrapolated to `t = 0` from the last two trials: `2 s - s_prev` when the step is halved, any shrinking step
+        //   of `NewtonRules.h::StepSearch` otherwise )
+        const bool hopeless = has_prev && t_prev > t && s < nr / 4 && s_prev < nr / 4 &&
                               s - s_prev <= 0.25 * ( s_prev > 0 ? s_prev : - s_prev ) && s_prev - s <= 0.25 * ( s_prev > 0 ? s_prev : - s_prev ) &&
-                              2 * s - s_prev < nr / 4;
+                              s - t * ( s_prev - s ) / ( t_prev - t ) < nr / 4;
         t_prev = t;
         s_prev = s;
         has_prev = true;

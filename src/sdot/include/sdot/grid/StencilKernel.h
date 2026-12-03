@@ -1,7 +1,7 @@
 // Branch-free power cells for seeds on a regular 2D grid.
 //
-// Seed (a, b) sits at (a, b), domain = [-1/2, N-1/2]^2, flat index a * N + b.
-// psi is read from a padded array ( N + 2 R ) x ( N + 2 R ) whose padding holds
+// Seed (a, b) sits at (a, b), domain = [-1/2, ha-1/2] x [-1/2, hb-1/2], flat index a * nb + b ( `Dims` ).
+// psi is read from a padded array ( na + 2 R ) x ( nb + 2 R ) whose padding holds
 // -inf, so that missing neighbors give h = +inf without any test.
 //
 // Per cell: offsets h_k of the ring-R stencil, merged per direction ( argmin
@@ -10,6 +10,7 @@
 // per direction, the off-diagonal hessian weight L / ( 2 |k| ) with its owner.
 #pragma once
 #include "StencilTables.h"
+#include "GridDims.h"
 #include <algorithm>
 #include <limits>
 #include <memory>
@@ -37,17 +38,21 @@ struct StencilKernel {
     using Tb = StencilTables<R>;
     static constexpr int D = Tb::D;
 
-    // vertices and owners in SoA planes, one row of P = N + 2 R entries per grid row ( columns padded by R ).
+    // vertices and owners in SoA planes, one row of P = nb + 2 R entries per grid row ( columns padded by R ).
     // Full: every row, plus R padding rows on each side. Rolling: only 2 R + 1 rows in a ring ( slot 0 is
     // the padding row ), enough to certify row a - R right after computing row a ( fused pass ). `init = false`: the values
     // are left uninitialized ( `fill` sets them, or nothing reads what was not computed ).
     struct Planes {
-        int N, P, slots;
+        Dims g;
+        int P, slots;
         bool rolling;
         NoInitVector<T> vx, vy;
         NoInitVector<signed char> ow;
-        Planes( int N, bool rolling = false, bool init = true ) : N( N ), P( N + 2 * R ), slots( rolling ? 2 * R + 2 : N + 2 * R ), rolling( rolling ),
-            vx( D * slots * P ), vy( D * slots * P ), ow( D * slots * P ) { if( init ) fill( 0, slots ); }
+        Planes( Dims g, bool rolling = false, bool init = true ) : g( g ), P( g.nb + 2 * R ), slots( rolling ? 2 * R + 2 : g.na + 2 * R ), rolling( rolling ),
+            vx( D * slots * P + B ), vy( D * slots * P + B ), ow( D * slots * P + B ) {   // ( + B: the SIMD reads of a tail block, any N )
+            if( init ) fill( 0, slots );
+            std::fill( vx.end() - B, vx.end(), T( 0 ) ); std::fill( vy.end() - B, vy.end(), T( 0 ) ); std::fill( ow.end() - B, ow.end(), -2 );   // ( the slack: never garbage )
+        }
         // the initial values of the slots [ s0, s1 ) of each plane
         void fill( int s0, int s1 ) {
             for( int k = 0; k < D; ++k ) {
@@ -60,13 +65,13 @@ struct StencilKernel {
         int plane() const { return slots * P; }
         int row( int a ) const {
             if( ! rolling ) return ( a + R ) * P;
-            return a < 0 || a >= N ? 0 : ( 1 + a % ( 2 * R + 1 ) ) * P;
+            return a < 0 || a >= g.na ? 0 : ( 1 + a % ( 2 * R + 1 ) ) * P;
         }
     };
 
     // cells ( a, b0 .. b0 + n - 1 ), n <= B
-    static void row_block( int N, const T *psi_pad, int a, int b0, int n, T *area, T *hess, signed char *owner, T *verts, Planes *pl = nullptr ) {
-        const int P = N + 2 * R;
+    static void row_block( Dims g, const T *psi_pad, int a, int b0, int n, T *area, T *hess, signed char *owner, T *verts, Planes *pl = nullptr ) {
+        const int P = g.nb + 2 * R;
         const T inf = std::numeric_limits<T>::infinity();
         alignas( 64 ) T h[ D ][ B ], ht[ D ][ B ];
         alignas( 64 ) signed char own[ D ][ B ];
@@ -92,7 +97,7 @@ struct StencilKernel {
         #pragma omp simd
         for( int x = 0; x < B; ++x ) {
             T bb = T( b0 + x );
-            T hpx = T( N ) - T( 0.5 ) - T( a ), hmx = T( a ) + T( 0.5 ), hpy = T( N ) - T( 0.5 ) - bb, hmy = bb + T( 0.5 );
+            T hpx = T( g.ha ) - T( 0.5 ) - T( a ), hmx = T( a ) + T( 0.5 ), hpy = T( g.hb ) - T( 0.5 ) - bb, hmy = bb + T( 0.5 );
             bool l0 = hpx <= h[ Tb::dir_px ][ x ], l1 = hmx <= h[ Tb::dir_mx ][ x ], l2 = hpy <= h[ Tb::dir_py ][ x ], l3 = hmy <= h[ Tb::dir_my ][ x ];
             h[ Tb::dir_px ][ x ] = l0 ? hpx : h[ Tb::dir_px ][ x ]; own[ Tb::dir_px ][ x ] = l0 ? -1 : own[ Tb::dir_px ][ x ];
             h[ Tb::dir_mx ][ x ] = l1 ? hmx : h[ Tb::dir_mx ][ x ]; own[ Tb::dir_mx ][ x ] = l1 ? -1 : own[ Tb::dir_mx ][ x ];
@@ -139,7 +144,7 @@ struct StencilKernel {
                 int o = own[ k ][ x ];
                 T m = o >= 0 ? T( Tb::off_m[ o < 0 ? 0 : o ] ) : T( 1 );
                 T w = ( L > T( 0 ) ? L : T( 0 ) ) * inv * T( 0.5 ) / m;
-                hess[ ( b0 + x ) * D + k ] = o >= 0 ? w : T( 0 );
+                if( x < n ) hess[ ( b0 + x ) * D + k ] = o >= 0 ? w : T( 0 );   // ( a tail block: its n cells only )
             }
         }
         for( int x = 0; x < n; ++x ) {
@@ -152,7 +157,7 @@ struct StencilKernel {
                 T *px = pl->vx.data() + k * PP + i0, *py = pl->vy.data() + k * PP + i0;
                 signed char *po = pl->ow.data() + k * PP + i0;
                 #pragma omp simd
-                for( int x = 0; x < B; ++x ) { px[ x ] = vx[ k ][ x ]; py[ x ] = vy[ k ][ x ]; po[ x ] = own[ k ][ x ]; }
+                for( int x = 0; x < n; ++x ) { px[ x ] = vx[ k ][ x ]; py[ x ] = vy[ k ][ x ]; po[ x ] = own[ k ][ x ]; }   // ( n: the padding past a tail keeps its values )
             }
         }
         if( verts )
@@ -163,12 +168,12 @@ struct StencilKernel {
                 }
     }
 
-    // same as row_block for an arbitrary list of cells ( flat indices a * N + b, 1 <= n <= B ): psi is
+    // same as row_block for an arbitrary list of cells ( flat indices a * nb + b, 1 <= n <= B ): psi is
     // gathered, outputs are scattered ( area[ i ], hess[ i * D + k ], owner[ i * D + k ] -- each may be null --, planes )
-    static void cells_block( int N, const T *psi_pad, const int *cells, int n, T *area, T *hess, signed char *owner, Planes *pl ) {
+    static void cells_block( Dims g, const T *psi_pad, const int *cells, int n, T *area, T *hess, signed char *owner, Planes *pl ) {
         alignas( 64 ) T vx[ D ][ B ], vy[ D ][ B ], ar[ B ];
         alignas( 64 ) signed char own[ D ][ B ];
-        cells_verts( N, psi_pad, cells, n, vx, vy, own, ar );
+        cells_verts( g, psi_pad, cells, n, vx, vy, own, ar );
         alignas( 64 ) T hw[ D ][ B ];
         for( int k = 0; k < D; ++k ) {
             const int km = ( k + D - 1 ) % D;
@@ -185,7 +190,7 @@ struct StencilKernel {
             }
         }
         for( int x = 0; x < n; ++x ) {
-            const int i = cells[ x ], j = pl->row( i / N ) + i % N + R, PP = pl->plane();
+            const int i = cells[ x ], j = pl->row( i / g.nb ) + i % g.nb + R, PP = pl->plane();
             if( area ) area[ i ] = ar[ x ];
             for( int k = 0; k < D; ++k ) {
                 if( hess ) hess[ i * D + k ] = hw[ k ][ x ];
@@ -197,11 +202,11 @@ struct StencilKernel {
         }
     }
 
-    // THE CELLS OF A LIST in registers ( flat indices a * N + b, 1 <= n <= B; lanes past n repeat the last cell ): vertex k between
+    // THE CELLS OF A LIST in registers ( flat indices a * nb + b, 1 <= n <= B; lanes past n repeat the last cell ): vertex k between
     // the directions k and k + 1, relative to the seed ( repeated where a direction does not cut ), `own[ k ]` the offset of edge k
     // ( vertex k - 1 to k; -1: the box ), `ar` the area. Nothing written outside.
-    static void cells_verts( int N, const T *psi_pad, const int *cells, int n, T ( &vx )[ D ][ B ], T ( &vy )[ D ][ B ], signed char ( &own )[ D ][ B ], T *ar ) {
-        const int P = N + 2 * R;
+    static void cells_verts( Dims g, const T *psi_pad, const int *cells, int n, T ( &vx )[ D ][ B ], T ( &vy )[ D ][ B ], signed char ( &own )[ D ][ B ], T *ar ) {
+        const int P = g.nb + 2 * R, N = g.nb;
         const T inf = std::numeric_limits<T>::infinity();
         alignas( 64 ) T h[ D ][ B ], ht[ D ][ B ];
         alignas( 64 ) int base[ B ];
@@ -232,7 +237,7 @@ struct StencilKernel {
         #pragma omp simd
         for( int x = 0; x < B; ++x ) {
             T bb = cb[ x ];
-            T hpx = T( N ) - T( 0.5 ) - ca[ x ], hmx = ca[ x ] + T( 0.5 ), hpy = T( N ) - T( 0.5 ) - bb, hmy = bb + T( 0.5 );
+            T hpx = T( g.ha ) - T( 0.5 ) - ca[ x ], hmx = ca[ x ] + T( 0.5 ), hpy = T( g.hb ) - T( 0.5 ) - bb, hmy = bb + T( 0.5 );
             bool l0 = hpx <= h[ Tb::dir_px ][ x ], l1 = hmx <= h[ Tb::dir_mx ][ x ], l2 = hpy <= h[ Tb::dir_py ][ x ], l3 = hmy <= h[ Tb::dir_my ][ x ];
             h[ Tb::dir_px ][ x ] = l0 ? hpx : h[ Tb::dir_px ][ x ]; own[ Tb::dir_px ][ x ] = l0 ? -1 : own[ Tb::dir_px ][ x ];
             h[ Tb::dir_mx ][ x ] = l1 ? hmx : h[ Tb::dir_mx ][ x ]; own[ Tb::dir_mx ][ x ] = l1 ? -1 : own[ Tb::dir_mx ][ x ];
@@ -274,12 +279,12 @@ struct StencilKernel {
         for( int x = 0; x < B; ++x ) ar[ x ] *= T( 0.5 );
     }
 
-    // all cells ( N % B == 0 ); area[ N * N ], hess[ N * N * D ], owner[ N * N * D ], verts[ N * N * D * 2 ] or null
-    static void run( int N, const T *psi_pad, T *area, T *hess, signed char *owner, T *verts = nullptr, Planes *pl = nullptr ) {
-        if ( N % B ) throw "N must be a multiple of B";
-        for( int a = 0; a < N; ++a )
+    // all cells; area[ na * nb ], hess[ na * nb * D ], owner[ na * nb * D ], verts[ na * nb * D * 2 ] or null
+    static void run( Dims g, const T *psi_pad, T *area, T *hess, signed char *owner, T *verts = nullptr, Planes *pl = nullptr ) {
+        const int N = g.nb;
+        for( int a = 0; a < g.na; ++a )
             for( int b0 = 0; b0 < N; b0 += B )
-                row_block( N, psi_pad, a, b0, N - b0 < B ? N - b0 : B, area + a * N, hess + a * N * D, owner + a * N * D, verts ? verts + a * N * D * 2 : nullptr, pl );
+                row_block( g, psi_pad, a, b0, N - b0 < B ? N - b0 : B, area + a * N, hess + a * N * D, owner + a * N * D, verts ? verts + a * N * D * 2 : nullptr, pl );
     }
 
     // same certificate as `certify`, vectorized across the cells of a row: for direction k, the owner is
@@ -299,7 +304,7 @@ struct StencilKernel {
 
     // blocks [ b_beg, b_end ) of B cells ( default: the whole row )
     static int certify_row( const Planes &pl, const CertTables &ct, int a, unsigned char *flag, T tol, int b_beg = 0, int b_end = -1 ) {
-        const int N = pl.N, PP = pl.plane();
+        const int N = pl.g.nb, PP = pl.plane();
         if( b_end < 0 ) b_end = N;
         int count = 0;
         for( int b0 = b_beg; b0 < b_end; b0 += B ) {
@@ -334,7 +339,8 @@ struct StencilKernel {
                     bad[ x ] |= pos & ( iow[ x ] >= 0 ) & ! same[ x ];
                 }
             }
-            for( int x = 0; x < B; ++x ) { flag[ a * N + b0 + x ] = bad[ x ]; count += bad[ x ]; }
+            const int nx = std::min( B, b_end - b0 );        // ( a tail block: its cells only, any N )
+            for( int x = 0; x < nx; ++x ) { flag[ a * N + b0 + x ] = bad[ x ]; count += bad[ x ]; }
         }
         return count;
     }
@@ -343,19 +349,19 @@ struct StencilKernel {
     static int certify_simd( const Planes &pl, unsigned char *flag, T tol ) {
         CertTables ct;
         int count = 0;
-        for( int a = 0; a < pl.N; ++a ) count += certify_row( pl, ct, a, flag, tol );
+        for( int a = 0; a < pl.g.na; ++a ) count += certify_row( pl, ct, a, flag, tol );
         return count;
     }
 
     // one fused pass on rolling planes: compute row a, certify row a - R while its neighbors are in cache
-    static int run_certified( int N, const T *psi_pad, T *area, T *hess, signed char *owner, Planes &pl, unsigned char *flag, T tol ) {
-        if ( N % B ) throw "N must be a multiple of B";
+    static int run_certified( Dims g, const T *psi_pad, T *area, T *hess, signed char *owner, Planes &pl, unsigned char *flag, T tol ) {
+        const int N = g.nb;
         CertTables ct;
         int count = 0;
-        for( int a = 0; a < N + R; ++a ) {
-            if( a < N )
+        for( int a = 0; a < g.na + R; ++a ) {
+            if( a < g.na )
                 for( int b0 = 0; b0 < N; b0 += B )
-                    row_block( N, psi_pad, a, b0, B, area + a * N, hess + a * N * D, owner + a * N * D, nullptr, &pl );
+                    row_block( g, psi_pad, a, b0, N - b0 < B ? N - b0 : B, area + a * N, hess + a * N * D, owner + a * N * D, nullptr, &pl );
             if( a >= R )
                 count += certify_row( pl, ct, a - R, flag, tol );
         }
@@ -364,7 +370,8 @@ struct StencilKernel {
 
     // local certificate: every positive edge k of cell i ( owner j ) must be edge opp( k ) of cell j,
     // owned by i, with the same endpoints. No flag anywhere => exact diagram. Returns the number of flagged cells.
-    static int certify( int N, const signed char *owner, const T *verts, unsigned char *flag, T tol ) {
+    static int certify( Dims g, const signed char *owner, const T *verts, unsigned char *flag, T tol ) {
+        const int N = g.nb; const long long NN = g.size();
         int opp[ D ], back[ Tb::nb_offsets ];
         for( int k = 0; k < D; ++k )
             for( int l = 0; l < D; ++l )
@@ -372,8 +379,8 @@ struct StencilKernel {
         for( int o = 0; o < Tb::nb_offsets; ++o )
             for( int p = 0; p < Tb::nb_offsets; ++p )
                 if( Tb::off_x[ p ] == -Tb::off_x[ o ] && Tb::off_y[ p ] == -Tb::off_y[ o ] ) back[ o ] = p;
-        for( int i = 0; i < N * N; ++i ) flag[ i ] = 0;
-        for( int i = 0; i < N * N; ++i ) {
+        for( long long i = 0; i < NN; ++i ) flag[ i ] = 0;
+        for( long long i = 0; i < NN; ++i ) {
             const T *v = verts + i * D * 2;
             bool bad = false;
             for( int k = 0; k < D; ++k ) {
@@ -394,7 +401,7 @@ struct StencilKernel {
             flag[ i ] = bad;
         }
         int n = 0;
-        for( int i = 0; i < N * N; ++i ) n += flag[ i ];
+        for( long long i = 0; i < NN; ++i ) n += flag[ i ];
         return n;
     }
 };

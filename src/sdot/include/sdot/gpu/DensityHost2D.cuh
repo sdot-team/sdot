@@ -16,7 +16,9 @@
 //     standard deviations and renormalized at the edge ( axis 0 then axis 1, each output pixel the same sum, in the same
 //     order, as `Convolved< Image >::at` ), then the prefix sums of the rows ( `DensImage` );
 //   * gaussians: their widths `sqrt( sigma^2 + s^2 )`, nothing else;
-//   * an image of degree 1, a mesh: no stages ( the CPU does not convolve them );
+//   * an image of degree 1: no stages;
+//   * a mesh: the CPU's path toward its convex envelope ( `sdotplan/convolved/MeshPath.h`: host code, run on host copies of its
+//     buffers; a stage uploads its values, and the union with the envelope once );
 //   * a constant: nothing ( the stages, if any, solve the same problem: an `Image` of equal values on the CPU convolves to
 //     itself ).
 // =====================================================================================
@@ -24,8 +26,10 @@
 #include "Reduce.cuh"
 #include "Density3D.cuh"
 #include "../GaussianTree.h"
+#include "../sdotplan/convolved/MeshPath.h"
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <vector>
 
 namespace sdot::gpu2d {
@@ -51,20 +55,21 @@ struct GaussIn { const P &pos; const S &sigma; const M &mass; };
 template<class P,class S,class M>
 GaussIn<P,S,M> gauss_in( const P &pos, const S &sigma, const M &mass ) { return { pos, sigma, mass }; }
 
-/// a mesh: nodes `[ nn, 2 ]`, values `[ ne, 3 ]` ( DG1, per corner ), triangles `[ ne, 3 ]`, gradients `[ ne, 6 ]`, the hierarchy `[ nb, 2 ]` twice and `[ nb, 4 ]`
-template<class N,class V,class T,class G,class L,class H,class K>
-struct MeshIn { const N &nodes; const V &values; const T &tri; const G &grad; const L &lo; const H &hi; const K &links; };
-template<class N,class V,class T,class G,class L,class H,class K>
-MeshIn<N,V,T,G,L,H,K> mesh_in( const N &nodes, const V &values, const T &tri, const G &grad, const L &lo, const H &hi, const K &links ) {
-    return { nodes, values, tri, grad, lo, hi, links };
+/// a mesh: nodes `[ nn, 2 ]`, values `[ ne, 3 ]` ( DG1, per corner ), triangles `[ ne, 3 ]`, gradients `[ ne, 6 ]`, the hierarchy `[ nb, 2 ]`
+/// twice and `[ nb, 4 ]`, its convex envelope packed ( `envelope_data`, `sdotplan/convolved/MeshPath.h::MeshEnvelope` )
+template<class N,class V,class T,class G,class L,class H,class K,class EV>
+struct MeshIn { const N &nodes; const V &values; const T &tri; const G &grad; const L &lo; const H &hi; const K &links; const EV &env; };
+template<class N,class V,class T,class G,class L,class H,class K,class EV>
+MeshIn<N,V,T,G,L,H,K,EV> mesh_in( const N &nodes, const V &values, const T &tri, const G &grad, const L &lo, const H &hi, const K &links, const EV &env ) {
+    return { nodes, values, tri, grad, lo, hi, links, env };
 }
 
 /// a tetrahedral mesh ( 3D, `Density3D.cuh::DensMesh3` ): the same tensors, `[ ne, 4 ]`, gradients `[ ne, 12 ]`, boxes `[ nb, 3 ]`
-template<class N,class V,class T,class G,class L,class H,class K>
-struct Mesh3In { const N &nodes; const V &values; const T &tet; const G &grad; const L &lo; const H &hi; const K &links; };
-template<class N,class V,class T,class G,class L,class H,class K>
-Mesh3In<N,V,T,G,L,H,K> mesh3_in( const N &nodes, const V &values, const T &tet, const G &grad, const L &lo, const H &hi, const K &links ) {
-    return { nodes, values, tet, grad, lo, hi, links };
+template<class N,class V,class T,class G,class L,class H,class K,class EV>
+struct Mesh3In { const N &nodes; const V &values; const T &tri; const G &grad; const L &lo; const H &hi; const K &links; const EV &env; };
+template<class N,class V,class T,class G,class L,class H,class K,class EV>
+Mesh3In<N,V,T,G,L,H,K,EV> mesh3_in( const N &nodes, const V &values, const T &tet, const G &grad, const L &lo, const H &hi, const K &links, const EV &env ) {
+    return { nodes, values, tet, grad, lo, hi, links, env };
 }
 
 /// gaussians in 3D ( `Density3D.cuh::DensGauss3` ): centres `[ nb, 3 ]`, widths `[ nb ]`, masses `[ nb ]`
@@ -340,21 +345,41 @@ struct GaussDensityHost {
     }
 };
 
-/// a mesh ( see the header ): the call's tensors gathered as doubles and ints. No continuation ( `possible` is false: a mesh is
-/// already as smooth as a piecewise linear density gets, and the CPU does not convolve it either )
-struct MeshDensityHost {
-    using Dev = DensMesh;
-    Dev     dev{};
-    static constexpr bool possible = false;
+/// a mesh, 2D ( `Density2D.cuh::DensMesh` ) or 3D ( `Density3D.cuh::DensMesh3` ): the call's tensors gathered as doubles and ints.
+/// THE CONTINUATION IS THE CPU'S ( `sdotplan/convolved/MeshPath.h` ): `MeshPath` runs on host copies of the nodes, the simplices and
+/// the values ( read back once, at the first question ), a stage uploads its values `[ ne + H, D + 1 ]`; with an envelope ( `H > 0` )
+/// the cells walk the union of the mesh and of the envelope, built by `MeshUnion` and uploaded once. `s = 0` is the mesh as given.
+template<int D>
+struct MeshDensityHostT {
+    static constexpr int K = D + 1;
+    using Dev = std::conditional_t<D == 2, DensMesh, gpu3d::DensMesh3>;
+    using Path = sdotplan::MeshPath<D,sdotplan::FlatMatrix<double>,sdotplan::FlatMatrix<int>,sdotplan::FlatMatrix<double>>;
+    static constexpr bool possible = true;
+    Dev     dev{}, base{};
+    SI      nn = 0, ne = 0, nb = 0;
+    double *pn = nullptr, *px = nullptr, *py = nullptr, *val = nullptr, *grad = nullptr, *blo = nullptr, *bhi = nullptr;
+    int    *tri = nullptr, *links = nullptr;
+    double *u_val = nullptr;                             ///< the values of a stage, `[ ne + H, K ]`
+    double *u_pn = nullptr, *u_px = nullptr, *u_py = nullptr, *u_grad = nullptr, *u_blo = nullptr, *u_bhi = nullptr;   ///< the union
+    int    *u_tri = nullptr, *u_links = nullptr;
+    bool    united = false;
+    sdotplan::MeshEnvelope<D> env;
+    mutable std::vector<double> h_nodes, h_val, h_stage;
+    mutable std::vector<int> h_tri;
+    mutable sdotplan::FlatMatrix<double> m_nodes, m_val;
+    mutable sdotplan::FlatMatrix<int> m_tri;
+    mutable std::optional<Path> path;
+    double  cur = 0;
 
     template<class In>
     bool prepare( const CudaQueue &queue, auto &allocator, const In &in, const double * ) {
-        const SI nn = SI( in.nodes.shape( 0 ) ), ne = SI( in.tri.shape( 0 ) ), nb = SI( in.lo.shape( 0 ) );
+        nn = SI( in.nodes.shape( 0 ) ); ne = SI( in.tri.shape( 0 ) ); nb = SI( in.lo.shape( 0 ) );
         auto vec = [&]( SI m ) { return static_cast<double *>( take( allocator, SI( sizeof( double ) ) * std::max<SI>( m, 1 ) ) ); };
         auto ivec = [&]( SI m ) { return static_cast<int *>( take( allocator, SI( sizeof( int ) ) * std::max<SI>( m, 1 ) ) ); };
-        double *px = vec( nn ), *py = vec( nn ), *val = vec( 3 * ne ), *grad = vec( 6 * ne ), *blo = vec( 2 * nb ), *bhi = vec( 2 * nb );
-        int *tri = ivec( 3 * ne ), *links = ivec( 4 * nb );
-        if ( ! px || ! py || ! val || ! grad || ! blo || ! bhi || ! tri || ! links )
+        if constexpr ( D == 2 ) { px = vec( nn ); py = vec( nn ); } else pn = vec( 3 * nn );
+        val = vec( K * ne ); grad = vec( K * D * ne ); blo = vec( D * nb ); bhi = vec( D * nb );
+        tri = ivec( K * ne ); links = ivec( 4 * nb );
+        if ( ! ( D == 2 ? px && py : pn != nullptr ) || ! val || ! grad || ! blo || ! bhi || ! tri || ! links )
             return false;
         using TN = std::remove_const_t<typename std::decay_t<decltype( in.nodes )>::TF>;
         using TV = std::remove_const_t<typename std::decay_t<decltype( in.values )>::TF>;
@@ -363,57 +388,121 @@ struct MeshDensityHost {
         using TL = std::remove_const_t<typename std::decay_t<decltype( in.lo )>::TF>;
         using TH = std::remove_const_t<typename std::decay_t<decltype( in.hi )>::TF>;
         using TK = std::remove_const_t<typename std::decay_t<decltype( in.links )>::TF>;
-        launch_kernel( queue, &gather_columns2<TN>, blocks_for( nn ), BLOCK, 0, nn, strided( in.nodes ), px, py );
-        launch_kernel( queue, &gather_matrix<TV,double>, blocks_for( 3 * ne ), BLOCK, 0, ne, SI( 3 ), strided( in.values ), val );
-        launch_kernel( queue, &gather_matrix<TT,int>, blocks_for( 3 * ne ), BLOCK, 0, ne, SI( 3 ), strided( in.tri ), tri );
-        launch_kernel( queue, &gather_matrix<TG,double>, blocks_for( 6 * ne ), BLOCK, 0, ne, SI( 6 ), strided( in.grad ), grad );
-        launch_kernel( queue, &gather_matrix<TL,double>, blocks_for( 2 * nb ), BLOCK, 0, nb, SI( 2 ), strided( in.lo ), blo );
-        launch_kernel( queue, &gather_matrix<TH,double>, blocks_for( 2 * nb ), BLOCK, 0, nb, SI( 2 ), strided( in.hi ), bhi );
+        using TE = std::remove_const_t<typename std::decay_t<decltype( in.env )>::TF>;
+        if constexpr ( D == 2 ) launch_kernel( queue, &gather_columns2<TN>, blocks_for( nn ), BLOCK, 0, nn, strided( in.nodes ), px, py );
+        else                    launch_kernel( queue, &gather_matrix<TN,double>, blocks_for( 3 * nn ), BLOCK, 0, nn, SI( 3 ), strided( in.nodes ), pn );
+        launch_kernel( queue, &gather_matrix<TV,double>, blocks_for( K * ne ), BLOCK, 0, ne, SI( K ), strided( in.values ), val );
+        launch_kernel( queue, &gather_matrix<TT,int>, blocks_for( K * ne ), BLOCK, 0, ne, SI( K ), strided( in.tri ), tri );
+        launch_kernel( queue, &gather_matrix<TG,double>, blocks_for( K * D * ne ), BLOCK, 0, ne, SI( K * D ), strided( in.grad ), grad );
+        launch_kernel( queue, &gather_matrix<TL,double>, blocks_for( D * nb ), BLOCK, 0, nb, SI( D ), strided( in.lo ), blo );
+        launch_kernel( queue, &gather_matrix<TH,double>, blocks_for( D * nb ), BLOCK, 0, nb, SI( D ), strided( in.hi ), bhi );
         launch_kernel( queue, &gather_matrix<TK,int>, blocks_for( 4 * nb ), BLOCK, 0, nb, SI( 4 ), strided( in.links ), links );
-        dev = DensMesh{ ne, nb, px, py, val, tri, grad, blo, bhi, links };
-        return true;
-    }
+        if constexpr ( D == 2 ) base = Dev{ ne, nb, px, py, val, tri, grad, blo, bhi, links };
+        else                    base = Dev{ ne, nb, pn, val, tri, grad, blo, bhi, links };
+        dev = base;
 
-    double min_scale( const CudaQueue & ) const { return 0; }
-    void   at( const CudaQueue &, double, bool ) {}
-};
-
-/// a tetrahedral mesh: the call's tensors gathered as doubles and ints, flat ( no continuation, as `MeshDensityHost` )
-struct Mesh3DensityHost {
-    using Dev = gpu3d::DensMesh3;
-    Dev     dev{};
-    static constexpr bool possible = false;
-
-    template<class In>
-    bool prepare( const CudaQueue &queue, auto &allocator, const In &in, const double * ) {
-        const SI nn = SI( in.nodes.shape( 0 ) ), ne = SI( in.tet.shape( 0 ) ), nb = SI( in.lo.shape( 0 ) );
-        auto vec = [&]( SI m ) { return static_cast<double *>( take( allocator, SI( sizeof( double ) ) * std::max<SI>( m, 1 ) ) ); };
-        auto ivec = [&]( SI m ) { return static_cast<int *>( take( allocator, SI( sizeof( int ) ) * std::max<SI>( m, 1 ) ) ); };
-        double *pn = vec( 3 * nn ), *val = vec( 4 * ne ), *grad = vec( 12 * ne ), *blo = vec( 3 * nb ), *bhi = vec( 3 * nb );
-        int *tet = ivec( 4 * ne ), *links = ivec( 4 * nb );
-        if ( ! pn || ! val || ! grad || ! blo || ! bhi || ! tet || ! links )
+        // the envelope ( small: read back here ), and the buffers of the stages and of the union
+        const SI ns = SI( in.env.shape( 0 ) );
+        double *e = vec( ns );
+        if ( ! e )
             return false;
-        using TN = std::remove_const_t<typename std::decay_t<decltype( in.nodes )>::TF>;
-        using TV = std::remove_const_t<typename std::decay_t<decltype( in.values )>::TF>;
-        using TT = std::remove_const_t<typename std::decay_t<decltype( in.tet )>::TF>;
-        using TG = std::remove_const_t<typename std::decay_t<decltype( in.grad )>::TF>;
-        using TL = std::remove_const_t<typename std::decay_t<decltype( in.lo )>::TF>;
-        using TH = std::remove_const_t<typename std::decay_t<decltype( in.hi )>::TF>;
-        using TK = std::remove_const_t<typename std::decay_t<decltype( in.links )>::TF>;
-        launch_kernel( queue, &gather_matrix<TN,double>, blocks_for( 3 * nn ), BLOCK, 0, nn, SI( 3 ), strided( in.nodes ), pn );
-        launch_kernel( queue, &gather_matrix<TV,double>, blocks_for( 4 * ne ), BLOCK, 0, ne, SI( 4 ), strided( in.values ), val );
-        launch_kernel( queue, &gather_matrix<TT,int>, blocks_for( 4 * ne ), BLOCK, 0, ne, SI( 4 ), strided( in.tet ), tet );
-        launch_kernel( queue, &gather_matrix<TG,double>, blocks_for( 12 * ne ), BLOCK, 0, ne, SI( 12 ), strided( in.grad ), grad );
-        launch_kernel( queue, &gather_matrix<TL,double>, blocks_for( 3 * nb ), BLOCK, 0, nb, SI( 3 ), strided( in.lo ), blo );
-        launch_kernel( queue, &gather_matrix<TH,double>, blocks_for( 3 * nb ), BLOCK, 0, nb, SI( 3 ), strided( in.hi ), bhi );
-        launch_kernel( queue, &gather_matrix<TK,int>, blocks_for( 4 * nb ), BLOCK, 0, nb, SI( 4 ), strided( in.links ), links );
-        dev = Dev{ ne, nb, pn, val, tet, grad, blo, bhi, links };
+        launch_kernel( queue, &gather_doubles<TE>, blocks_for( ns ), BLOCK, 0, ns, strided( in.env ), e );
+        std::vector<double> h_env( PI( std::max<SI>( ns, 1 ) ) );
+        read_back( queue, h_env.data(), ( const double * ) e, ns );
+        env = sdotplan::MeshEnvelope<D>( [&]( SI i ) { return h_env[ PI( i ) ]; }, ns );
+        const SI NU = nn + env.Nh, EU = ne + env.H, BU = 1 + nb + env.Bh;
+        u_val = vec( K * EU );
+        if ( ! u_val )
+            return false;
+        if ( env.H > 0 ) {
+            if constexpr ( D == 2 ) { u_px = vec( NU ); u_py = vec( NU ); } else u_pn = vec( 3 * NU );
+            u_grad = vec( K * D * EU ); u_blo = vec( D * BU ); u_bhi = vec( D * BU );
+            u_tri = ivec( K * EU ); u_links = ivec( 4 * BU );
+            if ( ! ( D == 2 ? u_px && u_py : u_pn != nullptr ) || ! u_grad || ! u_blo || ! u_bhi || ! u_tri || ! u_links )
+                return false;
+        }
         return true;
     }
 
-    double min_scale( const CudaQueue & ) const { return 0; }
-    void   at( const CudaQueue &, double, bool ) {}
+    /// the host's copies and the path, at the first question
+    Path &the_path( const CudaQueue &queue ) const {
+        if ( ! path ) {
+            h_nodes.resize( PI( D * nn ) );
+            if constexpr ( D == 2 ) {
+                std::vector<double> x( ( PI( nn ) ) ), y( ( PI( nn ) ) );     // ( the extra parentheses: not a declaration of functions )
+                read_back( queue, x.data(), ( const double * ) px, nn );
+                read_back( queue, y.data(), ( const double * ) py, nn );
+                for ( SI n = 0; n < nn; ++n ) { h_nodes[ PI( 2 * n ) ] = x[ PI( n ) ]; h_nodes[ PI( 2 * n + 1 ) ] = y[ PI( n ) ]; }
+            } else
+                read_back( queue, h_nodes.data(), ( const double * ) pn, 3 * nn );
+            h_val.resize( PI( K * ne ) );
+            h_tri.resize( PI( K * ne ) );
+            read_back( queue, h_val.data(), ( const double * ) val, K * ne );
+            read_back( queue, h_tri.data(), ( const int * ) tri, K * ne );
+            m_nodes = { h_nodes.data(), nn, D };
+            m_val = { h_val.data(), ne, K };
+            m_tri = { h_tri.data(), ne, K };
+            path.emplace( m_nodes, m_tri, m_val, env.H, env.fill );
+        }
+        return *path;
+    }
+
+    double min_scale( const CudaQueue &queue ) const { return the_path( queue ).min_scale(); }
+
+    void at( const CudaQueue &queue, double s, bool ) {
+        Path &p = the_path( queue );
+        if ( ! ( s > 0 ) || ! p.smooths() ) { dev = base; cur = 0; return; }
+        if ( s == cur )
+            return;
+        cur = s;
+        p.stage_values( s, h_stage );
+        cuda_check( cudaMemcpyAsync( u_val, h_stage.data(), sizeof( double ) * h_stage.size(), cudaMemcpyHostToDevice, queue.stream ), "copy of a mesh stage" );
+        cuda_check( cudaStreamSynchronize( queue.stream ), "sync ( mesh stage )" );
+        if ( env.H > 0 ) {
+            unite( queue );
+            if constexpr ( D == 2 ) dev = Dev{ ne + env.H, 1 + nb + env.Bh, u_px, u_py, u_val, u_tri, u_grad, u_blo, u_bhi, u_links };
+            else                    dev = Dev{ ne + env.H, 1 + nb + env.Bh, u_pn, u_val, u_tri, u_grad, u_blo, u_bhi, u_links };
+        } else {
+            dev = base;
+            dev.val = u_val;
+        }
+    }
+
+    /// the union with the envelope ( `sdotplan::MeshUnion` ), on the card: once
+    void unite( const CudaQueue &queue ) {
+        if ( united )
+            return;
+        united = true;
+        std::vector<double> g( PI( K * D * ne ) ), l( PI( D * nb ) ), h( PI( D * nb ) );
+        std::vector<int> k( PI( 4 * nb ) );
+        read_back( queue, g.data(), ( const double * ) grad, K * D * ne );
+        read_back( queue, l.data(), ( const double * ) blo, D * nb );
+        read_back( queue, h.data(), ( const double * ) bhi, D * nb );
+        read_back( queue, k.data(), ( const int * ) links, 4 * nb );
+        sdotplan::MeshUnion<D> u;
+        u.build( nn, ne, nb, [&]( SI n, int c ) { return h_nodes[ PI( n * D + c ) ]; }, [&]( SI e, int i ) { return h_tri[ PI( e * K + i ) ]; },
+                 [&]( SI e, int i, int c ) { return g[ PI( ( e * K + i ) * D + c ) ]; }, []( SI, int ) { return 0.0; },
+                 [&]( SI n, int c ) { return l[ PI( n * D + c ) ]; }, [&]( SI n, int c ) { return h[ PI( n * D + c ) ]; },
+                 [&]( SI n, int j ) { return k[ PI( n * 4 + j ) ]; }, env );
+        auto up = [&]( auto *dst, const auto &src, const char *what ) {
+            cuda_check( cudaMemcpyAsync( dst, src.data(), sizeof( src[ 0 ] ) * src.size(), cudaMemcpyHostToDevice, queue.stream ), what );
+        };
+        if constexpr ( D == 2 ) {
+            std::vector<double> x( PI( u.N ) ), y( PI( u.N ) );
+            for ( SI n = 0; n < u.N; ++n ) { x[ PI( n ) ] = u.nodes[ PI( 2 * n ) ]; y[ PI( n ) ] = u.nodes[ PI( 2 * n + 1 ) ]; }
+            up( u_px, x, "copy of the mesh union" ); up( u_py, y, "copy of the mesh union" );
+            cuda_check( cudaStreamSynchronize( queue.stream ), "sync ( mesh union )" );
+        } else
+            up( u_pn, u.nodes, "copy of the mesh union" );
+        const std::vector<int> t( u.sx.begin(), u.sx.end() ), q( u.links.begin(), u.links.end() );
+        up( u_tri, t, "copy of the mesh union" ); up( u_links, q, "copy of the mesh union" );
+        up( u_grad, u.grads, "copy of the mesh union" ); up( u_blo, u.lo, "copy of the mesh union" ); up( u_bhi, u.hi, "copy of the mesh union" );
+        cuda_check( cudaStreamSynchronize( queue.stream ), "sync ( mesh union )" );
+    }
 };
+
+using MeshDensityHost = MeshDensityHostT<2>;
+using Mesh3DensityHost = MeshDensityHostT<3>;
 
 /// gaussians in 3D: the same as `GaussDensityHost`, the centres `[ nb, 3 ]` -- and, from `min_for_tree` gaussians on, THE TREE of the
 /// CPU ( `GaussianTree.h`, as `sdotplan/convolved/SumOfGaussians.h` builds it ): built here once ( one read back of the gaussians ),
@@ -534,7 +623,7 @@ template<class V> struct DensityHostOf<ImageIn<V>> { using type = ImageDensityHo
 template<class K,class C> struct DensityHostOf<Image1In<K,C>> { using type = Image1DensityHost; };
 template<class P,class S,class M> struct DensityHostOf<GaussIn<P,S,M>> { using type = GaussDensityHost; };
 template<class P,class S,class M> struct DensityHostOf<Gauss3In<P,S,M>> { using type = Gauss3DensityHost; };
-template<class N,class V,class T,class G,class L,class H,class K> struct DensityHostOf<MeshIn<N,V,T,G,L,H,K>> { using type = MeshDensityHost; };
-template<class N,class V,class T,class G,class L,class H,class K> struct DensityHostOf<Mesh3In<N,V,T,G,L,H,K>> { using type = Mesh3DensityHost; };
+template<class N,class V,class T,class G,class L,class H,class K,class EV> struct DensityHostOf<MeshIn<N,V,T,G,L,H,K,EV>> { using type = MeshDensityHost; };
+template<class N,class V,class T,class G,class L,class H,class K,class EV> struct DensityHostOf<Mesh3In<N,V,T,G,L,H,K,EV>> { using type = Mesh3DensityHost; };
 
 } // namespace sdot::gpu2d

@@ -414,6 +414,218 @@ void loss_balls( const CpuQueue &queue, const auto &points, const auto &radii, c
     }
 }
 
+// ── ORDERED SUBSETS: whole passes in one call ( CPU ) ─────────────────────────
+//
+// Balls moved by ordered subsets of views: for each subset ( the views `order( s, : )` ), the loss of those views, then
+// each ball moved by - step / mass times its gradient ( the Newton step of a dirac of that mass: the hessian of the
+// transport is about 2 m sum_v n n^T ) and brought back where it stays inside the centred ball of radius `limit`
+// ( `opts`: [ step, limit, passes ] ), the next subset seeing the moved balls. MODE 0: one radius ( `radii( 0, 0 )` ),
+// masses 1 / n; 1: a radius and a mass each ( `radii( 0, i )`, `masses( 0, i )`, normalized, kept ). `points [ 1, n, 2 ]`
+// the start, `out [ 1, n, 2 ]` the end, `loss [ passes x S ]` the loss of each subset when it was taken. Three launches
+// of the pool per subset: the deposit ( the balls split between the threads, a row each per view ), the transport ( a
+// row a thread ), the gather with the move ( the balls split again: each its own gradient, no sum between threads ).
+
+template<int K,int P = 0,int MODE = 0>
+void pass_balls( const CpuQueue &queue, const auto &points, const auto &radii, const auto &masses, const auto &normals, const auto &params,
+                 const auto &data, const auto &order, const auto &opts, auto &&out, auto &&loss ) {
+    const auto Pt = view( points );
+    const auto R = view( radii );
+    const auto Ms = view( masses );
+    const auto D = view( data );
+    const auto O = view( order );
+    const auto OP = view( opts );
+    const auto X = view( out );
+    const auto L = view( loss );
+    const SI N = points.shape( 1 ), M = data.shape( 2 ), S = order.shape( 0 ), VS = order.shape( 1 );
+    const Profile pr = read_profile( view( params ), M, K );
+    const Parallel geo{ view( normals ) };
+    const double step = OP( 0 ), limit = OP( 1 );
+    const SI passes = SI( OP( 2 ) );
+    // ( 4 slices of balls per worker: the pool steals, so that slower cores -- a Mac's efficiency cores -- are not waited for )
+    const int nt = int( std::max<SI>( 1, std::min<SI>( 4 * SI( queue.nb_workers() ), ( N + 255 ) / 256 ) ) );
+    auto radius = [&]( SI i ) { return MODE == 0 ? double( R( 0, 0 ) ) : double( R( 0, i ) ); };
+    auto mass = [&]( SI i ) { return MODE == 0 ? 1.0 / double( N ) : double( Ms( 0, i ) ); };
+    auto inside = [&]( SI i, double &px, double &py ) {
+        const double room = std::max( limit - radius( i ), 0.0 ), d = std::sqrt( px * px + py * py );
+        if ( d > room ) { const double f = room / d; px *= f; py *= f; }
+    };
+
+    std::vector<double> x( size_t( 2 * N ) );
+    for ( SI i = 0; i < N; ++i ) {
+        double px = Pt( 0, i, 0 ), py = Pt( 0, i, 1 );
+        inside( i, px, py );
+        x[ 2 * i ] = px; x[ 2 * i + 1 ] = py;
+    }
+    auto ball = [&]( SI i ) {
+        return Ball<MODE>( pr, [&]( SI, SI q, int c ) { return x[ 2 * q + c ]; }, [&]( SI, SI q ) { return radius( q ); },
+                           [&]( SI, SI q ) { return mass( q ); }, 0, i, N );
+    };
+    std::vector<double> part( size_t( nt ) * VS * M ), rows( size_t( VS ) * M );
+    std::vector<SI> views( VS );
+    for ( SI pass = 0; pass < passes; ++pass ) {
+        for ( SI s = 0; s < S; ++s ) {
+            for ( SI j = 0; j < VS; ++j )
+                views[ j ] = SI( O( s, j ) );
+            // the deposit
+            queue.run_threads( nt, [&]( int th ) {
+                double *pt = &part[ size_t( th ) * VS * M ];
+                std::fill( pt, pt + VS * M, 0.0 );
+                for ( SI i = N * th / nt; i < N * ( th + 1 ) / nt; ++i ) {
+                    const Ball<MODE> bl = ball( i );
+                    for ( SI j = 0; j < VS; ++j ) {
+                        double sp, scale, ds[ 2 ], dsc[ 2 ];
+                        geo.project( views[ j ], bl.px, bl.py, sp, scale, ds, dsc );
+                        const double w = bl.rc * scale;
+                        double *row = pt + j * M;
+                        deposit_ball<P>( pr, [&]( SI c, double m ) { row[ c ] += m; }, sp, w, 1 / w, bl.mass );
+                    }
+                }
+            } );
+            // the transport, a row a thread
+            queue.run_threads( int( VS ), [&]( int j ) {
+                double *row = &rows[ size_t( j ) * M ];
+                for ( SI c = 0; c < M; ++c ) {
+                    double v = 0;
+                    for ( int th = 0; th < nt; ++th )
+                        v += part[ ( size_t( th ) * VS + j ) * M + c ];
+                    row[ c ] = v;
+                }
+                L( pass * S + s ) = transport_row( pr, [&]( SI c ) -> double & { return row[ c ]; }, [&]( SI c ) { return double( D( 0, views[ j ], c ) ); } );
+            } );
+            // the gather, the move, the projection
+            queue.run_threads( nt, [&]( int th ) {
+                for ( SI i = N * th / nt; i < N * ( th + 1 ) / nt; ++i ) {
+                    const Ball<MODE> bl = ball( i );
+                    double o[ 3 ] = { 0, 0, 0 }, om = 0;
+                    for ( SI j = 0; j < VS; ++j ) {
+                        const double *row = &rows[ size_t( j ) * M ];
+                        gather_view<P>( pr, geo, views[ j ], bl, [&]( SI e ) { return row[ e ]; }, o, om );
+                    }
+                    const double f = step / bl.mass;
+                    double px = x[ 2 * i ] - f * o[ 0 ], py = x[ 2 * i + 1 ] - f * o[ 1 ];
+                    inside( i, px, py );
+                    x[ 2 * i ] = px; x[ 2 * i + 1 ] = py;
+                }
+            } );
+        }
+    }
+    for ( SI i = 0; i < N; ++i ) {
+        X( 0, i, 0 ) = x[ 2 * i ];
+        X( 0, i, 1 ) = x[ 2 * i + 1 ];
+    }
+}
+
+// ── ORDERED SUBSETS OF DIRACS: whole passes in one call ( CPU ) ───────────────
+//
+// n diracs of mass 1 / n against the profiles: in view v, the dirac of RANK k ( its projection the k-th smallest ) goes
+// to `targets( v, k )`, the barycentre of the k-th slice of mass 1 / n of the profile. For each subset of views
+// ( `order( s, : )` ), the exact Newton step of the piece ( 2 / |S| sum_v n_v ( target - n_v . x ) ), the next subset
+// seeing the moved diracs. `opts`: [ passes, relax ] ( relax: the fraction of the step, 1 by default ). `points [ 1, n, 2 ]` the start, `out [ 1, n, 2 ]` the end, `loss
+// [ passes x S ]` the moving part of W2^2 of each subset when it was taken ( mean over its views ). Two launches of the
+// pool per subset: the sorts ( a view a thread; each view keeps its order from its last visit, so that a sort of keys
+// nearly in order is nearly a pass ), then the steps ( the diracs split between the threads ).
+
+template<class Key>
+void sort_nearly_sorted( std::vector<Key> &v ) {
+    // insertion sort while it stays cheap, else the full sort
+    SI moves = 0;
+    const SI n = SI( v.size() ), budget = 8 * n;
+    for ( SI i = 1; i < n; ++i ) {
+        Key k = v[ i ];
+        SI j = i - 1;
+        while ( j >= 0 && k.first < v[ j ].first ) {
+            v[ j + 1 ] = v[ j ];
+            --j;
+            if ( ++moves > budget ) {
+                v[ j + 1 ] = k;
+                std::sort( v.begin(), v.end(), []( const Key &a, const Key &b ) { return a.first < b.first; } );
+                return;
+            }
+        }
+        v[ j + 1 ] = k;
+    }
+}
+
+void pass_diracs( const CpuQueue &queue, const auto &points, const auto &normals, const auto &targets, const auto &order, const auto &opts,
+                  auto &&out, auto &&loss ) {
+    const auto Pt = view( points );
+    const auto NV = view( normals );
+    const auto B = view( targets );
+    const auto O = view( order );
+    const auto OP = view( opts );
+    const auto X = view( out );
+    const auto L = view( loss );
+    const SI N = points.shape( 1 ), V = normals.shape( 0 ), S = order.shape( 0 ), VS = order.shape( 1 ), passes = SI( OP( 0 ) );
+    const double relax = opts.shape( 0 ) > 1 ? OP( 1 ) : 1.0;     // the fraction of the Newton step
+    const int nt = int( std::max<SI>( 1, std::min<SI>( 4 * SI( queue.nb_workers() ), ( N + 1023 ) / 1024 ) ) );
+
+    using Key = std::pair<double,int>;
+    std::vector<double> x( size_t( 2 * N ) ), tgt( size_t( VS ) * N );
+    for ( SI i = 0; i < N; ++i ) {
+        x[ 2 * i ] = Pt( 0, i, 0 );
+        x[ 2 * i + 1 ] = Pt( 0, i, 1 );
+    }
+    std::vector<std::vector<int>> perm( static_cast<size_t>( V ) );          // the order of each view at its last visit
+    std::vector<std::vector<Key>> keys( static_cast<size_t>( VS ) );
+    std::vector<SI> views( VS );
+    std::vector<double> err( static_cast<size_t>( VS ) );
+    for ( SI pass = 0; pass < passes; ++pass ) {
+        for ( SI s = 0; s < S; ++s ) {
+            for ( SI j = 0; j < VS; ++j )
+                views[ j ] = SI( O( s, j ) );
+            queue.run_threads( int( VS ), [&]( int j ) {
+                const SI v = views[ j ];
+                const double nx = NV( v, 0 ), ny = NV( v, 1 );
+                auto &k = keys[ j ];
+                auto &p = perm[ v ];
+                k.resize( size_t( N ) );
+                if ( p.empty() ) {
+                    for ( SI i = 0; i < N; ++i )
+                        k[ i ] = { x[ 2 * i ] * nx + x[ 2 * i + 1 ] * ny, int( i ) };
+                    std::sort( k.begin(), k.end(), []( const Key &a, const Key &b ) { return a.first < b.first; } );
+                    p.resize( size_t( N ) );
+                } else {
+                    for ( SI r = 0; r < N; ++r ) {
+                        const SI i = p[ r ];
+                        k[ r ] = { x[ 2 * i ] * nx + x[ 2 * i + 1 ] * ny, int( i ) };
+                    }
+                    sort_nearly_sorted( k );
+                }
+                double e = 0;
+                double *t = &tgt[ size_t( j ) * N ];
+                for ( SI r = 0; r < N; ++r ) {
+                    p[ r ] = k[ r ].second;
+                    const double d = B( v, r ) - k[ r ].first;
+                    t[ k[ r ].second ] = d;                      // ( the target less the projection )
+                    e += d * d;
+                }
+                err[ j ] = e;
+            } );
+            double e = 0;
+            for ( SI j = 0; j < VS; ++j )
+                e += err[ j ];
+            L( pass * S + s ) = e / double( VS * N );
+            const double f = relax * 2.0 / double( VS );
+            queue.run_threads( nt, [&]( int th ) {
+                for ( SI i = N * th / nt; i < N * ( th + 1 ) / nt; ++i ) {
+                    double dx = 0, dy = 0;
+                    for ( SI j = 0; j < VS; ++j ) {
+                        const double r = tgt[ size_t( j ) * N + i ];
+                        dx += r * NV( views[ j ], 0 );
+                        dy += r * NV( views[ j ], 1 );
+                    }
+                    x[ 2 * i ] += f * dx;
+                    x[ 2 * i + 1 ] += f * dy;
+                }
+            } );
+        }
+    }
+    for ( SI i = 0; i < N; ++i ) {
+        X( 0, i, 0 ) = x[ 2 * i ];
+        X( 0, i, 1 ) = x[ 2 * i + 1 ];
+    }
+}
+
 // ── FIELDS: what the views ask of each ball ( to colour the shapes with; `otrec.loss.fields` ) ──────────────────────
 //
 // For each ball, over the views: sum delta n ( `fb [ B, n, 2 ]` ), sum delta^2 ( `fs [ B, n, 0 ]` ), sum of what the data
@@ -499,6 +711,12 @@ void fields_balls( const CpuQueue &queue, const auto &points, const auto &radii,
 
 // ── CUDA ──────────────────────────────────────────────────────────────────────
 #if defined( __CUDACC__ )
+
+#ifndef CCCL_DISABLE_CTK_COMPATIBILITY_CHECK
+#define CCCL_DISABLE_CTK_COMPATIBILITY_CHECK    // ( see `ContinuousOtPlan1d.h` )
+#endif
+#include <cub/cub.cuh>
+#include <cstdint>
 
 /// a block: one problem b and a tile of `TA` views ( its rows in shared memory, `M` each )
 /// DEBUG ( timing only, results wrong ): 1, no transport; 2, no gather; 4, the deposit without atomics ( racy )
@@ -648,6 +866,268 @@ void loss_balls( const Queue &queue, const auto &points, const auto &radii, cons
         launch_kernel( queue, &split_gather_kernel<K,MODE,P,BLOCK,decltype( Pt ),decltype( R ),decltype( Ms ),decltype( H ),decltype( GP ),decltype( GR ),decltype( GM )>,
                        int( B * nbb * tiles ), BLOCK, 0, PP, geo, N, A, M, nbb, tiles, Pt, R, Ms, H, GP, GR, GM );
     }
+}
+
+// ── ORDERED SUBSETS ON THE CARD ───────────────────────────────────────────────
+//
+// The same passes as on the CPU, a kernel per phase and per subset, all on the card's stream ( nothing comes back to
+// the host between two subsets ). The number of passes is taken from the shape of `loss` ( `opts` stays on the card,
+// read by the kernels ). Scratches by `cudaMallocAsync` on the stream.
+//
+// BALLS: a block per slice of `BLOCK` balls deposits them over the views of the subset in shared memory ( the rows of
+// the subset, when they fit in 48 kB; else straight in the global rows ), then adds its rows to the global ones; the
+// transport, a block of a thread per view ( the deposit copied to the potential, the deposit zeroed for the next
+// subset ); the gather with the move, a thread per ball over the views of the subset.
+//
+// DIRACS: the keys ( the view of the subset in the high bits, the order-preserving bits of the float projection ),
+// ONE radix sort of all of them ( `cub::DeviceRadixSort` ), the target less the exact projection of the dirac of each
+// rank ( with the error, summed by blocks ), then the steps, a thread per dirac.
+
+/// the room left to a ball: brought back inside the centred ball of radius `limit - r`
+SDOT_P1F_HD void keep_inside( double limit, double r, double &px, double &py ) {
+    const double room = limit - r > 0 ? limit - r : 0.0, d = sqrt( px * px + py * py );
+    if ( d > room ) { const double f = room / d; px *= f; py *= f; }
+}
+
+template<int MODE,class VR>
+SDOT_P1F_HD double radius_of( const VR &R, SI i ) { return MODE == 0 ? double( R( 0, 0 ) ) : double( R( 0, i ) ); }
+
+template<class VL>
+__global__ void zero_loss_kernel( VL L, SI n ) {
+    const SI q = SI( blockIdx.x ) * blockDim.x + threadIdx.x;
+    if ( q < n )
+        L( q ) = 0;
+}
+
+template<int MODE,class VP,class VR>
+__global__ void pass_init_kernel( VP Pt, VR R, View<double,1> OP, View<double,3> X, SI N ) {
+    const SI i = SI( blockIdx.x ) * blockDim.x + threadIdx.x;
+    if ( i >= N )
+        return;
+    double px = Pt( 0, i, 0 ), py = Pt( 0, i, 1 );
+    keep_inside( OP( 1 ), radius_of<MODE>( R, i ), px, py );
+    X( 0, i, 0 ) = px;
+    X( 0, i, 1 ) = py;
+}
+
+template<int K,int MODE,int P,int BLOCK,bool SHARED,class VR,class VM,class VO>
+__global__ void __launch_bounds__( BLOCK ) pass_deposit_kernel( View<double,1> PP, Parallel geo, SI N, SI M, SI VS, SI s, View<double,3> X, VR R, VM Ms,
+                                                                VO O, double *H ) {
+    extern __shared__ double srows[];
+    const Profile pr = read_profile( PP, M, K );
+    if constexpr ( SHARED ) {
+        for ( SI q = threadIdx.x; q < VS * M; q += BLOCK )
+            srows[ q ] = 0;
+        __syncthreads();
+    }
+    const SI i = SI( blockIdx.x ) * BLOCK + threadIdx.x;
+    if ( i < N ) {
+        const Ball<MODE> bl( pr, X, R, Ms, 0, i, N );
+        for ( SI j = 0; j < VS; ++j ) {
+            double sp, scale, ds[ 2 ], dsc[ 2 ];
+            geo.project( SI( O( s, j ) ), bl.px, bl.py, sp, scale, ds, dsc );
+            const double w = bl.rc * scale;
+            double *row = ( SHARED ? srows : H ) + j * M;
+            deposit_ball<P>( pr, [&]( SI c, double m ) { atomicAdd( row + c, m ); }, sp, w, 1 / w, bl.mass );
+        }
+    }
+    if constexpr ( SHARED ) {
+        __syncthreads();
+        for ( SI q = threadIdx.x; q < VS * M; q += BLOCK )
+            if ( srows[ q ] != 0 )
+                atomicAdd( H + q, srows[ q ] );
+    }
+}
+
+/// one block, a thread per view of the subset: the potential of each row in `G`, the deposit `H` zeroed, the loss summed
+template<class VD,class VO,class VL>
+__global__ void pass_transport_kernel( View<double,1> PP, SI M, int K, SI VS, SI s, VO O, VD D, double *H, double *G, VL L, SI li ) {
+    extern __shared__ double sloss[];
+    const Profile pr = read_profile( PP, M, K );
+    for ( SI j = threadIdx.x; j < VS; j += blockDim.x ) {
+        double *h = H + j * M, *g = G + j * M;
+        for ( SI c = 0; c < M; ++c ) {
+            g[ c ] = h[ c ];
+            h[ c ] = 0;
+        }
+        const SI v = SI( O( s, j ) );
+        sloss[ j ] = transport_row( pr, [&]( SI c ) -> double & { return g[ c ]; }, [&]( SI c ) { return double( D( 0, v, c ) ); } );
+    }
+    __syncthreads();
+    if ( threadIdx.x == 0 ) {
+        double e = 0;
+        for ( SI j = 0; j < VS; ++j )
+            e += sloss[ j ];
+        L( li ) = e;
+    }
+}
+
+template<int K,int MODE,int P,int BLOCK,class VR,class VM,class VO>
+__global__ void __launch_bounds__( BLOCK ) pass_move_kernel( View<double,1> PP, View<double,1> OP, Parallel geo, SI N, SI M, SI VS, SI s, View<double,3> X,
+                                                             VR R, VM Ms, VO O, const double *G ) {
+    const SI i = SI( blockIdx.x ) * BLOCK + threadIdx.x;
+    if ( i >= N )
+        return;
+    const Profile pr = read_profile( PP, M, K );
+    const Ball<MODE> bl( pr, X, R, Ms, 0, i, N );
+    typename Prec<P>::A o[ 3 ] = { 0, 0, 0 };
+    double om = 0;
+    for ( SI j = 0; j < VS; ++j ) {
+        const double *row = G + j * M;
+        gather_view<P>( pr, geo, SI( O( s, j ) ), bl, [&]( SI e ) { return row[ e ]; }, o, om );
+    }
+    const double f = OP( 0 ) / bl.mass;
+    double px = bl.px - f * double( o[ 0 ] ), py = bl.py - f * double( o[ 1 ] );
+    keep_inside( OP( 1 ), bl.r, px, py );
+    X( 0, i, 0 ) = px;
+    X( 0, i, 1 ) = py;
+}
+
+template<int K,int P = 0,int MODE = 0,class Queue> requires ( ! std::is_same_v<Queue,CpuQueue> )
+void pass_balls( const Queue &queue, const auto &points, const auto &radii, const auto &masses, const auto &normals, const auto &params,
+                 const auto &data, const auto &order, const auto &opts, auto &&out, auto &&loss ) {
+    constexpr int BLOCK = 256;
+    const auto Pt = view( points );
+    const auto R = view( radii );
+    const auto Ms = view( masses );
+    const auto D = view( data );
+    const auto O = view( order );
+    const auto OP = view( opts );
+    const auto X = view( out );
+    const auto L = view( loss );
+    const auto PP = view( params );
+    const Parallel geo{ view( normals ) };
+    const SI N = points.shape( 1 ), M = data.shape( 2 ), S = order.shape( 0 ), VS = order.shape( 1 ), nl = loss.shape( 0 ), passes = nl / S;
+    cudaStream_t stream = queue.stream;
+    double *H = nullptr;
+    cudaMallocAsync( &H, size_t( 2 * VS * M ) * sizeof( double ), stream );
+    cudaMemsetAsync( H, 0, size_t( 2 * VS * M ) * sizeof( double ), stream );
+    double *G = H + VS * M;
+    const int nbb = int( ( N + BLOCK - 1 ) / BLOCK );
+    const bool shared = VS * M * SI( sizeof( double ) ) <= 48 * 1024;
+    launch_kernel( queue, &zero_loss_kernel<decltype( L )>, int( ( nl + 255 ) / 256 ), 256, 0, L, nl );
+    launch_kernel( queue, &pass_init_kernel<MODE,decltype( Pt ),decltype( R )>, nbb, BLOCK, 0, Pt, R, OP, X, N );
+    const int tt = int( std::min<SI>( VS, 256 ) );
+    for ( SI pass = 0; pass < passes; ++pass ) {
+        for ( SI s = 0; s < S; ++s ) {
+            if ( shared )
+                launch_kernel( queue, &pass_deposit_kernel<K,MODE,P,BLOCK,true,decltype( R ),decltype( Ms ),decltype( O )>, nbb, BLOCK,
+                               int( VS * M * sizeof( double ) ), PP, geo, N, M, VS, s, X, R, Ms, O, H );
+            else
+                launch_kernel( queue, &pass_deposit_kernel<K,MODE,P,BLOCK,false,decltype( R ),decltype( Ms ),decltype( O )>, nbb, BLOCK, 0,
+                               PP, geo, N, M, VS, s, X, R, Ms, O, H );
+            launch_kernel( queue, &pass_transport_kernel<decltype( D ),decltype( O ),decltype( L )>, 1, tt, int( VS * sizeof( double ) ),
+                           PP, M, K, VS, s, O, D, H, G, L, pass * S + s );
+            launch_kernel( queue, &pass_move_kernel<K,MODE,P,BLOCK,decltype( R ),decltype( Ms ),decltype( O )>, nbb, BLOCK, 0,
+                           PP, OP, geo, N, M, VS, s, X, R, Ms, O, ( const double * )G );
+        }
+    }
+    cudaFreeAsync( H, stream );
+}
+
+/// an order-preserving 32-bit key of a position, as a float
+__device__ __forceinline__ std::uint32_t dirac_float_key( double x ) {
+    const std::uint32_t u = __float_as_uint( float( x ) );
+    return ( u & 0x80000000u ) ? ~u : ( u | 0x80000000u );
+}
+
+template<class VN,class VO>
+__global__ void dirac_keys_kernel( View<double,3> X, VN NV, VO O, SI s, SI N, SI VS, std::uint64_t *keys, int *ids ) {
+    const SI q = SI( blockIdx.x ) * blockDim.x + threadIdx.x;
+    if ( q >= VS * N )
+        return;
+    const SI j = q / N, i = q % N, v = SI( O( s, j ) );
+    keys[ q ] = ( std::uint64_t( j ) << 32 ) | dirac_float_key( X( 0, i, 0 ) * NV( v, 0 ) + X( 0, i, 1 ) * NV( v, 1 ) );
+    ids[ q ] = int( i );
+}
+
+template<int BLOCK,class VN,class VB,class VO,class VL>
+__global__ void __launch_bounds__( BLOCK ) dirac_targets_kernel( View<double,3> X, VN NV, VB TB, VO O, SI s, SI N, SI VS, const int *sids, double *tgt,
+                                                                 VL L, SI li, double inv ) {
+    using Reduce = cub::BlockReduce<double,BLOCK>;
+    __shared__ typename Reduce::TempStorage tmp;
+    const SI q = SI( blockIdx.x ) * BLOCK + threadIdx.x;
+    double e = 0;
+    if ( q < VS * N ) {
+        const SI j = q / N, r = q % N, i = sids[ q ], v = SI( O( s, j ) );
+        const double d = TB( v, r ) - ( X( 0, i, 0 ) * NV( v, 0 ) + X( 0, i, 1 ) * NV( v, 1 ) );
+        tgt[ j * N + i ] = d;
+        e = d * d;
+    }
+    e = Reduce( tmp ).Sum( e );
+    if ( threadIdx.x == 0 )
+        atomicAdd( &L( li ), e * inv );
+}
+
+template<class VN,class VO>
+__global__ void dirac_step_kernel( View<double,3> X, VN NV, VO O, View<double,1> OP, bool has_relax, SI s, SI N, SI VS, const double *tgt ) {
+    const SI i = SI( blockIdx.x ) * blockDim.x + threadIdx.x;
+    if ( i >= N )
+        return;
+    double dx = 0, dy = 0;
+    for ( SI j = 0; j < VS; ++j ) {
+        const SI v = SI( O( s, j ) );
+        const double r = tgt[ j * N + i ];
+        dx += r * NV( v, 0 );
+        dy += r * NV( v, 1 );
+    }
+    const double f = ( has_relax ? OP( 1 ) : 1.0 ) * 2.0 / double( VS );
+    X( 0, i, 0 ) += f * dx;
+    X( 0, i, 1 ) += f * dy;
+}
+
+template<class VP>
+__global__ void dirac_copy_kernel( VP Pt, View<double,3> X, SI N ) {
+    const SI i = SI( blockIdx.x ) * blockDim.x + threadIdx.x;
+    if ( i < N ) {
+        X( 0, i, 0 ) = Pt( 0, i, 0 );
+        X( 0, i, 1 ) = Pt( 0, i, 1 );
+    }
+}
+
+template<class Queue> requires ( ! std::is_same_v<Queue,CpuQueue> )
+void pass_diracs( const Queue &queue, const auto &points, const auto &normals, const auto &targets, const auto &order, const auto &opts,
+                  auto &&out, auto &&loss ) {
+    constexpr int BLOCK = 256;
+    const auto Pt = view( points );
+    const auto NV = view( normals );
+    const auto TB = view( targets );
+    const auto O = view( order );
+    const auto OP = view( opts );
+    const auto X = view( out );
+    const auto L = view( loss );
+    const SI N = points.shape( 1 ), S = order.shape( 0 ), VS = order.shape( 1 ), nl = loss.shape( 0 ), passes = nl / S, Q = VS * N;
+    const bool has_relax = opts.shape( 0 ) > 1;
+    int end_bit = 32;
+    while ( ( SI( 1 ) << ( end_bit - 32 ) ) < VS )
+        ++end_bit;
+    cudaStream_t stream = queue.stream;
+    std::uint64_t *keys = nullptr;
+    int *ids = nullptr;
+    double *tgt = nullptr;
+    char *tmp = nullptr;
+    std::size_t bytes = 0;
+    cub::DeviceRadixSort::SortPairs( nullptr, bytes, keys, keys + Q, ids, ids + Q, int( Q ), 0, end_bit, stream );
+    cudaMallocAsync( &keys, size_t( 2 * Q ) * sizeof( std::uint64_t ), stream );
+    cudaMallocAsync( &ids, size_t( 2 * Q ) * sizeof( int ), stream );
+    cudaMallocAsync( &tgt, size_t( Q ) * sizeof( double ), stream );
+    cudaMallocAsync( &tmp, bytes, stream );
+    const int nq = int( ( Q + BLOCK - 1 ) / BLOCK ), nn = int( ( N + BLOCK - 1 ) / BLOCK );
+    launch_kernel( queue, &zero_loss_kernel<decltype( L )>, int( ( nl + 255 ) / 256 ), 256, 0, L, nl );
+    launch_kernel( queue, &dirac_copy_kernel<decltype( Pt )>, nn, BLOCK, 0, Pt, X, N );
+    for ( SI pass = 0; pass < passes; ++pass ) {
+        for ( SI s = 0; s < S; ++s ) {
+            launch_kernel( queue, &dirac_keys_kernel<decltype( NV ),decltype( O )>, nq, BLOCK, 0, X, NV, O, s, N, VS, keys, ids );
+            cub::DeviceRadixSort::SortPairs( tmp, bytes, keys, keys + Q, ids, ids + Q, int( Q ), 0, end_bit, stream );
+            launch_kernel( queue, &dirac_targets_kernel<BLOCK,decltype( NV ),decltype( TB ),decltype( O ),decltype( L )>, nq, BLOCK, 0,
+                           X, NV, TB, O, s, N, VS, ( const int * )( ids + Q ), tgt, L, pass * S + s, 1.0 / double( Q ) );
+            launch_kernel( queue, &dirac_step_kernel<decltype( NV ),decltype( O )>, nn, BLOCK, 0, X, NV, O, OP, has_relax, s, N, VS, ( const double * )tgt );
+        }
+    }
+    cudaFreeAsync( keys, stream );
+    cudaFreeAsync( ids, stream );
+    cudaFreeAsync( tgt, stream );
+    cudaFreeAsync( tmp, stream );
 }
 
 

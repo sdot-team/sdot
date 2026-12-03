@@ -230,10 +230,11 @@ struct Aggregation {
         for ( SI i = 0; i < L.n; ++i ) dmax = std::max( dmax, L.dia[ i ] );
         if ( ! ( dmax > c_star ) ) return false;
         bool changed = false;
-        for ( SI i = 0; i < L.n; ++i ) {
-            if ( ! ( L.dia[ i ] > c_star ) ) continue;
-            for ( SI e = L.row[ i ]; e < L.row[ i + 1 ]; ++e ) {
-                const SI j = L.col[ e ];
+        for ( SI r = 0; r < L.n; ++r ) {                 // ( rows, by seed or by rank: `seed_of` )
+            if ( ! ( L.dia[ r ] > c_star ) ) continue;
+            const SI i = L.seed_of( r );
+            for ( SI e = L.row[ r ]; e < L.row[ r + 1 ]; ++e ) {
+                const SI j = L.seed_of( L.col[ e ] );
                 if ( j <= i || ! ( L.c[ e ] > c_star ) ) continue;
                 const double m = L.c[ e ] * ulp_of( std::max( std::fabs( w[ i ] ), std::fabs( w[ j ] ) ) );
                 if ( m * margin > tau( std::min( nu[ i ], nu[ j ] ) ) && unite( i, j ) ) { changed = true; ++nb_merged_pairs; }
@@ -261,12 +262,13 @@ struct Aggregation {
             M.assign( size_t( k * k ), 0.0 );
             r.resize( k );
             for ( SI u = 0; u < k; ++u ) {
-                const SI i = mem[ u ];
-                M[ u * k + u ] = L.dia[ i ];
+                const SI i = mem[ u ], ri = L.row_of( i );
+                M[ u * k + u ] = L.dia[ ri ];
                 r[ u ] = N[ i ] - a[ i ];
-                for ( SI e = L.row[ i ]; e < L.row[ i + 1 ]; ++e ) {
-                    const auto it = std::lower_bound( mem.begin(), mem.end(), L.col[ e ] );
-                    if ( it != mem.end() && *it == L.col[ e ] ) M[ u * k + SI( it - mem.begin() ) ] -= L.c[ e ];
+                for ( SI e = L.row[ ri ]; e < L.row[ ri + 1 ]; ++e ) {
+                    const SI j = L.seed_of( L.col[ e ] );
+                    const auto it = std::lower_bound( mem.begin(), mem.end(), j );
+                    if ( it != mem.end() && *it == j ) M[ u * k + SI( it - mem.begin() ) ] -= L.c[ e ];
                 }
             }
             if ( ! cholesky_solve( k, M, r ) ) continue;

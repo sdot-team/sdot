@@ -295,7 +295,7 @@ if test( "the_barycenters_and_the_cost_of_a_solve_are_the_moments_of_the_mesh" )
 
 
 if test( "the_width_continuation_of_a_tetrahedral_mesh_goes_through_its_spreading" ):
-    # `continuation = "always"`: the path of the spread meshes ( `Mesh.spread`, the corner averages ), then the mesh
+    # `continuation = "always"`: the path of the spread meshes ( the corner averages, `sdotplan/convolved/Mesh.h` ), then the mesh
     import numpy
     from scipy.spatial import Delaunay
     from sdot.OtProblem import Iterative, OtProblem
@@ -309,7 +309,7 @@ if test( "the_width_continuation_of_a_tetrahedral_mesh_goes_through_its_spreadin
     plan = OtProblem( SumOfDiracs( rng.uniform( 0.05, 0.95, size = ( n, 3 ) ) ), mesh ).solve( Iterative( continuation = "always" ) )
     m = numpy.asarray( plan.cell_masses ).reshape( -1 )
     assert plan.converged and numpy.abs( m * n - 1 ).max() < 1e-6, ( plan.stats, numpy.abs( m * n - 1 ).max() )
-    assert plan.stats[ "spread_stages" ][ -1 ] == 0 and len( plan.stats[ "spread_stages" ] ) >= 2, plan.stats[ "spread_stages" ]
+    assert plan.stats[ "nb_continuation_steps" ] >= 2, plan.stats
 
 
 if test( "a_dg1_mesh_holds_a_hole" ):
@@ -354,4 +354,63 @@ if test( "the_spreading_solves_what_the_plain_newton_does_not" ):
     plan = OtProblem( SumOfDiracs( pos ), mesh ).solve( Iterative() )
     m = numpy.asarray( plan.cell_masses ).reshape( -1 )
     assert plan.converged and numpy.abs( m * n - 1 ).max() < 1e-5, ( plan.stats[ "status" ], numpy.abs( m * n - 1 ).max() )   # ( tol 1e-8 on the masses )
-    assert plan.stats[ "spread_stages" ][ -1 ] == 0, plan.stats
+    assert plan.stats[ "nb_continuation_steps" ] >= 2, plan.stats
+
+
+def _annulus( nr = 8, nt = 64, r0 = 0.25, r1 = 0.5 ):
+    """a mesh of the annulus `r0 < | x - ( 0.5, 0.5 ) | < r1` alone: no simplex in its hole"""
+    import numpy
+    r = numpy.linspace( r0, r1, nr + 1 )
+    t = numpy.linspace( 0, 2 * numpy.pi, nt, endpoint = False )
+    R, T = numpy.meshgrid( r, t, indexing = "ij" )
+    nodes = numpy.stack( [ 0.5 + R.ravel() * numpy.cos( T.ravel() ), 0.5 + R.ravel() * numpy.sin( T.ravel() ) ], 1 )
+    idx = lambda i, j: i * nt + j % nt
+    sx = [ c for i in range( nr ) for j in range( nt ) for c in ( [ idx( i, j ), idx( i + 1, j ), idx( i + 1, j + 1 ) ], [ idx( i, j ), idx( i + 1, j + 1 ), idx( i, j + 1 ) ] ) ]
+    return nodes, numpy.array( sx )
+
+
+if test( "the_convex_envelope_of_an_annulus_is_its_hull" ):
+    # `envelope_data` ( `Mesh._envelope_data`, read by `sdotplan/convolved/MeshPath.h::MeshEnvelope` ): the convex hull of the support,
+    # covered by simplices, `fill` the volume of the mesh over the hull's; the inscribed box is in the hull ( in the hole too ); kept by
+    # `with_values` and `normalized_version`. A square mesh, positive everywhere, is its own envelope: nothing stored
+    import numpy
+    from sdot.distributions.Mesh import Mesh
+    nodes, sx = _annulus()
+    m = Mesh( nodes, sx )
+    env = numpy.asarray( m.envelope_data, dtype = float )
+    fill, Nh, H, Bh = env[ 0 ], int( env[ 1 ] ), int( env[ 2 ] ), int( env[ 3 ] )
+    assert H > 0 and len( env ) == 4 + Nh * 2 + H * 3 + H * 6 + Bh * 8, ( Nh, H, Bh, len( env ) )
+    hn = env[ 4:4 + 2 * Nh ].reshape( Nh, 2 )
+    hs = env[ 4 + 2 * Nh:4 + 2 * Nh + 3 * H ].reshape( H, 3 ).astype( int )
+    P = hn[ hs ]
+    vol = ( numpy.abs( numpy.linalg.det( P[ :, 1: ] - P[ :, :1 ] ) ) / 2 ).sum()
+    assert abs( vol - numpy.pi * 0.25 ) < 0.01, vol                                 # ( the polygon of 64 sides of radius 0.5 )
+    assert abs( fill - numpy.asarray( m.corner_weights ).sum() / vol ) < 1e-12, fill
+    dirs, offs = m._hull_planes
+    lo, hi = m.inscribed_box()
+    assert ( dirs @ lo <= offs + 1e-12 ).all() and ( dirs @ hi <= offs + 1e-12 ).all() and hi[ 0 ] - lo[ 0 ] > 0.5
+    assert numpy.array_equal( numpy.asarray( m.normalized_version().envelope_data ), env )
+    nodes, sx = _square_mesh( 100, 3 )
+    assert numpy.array_equal( numpy.asarray( Mesh( nodes, sx ).envelope_data ), [ 1, 0, 0, 0 ] )
+
+
+if test( "seeds_in_the_hole_of_an_annulus_converge_through_the_convex_envelope" ):
+    # the support of the mesh is not convex: seeds in its hole have no mass at any width of the spreading ( a constant annulus has
+    # nothing to spread ), and the plain Newton stops at its iteration limit. The continuation toward the convex hull ( C++,
+    # `sdotplan/convolved/Mesh.h` ) starts from the uniform density on it ( every cell has mass ) and converges
+    import numpy
+    from sdot.OtProblem import Iterative, OtProblem
+    from sdot.distributions.Mesh import Mesh
+    from sdot.distributions.SumOfDiracs import SumOfDiracs
+    nodes, sx = _annulus()
+    rng = numpy.random.default_rng( 5 )
+    for name, values in ( ( "constant", None ), ( "contrasted", 1e-3 + numpy.exp( - ( ( nodes[ :, 0 ] - 0.85 ) ** 2 + ( nodes[ :, 1 ] - 0.5 ) ** 2 ) / 0.002 ) ) ):
+        mesh = Mesh( nodes, sx, values = values )
+        n = 1000
+        pos = 0.5 + rng.uniform( -0.12, 0.12, ( n, 2 ) )
+        plain = OtProblem( SumOfDiracs( pos ), mesh ).solve( Iterative( continuation = "never", on_failure = "ignore" ) )
+        assert not plain.converged, name
+        plan = OtProblem( SumOfDiracs( pos ), mesh ).solve( Iterative() )
+        m = numpy.asarray( plan.cell_masses ).reshape( -1 )
+        assert plan.converged and numpy.abs( m * n - 1 ).max() < 1e-5, ( name, plan.stats[ "status" ], numpy.abs( m * n - 1 ).max() )
+        assert plan.stats[ "nb_continuation_steps" ] >= 2, ( name, plan.stats )

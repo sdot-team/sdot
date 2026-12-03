@@ -2819,6 +2819,43 @@ if test( "laplacian_solve_is_the_hessian_solve_and_its_own_adjoint" ):
     check_grad( lambda b: PowerDiagram( pos, w, distribution = dst, memory = 0 ).laplacian_solve( b, linear_solver = "cholesky" ), r, seed = 5 )
 
 
+if test( "laplacian_solve_of_a_graph_that_falls_apart" ):
+    import numpy
+    from loom.testing import need
+    from sdot.PowerDiagram import PowerDiagram
+    from sdot.distributions.Image import Image
+    need( "cpu" )
+    # A seed alone in the black, around an island of one lit pixel: all its facets cross a zero density, the laplacian has a
+    # kernel of TWO constants ( the island, the rest ). The rest is solved with the gauge `x_0 = 0`, the island gets a zero
+    # solution, its right-hand side being inconsistent. The multigrid took the constants as the whole kernel and diverged
+    # ( NaN, image correlation 2026-11-27 ); every method must now give the same solution as a dense solve of the rest.
+    rng = numpy.random.default_rng( 0 )
+    values = numpy.zeros( ( 16, 16 ) )
+    values[ 8:, : ] = 1 + rng.random( ( 8, 16 ) )
+    values[ 2, 7 ] = 1.0
+    n = 60
+    pos = numpy.concatenate( [ [ [ 2.5 / 16, 7.5 / 16 ] ], numpy.stack( [ 0.55 + 0.4 * rng.random( n - 1 ), rng.random( n - 1 ) ], 1 ) ] )
+    pos = pos[ [ 1, 0, *range( 2, n ) ] ]                 # ( the gauge seed 0 in the main part, the island seed 1 )
+    pd = PowerDiagram( pos, numpy.zeros( n ), distribution = Image( values ), memory = 0 )
+    cnt, ids, vals = pd.hessian_rows()
+    L = numpy.zeros( ( n, n ) )
+    for i in range( n ):
+        for q in range( cnt[ i ] ):
+            if ids[ i, q ] >= 0:
+                L[ i, ids[ i, q ] ] -= vals[ i, q ]
+                L[ i, i ] += vals[ i, q ]
+    assert L[ 1, 1 ] == 0, "the island seed must have no coupling"
+    r = rng.normal( size = n )
+    r -= r.mean()
+    rest = [ i for i in range( n ) if i != 1 ]
+    ref = numpy.zeros( n )
+    ref[ rest[ 1: ] ] = numpy.linalg.solve( L[ numpy.ix_( rest[ 1: ], rest[ 1: ] ) ], r[ rest[ 1: ] ] )
+    for method in ( "cholesky", "cg", "mg", "auto" ):
+        x = _host( pd.laplacian_solve( r, linear_solver = method ) ).reshape( -1 )
+        assert numpy.isfinite( x ).all() and x[ 0 ] == 0 and x[ 1 ] == 0, ( method, x[ :2 ] )
+        assert numpy.abs( x - ref ).max() < 1e-4 * numpy.abs( ref ).max(), ( method, numpy.abs( x - ref ).max() )
+
+
 if test( "moments_of_a_diagram_are_differentiable_like_the_measures" ):
     import numpy
     from loom.testing import check_grad, need

@@ -171,6 +171,74 @@ class Image( Distribution ):
         return ( numpy.concatenate( [ nrm, -nrm ] ),
                  numpy.concatenate( [ hi + sh, -( lo + sh ) ] ) )
 
+    def _positive_pixels( self ):
+        """the pixels where the density is positive ( a host boolean array of the grid's shape: a constant > 0, or all the Bernstein
+        coefficients > 0 ), or `None` ( a tracer, a batch )"""
+        from loom.tensor.host import to_host
+        if self.batch_axes:
+            return None
+        try:
+            if self.is_polynomial:
+                c = numpy.asarray( to_host( self.coeffs.raw ), dtype = float )
+                return ( c > 0 ).all( axis = -1 )
+            return numpy.asarray( to_host( self.values.raw ), dtype = float ) > 0
+        except ( TypeError, ValueError, RuntimeError, AttributeError ):
+            return None
+
+    def inscribed_box( self ):
+        """= Internals
+
+        the largest CUBE OF PIXELS where the density is positive ( see `Distribution.inscribed_box` ): where the similarity start
+        packs the seeds ( `sdotplan/Solve.h` ), instead of the whole box of the image, black pixels included. A binary search on the
+        side, each side tested on a summed-area table. `None` when every pixel is positive ( the box of the domain is then right ),
+        when none is, or for a frame that is not diagonal ( a box of pixels is then not a box of the space )"""
+        if "_inscribed" in self.__dict__:
+            return self.__dict__[ "_inscribed" ]
+        self.__dict__[ "_inscribed" ] = res = self._largest_positive_cube()
+        return res
+
+    def _largest_positive_cube( self ):
+        """`inscribed_box`, computed"""
+        g = self._grid_geometry()
+        pos = self._positive_pixels()
+        if g is None or pos is None or pos.all() or not pos.any():
+            return None
+        d, frame, origin, lo, hi = g
+        if numpy.abs( frame - numpy.diag( numpy.diag( frame ) ) ).max() > 0 or pos.ndim != d:
+            return None
+        sat = numpy.zeros( tuple( n + 1 for n in pos.shape ), numpy.int64 )
+        sat[ ( slice( 1, None ), ) * d ] = pos.astype( numpy.int64 )
+        for a in range( d ):
+            sat = numpy.cumsum( sat, axis = a )
+
+        def full_at( r ):
+            """the lowest corner of a cube of `r` positive pixels, or `None`"""
+            if r > min( pos.shape ):
+                return None
+            count = 0
+            for corner in range( 2 ** d ):               # ( the counts of all the cubes at once: slices of the table )
+                up = [ ( corner >> a ) & 1 for a in range( d ) ]
+                count = count + ( -1 ) ** ( d - sum( up ) ) * sat[ tuple( slice( r * u, r * u + n - r + 1 ) for u, n in zip( up, pos.shape ) ) ]
+            ok = numpy.argwhere( count == r ** d )
+            return None if not len( ok ) else ok[ len( ok ) // 2 ]
+        best, a_, b_ = full_at( 1 ), 1, min( pos.shape ) + 1
+        while b_ - a_ > 1:                               # ( `a_` holds a full cube, `b_` does not )
+            m = ( a_ + b_ ) // 2
+            c = full_at( m )
+            if c is None:
+                b_ = m
+            else:
+                a_, best = m, c
+        knots = None
+        if self.knots.is_defined:
+            from loom.tensor.host import to_host
+            knots = numpy.asarray( to_host( self.knots.raw ), dtype = float ).reshape( d, -1 )
+        t = lambda a, i: knots[ a, i ] if knots is not None else float( i )
+        f = numpy.diag( frame )
+        x0 = numpy.array( [ origin[ a ] + f[ a ] * t( a, best[ a ] ) for a in range( d ) ] )
+        x1 = numpy.array( [ origin[ a ] + f[ a ] * t( a, best[ a ] + a_ ) for a in range( d ) ] )
+        return numpy.minimum( x0, x1 ), numpy.maximum( x0, x1 )
+
     # ---- the display of the cells where the image has mass ( `PowerDiagram.support_pieces` ) --------------------------------
 
     def display_blocks( self, threshold = 0.0 ):

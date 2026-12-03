@@ -87,10 +87,9 @@ if test( "a store with ao = True bakes each chunk; sdot.ao gives the same codes 
             v.add_faces( pos + [ 0, 0, 0.1 * k ], F )
         v.close()
     services = json.loads( Path( paths[ False ], "services.json" ).read_text() )
-    from sdot.viz.services import version
-    ao_entry = services[ "services" ][ "sdot.ao" ]                     # ( format 2, errand ADR 0027: names, no paths )
-    assert services[ "format" ] == 2 and ao_entry[ "protocol" ] == 1 and ao_entry[ "version" ] == version( "sdot.ao" )
-    assert ao_entry[ "described" ][ "run" ][ :3 ] == [ "{python}", "-m", "sdot.viz.services.ao" ]
+    ao_entry = services[ "services" ][ "sdot.ao" ]                     # ( format 4, errand ADR 0041: the description, no paths )
+    assert services[ "format" ] == 4 and ao_entry[ "name" ] == "sdot.ao" and ao_entry[ "protocol" ] == 1
+    assert ao_entry[ "run" ][ :3 ] == [ "{python}", "-m", "sdot.viz.services.ao" ]
     assert str( Path.home() ) not in Path( paths[ False ], "services.json" ).read_text(), "no path of the writer's"
     for i in range( 2 ):
         arr_ao, _ = read_scene( paths[ True ] ).frame( i )

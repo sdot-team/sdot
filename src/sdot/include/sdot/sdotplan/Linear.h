@@ -8,18 +8,15 @@
 // Eigen has no business being in every generated unit.
 //
 //   CHOLESKY  Eigen `SimplicialLDLT`, AMD reordering, the symbolic analysis redone ONLY
-//             when the pattern changes. Scalar and sequential, but it wins on the lines cloud
-//             at n=1e5, and in 2D up to a few hundred thousand seeds.
-//   MG        the in-house multigrid of the old campaign ( `Multigrid.h` ): aggregation by the order of the BSP
-//             tree, smoothed prolongation, Chebyshev smoother, direct bottom, and a hierarchy and a recycled subspace
-//             REUSED from one Newton iteration to the next. Parallel on loom's thread pool, no OpenMP.
+//             when the pattern changes. Exact, scalar and sequential: an OPTION ( tiny systems, tests ).
+//   MG        the in-house multigrid ( `Multigrid.h` ): classical coarsening ( PMIS + extended+i ), Chebyshev
+//             smoother, direct bottom, and a hierarchy and a recycled subspace REUSED from one Newton iteration to the
+//             next. Parallel on loom's thread pool, no OpenMP. THE DEFAULT everywhere.
 //   CG        the conjugate gradient preconditioned by Jacobi, written here: what remains when Eigen
 //             is not there ( `__has_include` ). Five times slower than Cholesky, but
 //             always available.
 //
-// Measured in `solvers_des_familles` ( README § 3, § 10 ): Cholesky 11.9 s against Ruge-Stuben
-// 15.2 s on the 2D lines at 1e5; on the uniform it is the opposite, and at 1e6 Cholesky does not
-// scale. AUTO chooses on the dimension and the memory.
+// AUTO is the multigrid ( see `bare_linear_solver` in `Linear.cpp` for the measures ).
 // =====================================================================================
 
 #include "Laplacian.h"
@@ -28,8 +25,8 @@
 namespace sdot {
 namespace sdotplan {
 
-/// `AMG` was AMGCL, which is gone: it now means `MG`
-enum class Lin : int { AUTO = 0, CHOLESKY = 1, AMG = 2, CG = 3, MG = 4 };
+/// ( 2 was `AMG`, AMGCL, gone: the values are those `SdotPlanNd.py` passes )
+enum class Lin : int { AUTO = 0, CHOLESKY = 1, CG = 3, MG = 4 };
 
 /// what a linear solver reports, accumulated over all its solves.
 struct LinearStats {
@@ -50,10 +47,18 @@ struct LinearSolver {
     /// the ORDER OF THE TREE: `rank_of[ i ]` is the rank of seed `i` in the BSP tree ( consecutive ranks are neighbours in
     /// space ). Only the multigrid uses it ( aggregation by rank ); called once, before the first solve.
     virtual void order( const std::vector<SI> &rank_of ) { (void) rank_of; }
+    /// `true`: the caller should assemble its laplacian of `n` seeds BY RANK ( `Laplacian::assemble( n, fa, &rank_of )`, the order given to
+    /// `order` ): the multigrid solves in that order, and would otherwise copy the matrix into it
+    virtual bool wants_rank( SI n ) const { (void) n; return false; }
     LinearStats st;
     /// an ABSOLUTE residual under which an iterative solve stops, whatever its right-hand side ( 0: none ). The sweeps of
     /// `Groups.h` set it to what their first solve reached: a correction needs no more accuracy than the solve it corrects
     double floor = 0;
+    /// a RELATIVE residual for the next solves instead of the solver's own ( 0: its own ). `Groups.h`'s linear view solves
+    /// loosely, then refines on the exact residual of the frames
+    double rel_tol = 0;
+    /// ... and at most this many iterations ( 0: the solver's own )
+    int    max_iter = 0;
     /// the absolute residual the last solve reached ( 0: not reported, a direct solver )
     double last_residual = 0;
 };
@@ -61,16 +66,15 @@ struct LinearSolver {
 /// the settings of the solvers that have some ( `0` / `-1`: the default of the solver )
 struct LinearOptions {
     double tol = 0;           ///< MG, CG: the RELATIVE residual to reach ( MG default: 1e-6 )
-    int    amg_variant = -1;  ///< ignored ( it selected the variant of AMGCL, which is gone )
-    int    mg_pack = 0;       ///< MG: seeds per aggregate, a power of two ( default 8 )
     int    mg_recycle = -1;   ///< MG: solutions kept for the start by projection ( default 2, 0: off )
-    int    mg_nu = 0;         ///< MG: Chebyshev smoothing steps per level ( default 1 in 3D, 3 in 2D )
-    int    mg_stop = 0;       ///< MG: coarsening stops under this many unknowns ( default 1000 )
+    int    mg_nu = 0;         ///< MG: Chebyshev smoothing steps per level ( default 1 )
+    int    mg_stop = 0;       ///< MG: coarsening stops under this many unknowns ( default 200 )
     int    mg_rebuild = 0;    ///< MG: the hierarchy is rebuilt every that many solves ( default 4 )
+    int    mg_agg = -1;       ///< MG: levels coarsened aggressively ( -1: 1 in 3D, 0 in 2D; 1 in 2D is the low-memory option, see `Multigrid.h` )
 };
 
-/// THE solver for `method` -- AUTO: the multigrid in 3D; in 2D the Cholesky when its factor fits in the memory, the multigrid otherwise
-/// ( as for a requested Cholesky that does not fit ). A requested method that is absent falls back on the next available one.
+/// THE solver for `method` -- AUTO: the multigrid; a requested Cholesky that does not fit in the memory ( or is not compiled ) falls
+/// back on the multigrid.
 // the entry point of the unit: it lives in a shared library of its own (loom links the units of `sources` as libraries,
 // once, instead of into every kernel), and kernels are compiled with `-fvisibility=hidden` -- so it is said exported,
 // on this declaration which the kernel and the unit both see

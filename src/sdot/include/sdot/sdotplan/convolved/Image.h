@@ -12,6 +12,35 @@
 namespace sdot {
 namespace sdotplan {
 
+/// PERIODICITY ( `Convolved<PeriodicDist>`, `convolved/Periodic.h` ): `wrap[ a ]` for each axis `a` whose side `E[ a ]` ( `x = origin
+/// + F^T t`: the row `a` of the frame times the extent of the knots ) is, up to its sign, the shift of a translation of the group
+/// ( `shifts [ nb_images, D ]`, `linear` absent or the identity on that image ). The blur of an image is then periodic along `a`, for
+/// every degree
+template<int D>
+void periodic_axes( const double ( &E )[ D ][ D ], const auto &shifts, const auto &linear, bool ( &wrap )[ D ] ) {
+    const SI nb = SI( shifts.shape( 0 ) );
+    for ( SI t = 0; t < nb; ++t ) {
+        if constexpr ( DECAYED_TYPE_OF( linear )::is_valid ) {
+            bool identity = true;
+            for ( int r = 0; r < D; ++r )
+                for ( int c = 0; c < D; ++c )
+                    identity &= std::abs( double( linear( t, r, c ) ) - ( r == c ) ) <= 1e-12;
+            if ( ! identity ) continue;
+        }
+        for ( int a = 0; a < D; ++a ) {
+            double len2 = 0, dp = 0, dm = 0;
+            for ( int c = 0; c < D; ++c ) {
+                const double sh = double( shifts( t, c ) );
+                len2 += E[ a ][ c ] * E[ a ][ c ];
+                dp += ( sh - E[ a ][ c ] ) * ( sh - E[ a ][ c ] );
+                dm += ( sh + E[ a ][ c ] ) * ( sh + E[ a ][ c ] );
+            }
+            if ( len2 > 0 && std::min( dp, dm ) <= 1e-18 * len2 )
+                wrap[ a ] = true;
+        }
+    }
+}
+
 /// an image: its blurred values, in a buffer of our own ( a polynomial image: not yet, the primary template )
 template<class... T> requires ( ! Image<T...>::is_polynomial )
 struct Convolved<Image<T...>> {
@@ -23,6 +52,10 @@ struct Convolved<Image<T...>> {
     std::vector<TF> out;
     std::optional<Dist> current;
     static constexpr bool possible = true;
+    /// the axes blurred AROUND ( a wrapped filter, no border ): those along which a periodicity repeats the image by its whole side
+    /// ( `wrap_axes`, from `Convolved<PeriodicDist>`, `convolved/Periodic.h` ) -- the blur of a periodic image is then periodic too,
+    /// and tends to the constant of the torus
+    bool wrap[ D ] = {};
 
     Convolved( const Dist &dist ) : dist( dist ) {
         auto shape = dist.values.shape();
@@ -54,6 +87,19 @@ struct Convolved<Image<T...>> {
     /// the smallest pixel
     double pixel() const { return 4 * min_scale( 0 ); }
 
+    /// PERIODICITY: the axes that wrap ( `periodic_axes` )
+    void wrap_axes( const auto &shifts, const auto &linear ) {
+        double E[ D ][ D ];
+        dist.with_defaults( [&]( auto &&img ) {
+            for ( int a = 0; a < D; ++a ) {
+                const double extent = double( img.knots( a, img.nb_pixels( a ) ) ) - double( img.knots( a, 0 ) );
+                for ( int c = 0; c < D; ++c ) E[ a ][ c ] = double( img.frame( a, c ) ) * extent;
+            }
+            return 0;
+        } );
+        periodic_axes<D>( E, shifts, linear, wrap );
+    }
+
     /// the image blurred at `s` ( `B_s` ), its jumps turned into ramps of half-width `eps` ( `R_eps`, `Image.h`: `ramp` ) -- the
     /// two parameters of the jump continuation ( `Solve.h`, the surprise )
     const Dist &at( double s, double eps ) {
@@ -79,13 +125,23 @@ struct Convolved<Image<T...>> {
         for ( int a = 0; a < D; ++a ) {
             const double sp = s / step( a );
             if ( ! ( sp > 1e-3 ) ) continue;
-            const SI r = std::min<SI>( SI( std::ceil( 4 * sp ) ), shape[ a ] );
+            // ( wrapped: the kernel goes around the torus, up to twice -- wider, the blur is the constant up to `exp( -2 / sp^2... )` )
+            const SI r = std::min<SI>( SI( std::ceil( 4 * sp ) ), wrap[ a ] ? 2 * shape[ a ] : shape[ a ] );
             std::vector<double> ker( 2 * r + 1 );
             for ( SI k = -r; k <= r; ++k ) ker[ k + r ] = std::exp( -0.5 * double( k * k ) / ( sp * sp ) );
             tmp.assign( PI( total ), 0.0 );
             for ( SI flat = 0; flat < total; ++flat ) {
                 const SI i = ( flat / stride[ a ] ) % shape[ a ];
                 double sum = 0, wsum = 0;
+                if ( wrap[ a ] ) {
+                    for ( SI k = -r; k <= r; ++k ) {
+                        const SI j = ( ( i + k ) % shape[ a ] + shape[ a ] ) % shape[ a ];
+                        sum += ker[ k + r ] * buf[ flat + ( j - i ) * stride[ a ] ];
+                        wsum += ker[ k + r ];
+                    }
+                    tmp[ flat ] = sum / wsum;
+                    continue;
+                }
                 const SI lo = std::max<SI>( -r, -i ), hi = std::min<SI>( r, shape[ a ] - 1 - i );
                 for ( SI k = lo; k <= hi; ++k ) { sum += ker[ k + r ] * buf[ flat + k * stride[ a ] ]; wsum += ker[ k + r ]; }
                 tmp[ flat ] = sum / wsum;
@@ -113,6 +169,9 @@ struct Convolved<Image<T...>> {
 /// stages are cheap. The coarse knots are knots of the image ( one in `f` ), so the box is the same; the stage has the C++ type of
 /// the image ( its `coeffs` and `knots` are views on buffers of our own -- hence the knots that a polynomial image always carries,
 /// `distributions/Image.py` ).
+///
+/// PERIODIC along an axis ( `wrap_axes`, from `Convolved<PeriodicDist>` ): the kernel goes AROUND, over the copies of the pixels
+/// by the period, and is normalized on the whole line ( no border ): the blur is periodic, and tends to the constant of the torus.
 template<class... T> requires ( Image<T...>::is_polynomial )
 struct Convolved<Image<T...>> {
     using Dist = Image<T...>;
@@ -131,6 +190,7 @@ struct Convolved<Image<T...>> {
     std::optional<Dist> current;
     SI n[ D ];                                           ///< the pixels of the image along each axis
     std::vector<double> knots[ D ];                      ///< its knots
+    bool wrap[ D ] = {};                                 ///< the axes blurred around ( `wrap_axes` )
 
     Convolved( const Dist &dist ) : dist( dist ) {
         SI total = 1;
@@ -169,6 +229,15 @@ struct Convolved<Image<T...>> {
         return r / 4;
     }
 
+    /// PERIODICITY: the axes that wrap ( `periodic_axes` )
+    void wrap_axes( const auto &shifts, const auto &linear ) {
+        double E[ D ][ D ];
+        for ( int a = 0; a < D; ++a )
+            for ( int c = 0; c < D; ++c )
+                E[ a ][ c ] = double( dist.frame( a, c ) ) * ( knots[ a ][ n[ a ] ] - knots[ a ][ 0 ] );
+        periodic_axes<D>( E, shifts, linear, wrap );
+    }
+
     static double bern( int i, double t ) {
         double r = 1;
         for ( int k = 1; k <= i; ++k ) r = r * double( P - k + 1 ) / k;
@@ -193,40 +262,58 @@ struct Convolved<Image<T...>> {
         }
     }
 
-    /// the rows of axis `a`: for each coarse point `( K, i )`, the weights of the fine `( k, j )` from `col0`, in `vals`
-    struct Rows { std::vector<SI> col0, len; std::vector<double> vals; };
+    /// the rows of axis `a`: for each coarse point `( K, i )`, the weights of the fine `( k, j )`, columns `cols` and weights `vals`
+    /// from `off[ row ]`. A wrapped axis sums the copies of each pixel by the period ( copy `q` of pixel `k`: the column of `k` )
+    struct Rows { std::vector<SI> off, cols; std::vector<double> vals; };
     Rows axis_rows( int a, double sig, const std::vector<double> &kc ) const {
         Rows r;
         const SI m = SI( kc.size() ) - 1;
         const auto &kf = knots[ a ];
         std::vector<double> gx, gw;
         gauss_legendre( P + 16, gx, gw );
-        const double lo = kf[ 0 ], hi = kf[ n[ a ] ];
+        const double lo = kf[ 0 ], hi = kf[ n[ a ] ], period = hi - lo;
+        std::vector<double> acc( PI( n[ a ] * Q ), 0.0 );
+        std::vector<char> seen( PI( n[ a ] ), 0 );
+        std::vector<SI> touched;                         ///< the pixels of the row ( a few: the scratch is cleared by them )
+        r.off.push_back( 0 );
         for ( SI K = 0; K < m; ++K )
             for ( int i = 0; i <= P; ++i ) {
                 const double x = kc[ K ] + double( i ) / P * ( kc[ K + 1 ] - kc[ K ] );
-                // the pixels within `6 sig`
-                const SI k0 = SI( std::upper_bound( kf.begin(), kf.end(), x - 6 * sig ) - kf.begin() ) - 1;
-                const SI k1 = SI( std::upper_bound( kf.begin(), kf.end(), x + 6 * sig ) - kf.begin() );
-                const SI b = std::max<SI>( k0, 0 ), e = std::min<SI>( k1, n[ a ] );
-                r.col0.push_back( b * Q );
-                r.len.push_back( ( e - b ) * Q );
-                const PI start = r.vals.size();
-                r.vals.resize( start + PI( ( e - b ) * Q ), 0.0 );
-                for ( SI k = b; k < e; ++k ) {
-                    const double w = kf[ k + 1 ] - kf[ k ];
-                    for ( PI g = 0; g < gx.size(); ++g ) {
-                        const double y = kf[ k ] + gx[ g ] * w, u = ( x - y ) / sig;
-                        const double kern = gw[ g ] * w * std::exp( -0.5 * u * u );
-                        for ( int j = 0; j <= P; ++j )
-                            r.vals[ start + PI( ( k - b ) * Q + j ) ] += kern * bern( j, gx[ g ] );
+                touched.clear();
+                // the pixels within `6 sig` ( wrapped: of each copy by the period that meets `[ x - 6 sig, x + 6 sig ]` )
+                const SI q0 = wrap[ a ] ? SI( std::floor( ( x - 6 * sig - lo ) / period ) ) : 0;
+                const SI q1 = wrap[ a ] ? SI( std::floor( ( x + 6 * sig - lo ) / period ) ) : 0;
+                for ( SI q = q0; q <= q1; ++q ) {
+                    const double xs = x - double( q ) * period;           // ( `x` against the copy `q`: the pixels as they are )
+                    const SI k0 = SI( std::upper_bound( kf.begin(), kf.end(), xs - 6 * sig ) - kf.begin() ) - 1;
+                    const SI k1 = SI( std::upper_bound( kf.begin(), kf.end(), xs + 6 * sig ) - kf.begin() );
+                    const SI b = std::max<SI>( k0, 0 ), e = std::min<SI>( k1, n[ a ] );
+                    for ( SI k = b; k < e; ++k ) {
+                        if ( ! seen[ PI( k ) ] ) { seen[ PI( k ) ] = 1; touched.push_back( k ); }
+                        const double w = kf[ k + 1 ] - kf[ k ];
+                        for ( PI g = 0; g < gx.size(); ++g ) {
+                            const double y = kf[ k ] + gx[ g ] * w, u = ( xs - y ) / sig;
+                            const double kern = gw[ g ] * w * std::exp( -0.5 * u * u );
+                            for ( int j = 0; j <= P; ++j )
+                                acc[ PI( k * Q + j ) ] += kern * bern( j, gx[ g ] );
+                        }
                     }
                 }
-                // the kernel renormalized by its part inside the box ( the border: a constant stays a constant )
-                const double z = std::erf( ( hi - x ) / ( sig * std::numbers::sqrt2 ) ) - std::erf( ( lo - x ) / ( sig * std::numbers::sqrt2 ) );
+                // the kernel renormalized by its part inside the box ( the border: a constant stays a constant ), or on the whole line
+                // when the axis wraps
+                const double z = wrap[ a ] ? 2.0 : std::erf( ( hi - x ) / ( sig * std::numbers::sqrt2 ) ) - std::erf( ( lo - x ) / ( sig * std::numbers::sqrt2 ) );
                 const double norm = z > 0 ? 2 / ( z * sig * std::sqrt( 2 * std::numbers::pi ) ) : 0;
-                for ( PI v = start; v < r.vals.size(); ++v )
-                    r.vals[ v ] *= norm;
+                std::sort( touched.begin(), touched.end() );
+                for ( SI k : touched ) {
+                    seen[ PI( k ) ] = 0;
+                    for ( int j = 0; j <= P; ++j ) {
+                        const PI c = PI( k * Q + j );
+                        r.cols.push_back( SI( c ) );
+                        r.vals.push_back( acc[ c ] * norm );
+                        acc[ c ] = 0;
+                    }
+                }
+                r.off.push_back( SI( r.vals.size() ) );
             }
         return r;
     }
@@ -255,12 +342,10 @@ struct Convolved<Image<T...>> {
             for ( int b = a + 1; b < D; ++b ) post *= dims[ b ];
             const SI nin = dims[ a ], nout = m[ a ] * Q;
             tmp.assign( PI( pre * nout * post ), 0.0 );
-            PI v = 0;
             for ( SI r = 0; r < nout; ++r ) {
-                for ( SI c = 0; c < rows.len[ r ]; ++c, ++v ) {
-                    const double wv = rows.vals[ v ];
-                    if ( wv == 0 ) continue;
-                    const SI col = rows.col0[ r ] + c;
+                for ( SI v = rows.off[ r ]; v < rows.off[ r + 1 ]; ++v ) {
+                    const double wv = rows.vals[ PI( v ) ];
+                    const SI col = rows.cols[ PI( v ) ];
                     for ( SI i = 0; i < pre; ++i ) {
                         const double *in = &buf[ PI( ( i * nin + col ) * post ) ];
                         double *o = &tmp[ PI( ( i * nout + r ) * post ) ];

@@ -345,6 +345,8 @@ class PeriodicSetup:
                 front = nxt
             B = _lattice_of_translations( np.array( trans ) ) if len( trans ) else np.zeros( ( 0, d ) )
         self.lattice = B
+        #: the seeds folded with another's map ( `fold( together = ... )`, `setup_for` ), `None`: each with its own
+        self.together = None
 
         # the parallelepiped of the lattice where the translations fold the seeds, centered on the support ( its corner `lo`
         # for a rectangular lattice on a box ): a basis with negative vectors ( read from the sides of a hexagon ) would put
@@ -507,10 +509,15 @@ class PeriodicSetup:
 
     # ---- the seeds ---------------------------------------------------------------------------------
 
-    def fold( self, positions ):
+    def fold( self, positions, together = None ):
         """`( folded, M, c )`: the positions brought onto the support, `folded = M positions + c` per seed ( `M` `[ n, d, d ]`, `c`
         `[ n, d ]`, or `M = None` for translations only ). A backend array ( maybe traced ) gives backend arrays: the map is
-        chosen on the detached positions, and the derivative of `folded` is that of the map applied to `positions`."""
+        chosen on the detached positions, and the derivative of `folded` is that of the map applied to `positions`.
+
+        `together` ( `[ n ]` host ints, or `None` ): each seed brought by a translation of the lattice next to seed `together[ i ]`
+        ( the members of a group next to its representative, `groups.Groups.rep` ), so that a group across the edge of the fold
+        stays in one piece, a member a little outside the support ( `groups.find_periodic_groups` ); with rotations or
+        symmetries, the map of the representative too."""
         d = self.nb_dims
         B = self.lattice
         numpy_in = isinstance( positions, np.ndarray ) or not hasattr( positions, "shape" )
@@ -531,6 +538,13 @@ class PeriodicSetup:
             x = ops.stop_gradient( positions ) - ops.array( self.anchor, dt )
             k = ops.matmul( x, ops.array( P, dt ) )
             shift = ops.matmul( k - k % 1, ops.array( B, dt ) )
+            if together is not None:
+                # each seed moved by the translation that brings it nearest to its representative's folded position ( the
+                # rounded difference of their lattice coordinates ): a group across the edge stays in one piece
+                t = np.asarray( together, dtype = np.int64 )
+                e = k - k % 1
+                dk = ( k[ t ] - e[ t ] ) - ( k - e ) + 0.5
+                shift = shift - ops.matmul( dk - dk % 1, ops.array( B, dt ) )
         else:
             shift = 0 * positions
         y = positions - shift
@@ -557,6 +571,10 @@ class PeriodicSetup:
                 best_M = ops.where( better[ :, None, None ], Mb, best_M )
                 best_c = ops.where( better[ :, None ], cb, best_c )
                 best_dist = ops.where( better, dist, best_dist )
+        if together is not None:                         # ( the representative's map, applied to each member's position )
+            t = np.asarray( together, dtype = np.int64 )
+            best_M, best_c = best_M[ t ], best_c[ t ]
+            best = ops.sum( best_M * positions[ :, None, : ], axis = 2 ) + best_c
         return best, best_M, best_c
 
     @staticmethod
@@ -576,11 +594,12 @@ def _ops_unfold( q, M ):
     return loom.ops( q ).sum( M * q[ :, :, None ], axis = 1 )
 
 
-def setup_for( positions, boundaries, periodicity ):
+def setup_for( positions, boundaries, periodicity, together = None ):
     """`( setup, folded )` for a diagram of these positions ( a backend array, maybe traced ) on the domain `boundaries`
     ( half-spaces ), or `( None, positions )` without a periodicity. The setup carries the folding ( `fold_M`, `fold_c` ). A
     group that cannot bring every seed onto the support ( a cone ) has the region of its cells widened to the folded seeds,
-    when they are concrete ( under a trace they are assumed on the support )."""
+    when they are concrete ( under a trace they are assumed on the support ). `together`: the seeds folded with another's map
+    ( `PeriodicSetup.fold`: the members of a group with their representative ), kept by the setup for the next foldings."""
     import loom
     d = int( positions.shape[ 1 ] )
     gens = generators_of( periodicity, d, boundaries )
@@ -589,12 +608,14 @@ def setup_for( positions, boundaries, periodicity ):
     if d < 2:
         raise ValueError( "periodicity: 2D and above ( the circle is another algorithm )" )
     ps = PeriodicSetup( gens, boundaries )
-    folded, ps.fold_M, ps.fold_c = ps.fold( positions )
+    ps.together = together
+    folded, ps.fold_M, ps.fold_c = ps.fold( positions, together )
     if not loom.is_traced( folded ) and not ps.translation_only:
         f = np.asarray( loom.ops( folded ).to_numpy( folded ), dtype = float ).reshape( -1, d )    # ( detached: a bounding box )
         if len( f ) and ( ( f.min( axis = 0 ) < ps.region_lo ) | ( f.max( axis = 0 ) > ps.region_hi ) ).any():
             ps = PeriodicSetup( gens, boundaries, seed_box = ( f.min( axis = 0 ), f.max( axis = 0 ) ) )
-            folded, ps.fold_M, ps.fold_c = ps.fold( positions )
+            ps.together = together
+            folded, ps.fold_M, ps.fold_c = ps.fold( positions, together )
     return ps, folded
 
 

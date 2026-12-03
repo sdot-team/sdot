@@ -48,6 +48,12 @@
 //           they crossed it going back, `t = factor min`, at most eight rounds ( `Bounds.h`'s "predict, check, correct",
 //           the check being the trial diagram ); then the same damping as TRIALS. The CPU's `beta` ( a first trial grown by
 //           `mult_lim` ) has no use here: the polynomial pass costs a fraction of a diagram, so it is done every time.
+//   SEARCH  ( 2026-12-01, `sdotplan/NewtonRules.h::StepSearch`, the CPU's rule ): TRIALS' first step, then each refused trial says
+//           where the next one goes: the crossing of the cells it left under the floor ( `AlphaBackward` in 2D without a sink,
+//           `FloorCrossing` from their masses otherwise ) and the dual's secant `< nu - a, d >` ( `DualSlope` ); not the groups.
+//   OPTIMAL SEARCH, its first trial `min( 1, factor alpha* )` ( `AlphaForward` ) at every iteration ( the CPU's only when stuck:
+//           here the pass is a fraction of a diagram ), the crossings exact ( `StepSearch::floor_hard` ); 2D without a sink ( SEARCH
+//           otherwise ). LIMITS with the dual's secant instead of the halving.
 //
 // = The density and the width continuation ( `Density2D.cuh`, `DensityHost2D.cuh` )
 //
@@ -83,6 +89,8 @@
 #include "Linear2D.cuh"
 #include "DensityHost2D.cuh"
 #include "../sdotplan/Report.h"
+#include "../sdotplan/NewtonRules.h"
+#include "../sdotplan/StartRules.h"
 #include "../sdotplan/Continuation.h"
 #include "../sdotplan/Aggregation.h"
 #include "../sdotplan/Groups.h"
@@ -101,18 +109,21 @@ namespace sp = sdot::sdotplan;
 /// the options: ONE real tensor of the call ( one read back ), in the order of `SdotPlanNd._CARD_OPTIONS`
 enum Opt : int {
     O_TOL_ABS = 0, O_TOL_REL, O_T_MIN, O_MULT_OK, O_FACTOR, O_MAXIT, O_MAX_BACKTRACKS, O_STEP, O_RESIDUAL, O_POWER, O_SWITCH,
-    O_LIN, O_HOST_METHOD, O_LIN_TOL, O_AMG_VARIANT, O_MG_SHIFT, O_MG_RECYCLE, O_MG_REBUILD, O_MG_STOP, O_MG_NU, O_MG_KCYCLE,
+    O_LIN, O_HOST_METHOD, O_LIN_TOL, O_MG_AGG, O_MG_SHIFT, O_MG_RECYCLE, O_MG_REBUILD, O_MG_STOP, O_MG_NU, O_MG_KCYCLE,
     O_LIN_MAXIT, O_TRACE, O_MG_FLOAT, O_MG_SMOOTHED,
     O_CONTINUATION, O_CONV_THRESHOLD, O_CONV_S0, O_CONV_RATIO, O_CONV_MIN, O_CONV_POSSIBLE, O_MIN_SCALE,
     O_IMG_X0, O_IMG_Y0, O_IMG_HX, O_IMG_HY, O_IMG_NX, O_IMG_NY,
     O_AGG_MARGIN, O_AGG_GAP, O_AGG_NB_DUPS,
     O_SINK, O_SINK_W,
     O_START_BOX, O_START_LO0, O_START_LO1, O_START_LO2, O_START_HI0, O_START_HI1, O_START_HI2,
+    O_LIN_FORCING,
     NB_OPTS
 };
 enum ContinuationKind : int { CONT_NEVER = 0, CONT_AUTO = 1, CONT_ALWAYS = 2 };
-enum StepKind : int { STEP_TRIALS = 0, STEP_LIMITS = 1 };
+enum StepKind : int { STEP_TRIALS = 0, STEP_LIMITS = 1, STEP_SEARCH = 2, STEP_OPTIMAL = 3 };
+static_assert( STEP_SEARCH == sdot::sdotplan::STEP_SEARCH && STEP_OPTIMAL == sdot::sdotplan::STEP_OPTIMAL, "the step kinds of `sdotplan/NewtonRules.h`" );
 enum ResidualKind : int { RES_LIN = 0, RES_LOG = 1, RES_POWER = 2 };
+static_assert( RES_LIN == sdot::sdotplan::ResidualRule::LIN, "the residual kinds of `sdotplan/NewtonRules.h`" );
 enum LinKind : int { LIN_CG = 0, LIN_MG = 1, LIN_HOST = 2 };
 
 // ---- the residual ( `Newton.h::g_of / gp_of` ) -----------------------------------------------------------------------
@@ -131,12 +142,13 @@ __host__ __device__ inline double gp_of( double x, int r, double p ) {
 // ---- the report of a diagram ---------------------------------------------------------------------------------------
 
 struct DiagRed {
-    double sum_a, sum_d2, sum_g, min_a, max_abs, max_rel;
+    double sum_a, sum_d2, sum_g, min_a, max_abs, max_rel, min_rel;
     unsigned long long nb_empty, nb_below;
-    __host__ __device__ static DiagRed identity() { return { 0.0, 0.0, 0.0, 1e300, 0.0, 0.0, 0ull, 0ull }; }
+    __host__ __device__ static DiagRed identity() { return { 0.0, 0.0, 0.0, 1e300, 0.0, 0.0, 1e300, 0ull, 0ull }; }
     __device__ void combine( const DiagRed &o ) {
         sum_a += o.sum_a; sum_d2 += o.sum_d2; sum_g += o.sum_g;
         min_a = fmin( min_a, o.min_a ); max_abs = fmax( max_abs, o.max_abs ); max_rel = fmax( max_rel, o.max_rel );
+        min_rel = fmin( min_rel, o.min_rel );
         nb_empty += o.nb_empty; nb_below += o.nb_below;
     }
 };
@@ -147,6 +159,7 @@ struct DiagFn {
     int           res;
     const double *ar  = nullptr;                         ///< the masses the residual reads ( the clusters' shares, `sdotplan/Aggregation.h` ); null: `a`
     const double *nue = nullptr;                         ///< the targets, an exact duplicate's at 0: left out of the floor ( its cell is empty )
+    const int    *grp_parent = nullptr;                  ///< the tree of aggregates: a member ( `>= 0` ) is left out of `min_rel` ( `Newton.h::in_aggregate` )
     __device__ void operator()( SI i, DiagRed &r ) const {
         const double ai = a[ i ], ni = nu[ i ], ri = ar ? ar[ i ] : ai, dd = ri - ni;
         r.sum_a += ai;
@@ -157,6 +170,8 @@ struct DiagFn {
         if ( nue && ! ( nue[ i ] > 0 ) )
             return;
         r.min_a = fmin( r.min_a, ai );
+        if ( ! ( grp_parent && grp_parent[ i ] >= 0 ) )
+            r.min_rel = fmin( r.min_rel, ri / ni );      // ( `min a / nu`: the crushed cells of the residual rule, `Newton.h` )
         r.nb_empty += ! ( ai > 0 );
         r.nb_below += ai < eps;
     }
@@ -222,6 +237,7 @@ struct RhsSums {
     }
 };
 
+/// ( `s` null: no centring, `c = 0` -- a sink, whose weight is the gauge and whose row takes the rest: see `Newton2D` )
 __global__ void __launch_bounds__( BLOCK ) rhs_kernel( SI n, const double *a, const double *nu, double p, int res, const Sum2 *s, double *b ) {
     const SI i = SI( blockIdx.x ) * BLOCK + threadIdx.x;
     if ( i >= n )
@@ -234,7 +250,7 @@ __global__ void __launch_bounds__( BLOCK ) rhs_kernel( SI n, const double *a, co
         b[ i ] = nu[ i ] - a[ i ];
         return;
     }
-    const double c = s->s1 / s->s0, x = a[ i ] / nu[ i ];
+    const double c = s ? s->s1 / s->s0 : 0.0, x = a[ i ] / nu[ i ];
     b[ i ] = nu[ i ] / gp_of( x, res, p ) * ( c - g_of( x, res, p ) );
 }
 
@@ -367,6 +383,13 @@ struct MinOf {
 struct MinRatioOf {
     const double *a, *nu;
     __device__ void operator()( SI i, Min1 &acc ) const { acc.m = fmin( acc.m, a[ i ] / nu[ i ] ); }
+};
+
+/// the cells under `small` ( `sdotplan/StartRules.h`: the similarity's tie-break ), an exact duplicate's ( `nue[ i ] = 0` ) left out
+struct NbBelow {
+    const double *a, *nue;
+    double        small;
+    __device__ void operator()( SI i, Sum1 &acc ) const { acc.s += ( ! nue || nue[ i ] > 0 ) && a[ i ] < small; }
 };
 
 /// THE START BY BALLS of a sink ( `sdotplan/Solve.h` ): `r_i^2 = nu_i / ( 2 pi rho )`, half of what the cell would hold alone, drawn
@@ -693,6 +716,27 @@ struct AlphaBackward {
     }
 };
 
+/// SEARCH, OPTIMAL ( `sdotplan/NewtonRules.h::StepSearch` ): the dual's slope along `d`, `< nu - a, d >` ( an exact duplicate: `nu_e = 0`
+/// and an empty cell, nothing )
+struct DualSlope {
+    const double *nu, *a, *d;
+    __device__ void operator()( SI k, Sum1 &acc ) const { acc.s += ( nu[ k ] - a[ k ] ) * d[ k ]; }
+};
+
+/// SEARCH, OPTIMAL where the cells keep no edges ( 3D, a sink ): where the cells of a trial ( at `t` ) under the floor cross it, from their
+/// masses alone ( `sdotplan/NewtonRules.h::floor_crossing_or_half`: `a0` at 0, the slope `b` of the linear model, `a` at `t` )
+struct FloorCrossing {
+    const double *a0, *b, *a;
+    double t, eps;
+    const double *nue = nullptr;
+    __device__ void operator()( SI k, MinCount &acc ) const {
+        if ( ! ( a[ k ] < eps ) || ( nue && ! ( nue[ k ] > 0 ) ) )
+            return;
+        acc.c += 1;
+        acc.m = fmin( acc.m, sdot::sdotplan::floor_crossing_or_half( a0[ k ], b[ k ], a[ k ], t, eps ) );
+    }
+};
+
 // ---- THE MASS OF A CELL ALONG THE DIRECTION, for a density that is not a constant ( the step ) --------------------------------
 //
 // The mass along `w + t d` is not a polynomial any more, but with its edges frozen the cell is still known at every `t`: its
@@ -991,9 +1035,11 @@ struct CardTree {
     }
 };
 
-/// THE TREE of the diagram `pd` ( its `group_*` arrays, ranks ), on the host and the card; `false`: the pool said no
+/// THE TREE of the diagram `pd` ( its `group_*` arrays, ranks ), on the host and the card; `false`: the pool said no. `sink`: the
+/// host's `GroupStructure` gets one more unknown, index `n`, a lone root -- the sink, whose couplings with the cells are then
+/// ordinary facets of the blocks ( the CPU's sink is its node 0, `sdotplan/Newton.h` ); the card's arrays keep `n`
 template<class TR,int DIM,class TF,class TI>
-bool prepare_tree( const CudaQueue &queue, const auto &pd, auto &allocator, CardTree<TR,DIM> &t, Strided<TI,1> ids ) {
+bool prepare_tree( const CudaQueue &queue, const auto &pd, auto &allocator, CardTree<TR,DIM> &t, Strided<TI,1> ids, bool sink = false ) {
     using PD = std::decay_t<decltype( pd )>;
     if constexpr ( ! PD::has_groups ) {
         return true;
@@ -1019,8 +1065,9 @@ bool prepare_tree( const CudaQueue &queue, const auto &pd, auto &allocator, Card
         reals( pd.group_vweights, n, v );
         if ( m ) { ints( pd.group_agg_parent, m, agg_parent ); reals( pd.group_agg_scale, m, agg_scale ); reals( pd.group_agg_outer, m, agg_outer ); reals( pd.group_agg_vweights, m, agg_v ); }
         sp::GroupStructure &gs = t.gs;
-        gs.n = n; gs.m = m;
+        gs.n = sink ? n + 1 : n; gs.m = m;
         gs.parent = parent; gs.agg_parent = agg_parent; gs.agg_scale = agg_scale; gs.agg_outer = agg_outer;
+        if ( sink ) { gs.parent.push_back( -1 ); v.push_back( 0.0 ); }
         gs.sv_init = v; gs.av_init = agg_v;
         gs.build();
         t.on = gs.active;
@@ -1196,8 +1243,9 @@ void solve( const CudaQueue &queue, const auto &pd, const auto &nu_in, const aut
     const double power = o[ O_POWER ], switch_residual = o[ O_SWITCH ];
     int lin_kind = int( o[ O_LIN ] );                    // ( LIN_HOST afterwards if the card's solver failed: see `solved` )
     // A SINK ( partial transport, 2D: `Cell2D.cuh::finish_in_ball` ): the cells integrated in their balls, the sink's weight the gauge
-    // ( none on the seeds ), the laplacian bordered by the sink on the host ( `HostLinear::solve_with_sink` ), the residual `nu - a`
-    // with no centring, the targets as given ( not rescaled to the domain ), no continuation, the start by balls
+    // ( none on the seeds ), the laplacian bordered by the sink on the host ( `HostLinear::solve_with_sink` ), the residual with no
+    // centring ( LIN `nu - a`; LOG `- a log( a / nu )` and the merit `| log( a / nu ) |_2`, `c = 0`: the sink's row takes the rest,
+    // its equation is the sum of the others' ), the targets as given ( not rescaled to the domain ), no continuation, the start by balls
     const bool sink = DIM == 2 && o[ O_SINK ] != 0;
     const double sink_w = o[ O_SINK_W ];
     if ( sink ) lin_kind = LIN_HOST;
@@ -1245,6 +1293,7 @@ void solve( const CudaQueue &queue, const auto &pd, const auto &nu_in, const aut
     CardD cardd;
     bool use_double = ! MIXED;
     int it_double = MIXED ? -1 : 0;
+    bool float_broke = false;                            // MIXED: a cell the float kernel could not cut, the diagram redone in double
     if constexpr ( MIXED ) {
         if ( ! cardd.prepare( queue, pd, allocator, overflow, card.lend( false ) ) )
             return;
@@ -1336,8 +1385,7 @@ void solve( const CudaQueue &queue, const auto &pd, const auto &nu_in, const aut
         if ( lin_kind == LIN_HOST ) {
             sp::LinearOptions hl;
             hl.tol = o[ O_LIN_TOL ];
-            hl.amg_variant = int( o[ O_AMG_VARIANT ] );
-            hl.mg_pack = o[ O_MG_SHIFT ] > 0 ? 1 << int( o[ O_MG_SHIFT ] ) : 0;
+            hl.mg_agg = int( o[ O_MG_AGG ] );
             hl.mg_recycle = int( o[ O_MG_RECYCLE ] );
             hl.mg_rebuild = int( o[ O_MG_REBUILD ] );
             hl.mg_stop = int( o[ O_MG_STOP ] );
@@ -1347,6 +1395,14 @@ void solve( const CudaQueue &queue, const auto &pd, const auto &nu_in, const aut
                               : ! lin.prepare( allocator, n, nnz_cap, lo, &lws, coo, coo_bytes ) )
             return;
     }
+
+    // INEXACT NEWTON ( `sdotplan/NewtonRules.h::ForcingRule` ): the card's solver, in 2D by default ( `O_LIN_FORCING`: 0 the
+    // default, < 0 off, > 0 on with that loosest relative tolerance ); off on the host route and with a sink
+    const double o_forcing = o[ O_LIN_FORCING ];
+    const bool forcing_on = ( o_forcing > 0 || ( o_forcing == 0 && DIM == 2 ) ) && ! sink;
+    sp::ForcingRule forcing;
+    if ( o_forcing > 0 ) forcing.eta_max = o_forcing;
+    const double lin_tol_min = o[ O_LIN_TOL ] > 0 ? o[ O_LIN_TOL ] : LinOptions{}.tol;   // ( never more accurate than the fixed tolerance )
 
     StageTimer tm_maj, tm_diag, tm_asm, tm_lim;
     tm_maj.init(); tm_diag.init(); tm_asm.init(); tm_lim.init();
@@ -1428,7 +1484,7 @@ void solve( const CudaQueue &queue, const auto &pd, const auto &nu_in, const aut
     }
     // ---- THE TREE OF AGGREGATES ( `sdotplan/Groups.h`, `CardGroups.cuh` ): the members' cells, Newton's unknowns by levels
     CardTree<TR,DIM> tree;
-    if ( ! prepare_tree<TR,DIM,TF,TI>( queue, pd, allocator, tree, ids ) )
+    if ( ! prepare_tree<TR,DIM,TF,TI>( queue, pd, allocator, tree, ids, sink ) )
         return;
     tree.set_on( card );
     if constexpr ( MIXED ) tree.set_on( cardd );
@@ -1452,8 +1508,8 @@ void solve( const CudaQueue &queue, const auto &pd, const auto &nu_in, const aut
                            ( const SI * ) cl_mem_dev, ( const double * ) s.a, ( const double * ) nu, ae );
             ar = ae;
         }
-        reduce( queue, n, DiagFn{ s.a, nu, eps, power, res_cur, ar, nue }, red_diag.partials, red_diag.out );
-        reduce( queue, n, CentredG2{ ar ? ar : s.a, nu, red_diag.out, 1.0 / double( n ), power, res_cur }, red1.partials, red1.out );
+        reduce( queue, n, DiagFn{ s.a, nu, eps, power, res_cur, ar, nue, tree.on ? ( const int * ) tree.parent : nullptr }, red_diag.partials, red_diag.out );
+        reduce( queue, n, CentredG2{ ar ? ar : s.a, nu, red_diag.out, sink ? 0.0 : 1.0 / double( n ), power, res_cur }, red1.partials, red1.out );
         launch_kernel( queue, &gather_report, 1, 1, 0, rep_dev, ( const DiagRed * ) red_diag.out, ( const Sum1 * ) red1.out, ( const Counters * ) s.counters );
         read_back( queue, &s.rep, ( const Report * ) rep_dev, 1 );
     };
@@ -1467,7 +1523,7 @@ void solve( const CudaQueue &queue, const auto &pd, const auto &nu_in, const aut
         const double *ww = wt;                           // ( GROUPS: Newton's unknowns are the tree's, the cells read the outer weights )
         if ( tree.on ) { tree.set_weights( queue, wt ); ww = tree.outer; }
         maj.refresh( queue, pd, ww, node_records( card ) );
-        auto run_on = [&]( auto &c ) {
+        auto run_on = [&]( auto &c, const auto &eb ) {
             pack_card_weights( queue, c, n, ww );
             tm_maj.stop( queue );
             c.pb.w64 = Strided<TF,1>{ reinterpret_cast<const char *>( ww ), { SI( sizeof( double ) ) } };
@@ -1476,14 +1532,26 @@ void solve( const CudaQueue &queue, const auto &pd, const auto &nu_in, const aut
             c.counters = s.counters; c.pb.counters = s.counters;
             if constexpr ( DIM == 2 ) { c.pb.edges = s.edges; c.pb.nb_edges = s.nb_edges; c.pb.sphere = s.sph; }
             tm_diag.start( queue );
-            c.run( queue, errors );
+            c.run( queue, eb );
             tm_diag.stop( queue );
         };
         if constexpr ( MIXED ) {
-            if ( use_double ) run_on( cardd );
-            else              run_on( card );
+            // a cell that the FLOAT kernel cannot cut ( a trial's weights: hundreds of nearly parallel bisectors of seeds 1e-6
+            // apart, 0.03 away ) is not a failure of the solve: the diagram again in double, and the double kernel from here on
+            // ( the float run records nothing in the call's errors: its failures are counted, `Counters::nb_failed` )
+            if ( use_double ) run_on( cardd, errors );
+            else {
+                run_on( card, sdot::NoErrorBuffer{} );
+                report( s );
+                if ( s.rep.nb_failed > 0 && s.rep.nb_facets <= ( unsigned long long ) fcap ) {
+                    if ( trace ) std::printf( "      switch: kernel float -> double ( %llu cells the float kernel cannot cut )\n", s.rep.nb_failed );
+                    use_double = true;
+                    float_broke = true;
+                    run_on( cardd, errors );
+                }
+            }
         } else
-            run_on( card );
+            run_on( card, errors );
         coo_of = &s;
         report( s );
         tm_maj.collect();
@@ -1566,6 +1634,7 @@ void solve( const CudaQueue &queue, const auto &pd, const auto &nu_in, const aut
         const double mean = snu.s * scale / double( std::max<SI>( n, 1 ) );
         auto worst = [&]( double t, double shift ) {
             launch_kernel( queue, &ball_weights, blocks_for( n ), BLOCK, 0, n, ( const double * ) nu, scale, mean, t, shift, sink_w, w );
+            if ( tree.on ) tree.to_slots( queue, w, true );      // ( GROUPS: the roots' balls, the diagram's virtual weights inside them )
             diagram( w, *cur );
             reduce( queue, n, MinRatioOf{ cur->a, nu }, red_min.partials, red_min.out );
             Min1 m;
@@ -1614,7 +1683,11 @@ void solve( const CudaQueue &queue, const auto &pd, const auto &nu_in, const aut
         diagram( w2, *tri );
         if ( tri->rep.d.min_a > cur->rep.d.min_a ) { std::swap( cur, tri ); std::swap( w, w2 ); start = sp::START_VORONOI; }
     }
-    if ( ! stop_all && ! sink && cur->rep.d.min_a <= 0 ) {   // seeds outside the domain: the similarity
+    // SEEDS OUTSIDE THE SUPPORT: the similarity, by the CPU's rule ( `sdotplan/StartRules.h`: tried on an empty cell, or a small one
+    // when no blur can help; kept when it does better -- a tie judged at the widest stage when a blur can help, then by the cells
+    // under the threshold )
+    const sp::SimilarityRule sim_rule{ o[ O_CONV_THRESHOLD ] * nu_min0, ! sink && continuation == CONT_AUTO && dh.possible };
+    if ( ! stop_all && ! sink && sim_rule.tried( cur->rep.d.min_a ) ) {
         reduce( queue, n, ExtentOf<DIM,TF>{ pos }, red_ext.partials, red_ext.out );
         ExtentN<DIM> ext;
         read_back( queue, &ext, ( const ExtentN<DIM> * ) red_ext.out, 1 );
@@ -1636,7 +1709,29 @@ void solve( const CudaQueue &queue, const auto &pd, const auto &nu_in, const aut
         launch_kernel( queue, &similarity_weights<DIM,TF>, blocks_for( n ), BLOCK, 0, n, pos, a, b, w2 );
         if ( tree.on ) tree.to_slots( queue, w2, false );
         diagram( w2, *tri );
-        if ( tri->rep.d.min_a > cur->rep.d.min_a ) { std::swap( cur, tri ); std::swap( w, w2 ); start = sp::START_SIMILARITY; }
+        auto nb_small = [&]( const Slot<TR> &sl ) -> long long {   // ( only for a tie: one more reduction )
+            reduce( queue, n, NbBelow{ sl.a, nue, sim_rule.small }, red1.partials, red1.out );
+            Sum1 c;
+            read_back( queue, &c, ( const Sum1 * ) red1.out, 1 );
+            return ( long long ) c.s;
+        };
+        double m1 = tri->rep.d.min_a, m0 = cur->rep.d.min_a;
+        const bool tie = m1 == m0 && ! stop_all;
+        const long long nb1 = tie ? nb_small( *tri ) : 0, nb0 = tie ? nb_small( *cur ) : 0;   // ( at this stage, before the wide one )
+        const bool wide = tie && sim_rule.wide_tie( m1, m0 );
+        const double s_here = s_current;
+        if ( wide ) {                                    // ( a tie with a blur: both at the widest stage, `s0` )
+            set_stage( s0 );
+            diagram( w, *cur );
+            diagram( w2, *tri );
+            m0 = cur->rep.d.min_a;
+            m1 = tri->rep.d.min_a;
+            set_stage( s_here );
+        }
+        const bool kept = ! stop_all && sp::SimilarityRule::kept( m1, m0, nb1, nb0 );
+        if ( kept ) { std::swap( cur, tri ); std::swap( w, w2 ); start = sp::START_SIMILARITY; }
+        if ( wide && ! stop_all )                        // ( the start kept, measured again at this stage )
+            diagram( w, *cur );
     }
     const double min_start_mass = cur->rep.d.min_a;
     // AUTO: the density is missing where cells are -> the continuation, from the same start ( `Solve.h` ). It starts at the
@@ -1911,6 +2006,7 @@ void solve( const CudaQueue &queue, const auto &pd, const auto &nu_in, const aut
     // one stage: Newton at `s_current`, from `w`, whose diagram at `s_current` is `cur`; `nb_planned` stages in all ( 0: the
     // adaptive descent ). True if it converged ( or stagnated )
     int nb_stages = 0;
+    bool far_stagnated = false;                          // ( the last stage stagnated far from the tolerance: `sdotplan/NewtonRules.h` )
     auto run_stage = [&]( int nb_planned ) -> bool {
         const int stage = nb_stages++;                   // ( a stage tried and abandoned counts as an accepted one )
         // the target at the scale of what the domain holds of THIS density
@@ -1929,7 +2025,9 @@ void solve( const CudaQueue &queue, const auto &pd, const auto &nu_in, const aut
         else if ( trace && nb_planned == 0 )
             std::printf( "  stage %d ( adaptive ) : s = %.4e, domain mass %.6f, smallest mass %.3e\n", stage + 1, s_current,
                          domain_mass, cur->rep.d.min_a );
-        res_cur = sink ? RES_LIN : residual;
+        res_cur = residual;                              // ( the residual of each iteration: `Newton.h`, head of the file )
+        // ( `sdotplan/NewtonRules.h`, shared with the CPU; the crushed trigger off in a width continuation: `crush_of_stage` )
+        sp::ResidualRule rule( residual, switch_residual, sp::crush_of_stage( sp::CRUSH_RESIDUAL, nb_planned ) );
         eps = 0;
         report( *cur );
 
@@ -1939,6 +2037,7 @@ void solve( const CudaQueue &queue, const auto &pd, const auto &nu_in, const aut
         auto to_double = [&]( int it, const char *why ) -> bool {
             use_double = true;
             it_double = it;
+            t_last = 1;                                  // ( the short steps were the float kernel's: the double one starts again from a full step )
             if ( trace ) std::printf( "      switch: kernel float -> double ( %s )\n", why );
             diagram( w, *cur );
             if ( stop_all ) return false;
@@ -1957,8 +2056,14 @@ void solve( const CudaQueue &queue, const auto &pd, const auto &nu_in, const aut
             return true;
         };
         after_step( 0, 0, 1 );
+        forcing.reset();
         for ( int it = 0; it < maxit; ++it ) {
             if constexpr ( MIXED ) {
+                // a diagram redone in double ( `diagram` ): the accepted one measured again with it, the target rescaled
+                if ( float_broke ) {
+                    float_broke = false;
+                    if ( ! to_double( it, "a cell the float kernel cannot cut" ) ) { st_status = failed ? sp::S_FAILURE : sp::S_CAPACITY; break; }
+                }
                 // CLUSTERS ( the aggregation found seeds the doubles cannot separate ) or a TREE OF AGGREGATES: the float kernel
                 // decides the cuts around them wrongly ( measured: 5e-9 of a cell's mass for a triple 1e-10 apart, 1.5e-8 for a pair
                 // 1e-12 apart in a pair 1e-5 apart ), the double kernel from here on
@@ -1967,11 +2072,17 @@ void solve( const CudaQueue &queue, const auto &pd, const auto &nu_in, const aut
                     break;
                 }
             }
-            const double worst = cur->rep.d.max_abs, worst_rel = cur->rep.d.max_rel;
-            if ( switch_residual > 0 && res_cur != RES_LIN && worst_rel <= switch_residual ) {
-                res_cur = RES_LIN;
-                if ( stage == 0 ) it_switch = it;
-                if ( trace ) std::printf( "      switch: residual -> lin ( max|a-nu|/nu %.3e <= %.3e )\n", worst_rel, switch_residual );
+            const double worst = cur->rep.d.max_abs, worst_rel = cur->rep.d.max_rel, x_min = cur->rep.d.min_rel;
+            if ( residual != RES_LIN ) {                 // ( the start phase, latched; the crushed cells, re-entrant: `Newton.h` )
+                const bool redo = rule.redo_lin;
+                const int r = rule.choose( worst_rel, x_min );
+                if ( r != res_cur && trace && ! redo ) {
+                    if ( r == RES_LIN ) std::printf( "      switch: residual -> lin ( max|a-nu|/nu %.3e, min a/nu %.3e )\n", worst_rel, x_min );
+                    else std::printf( "      switch: residual -> log ( a crushed cell, min a/nu %.3e < %.3e )\n", x_min, sp::CRUSH_RESIDUAL );
+                }
+                if ( r == RES_LIN && stage == 0 && it_switch < 0 )
+                    it_switch = it;
+                res_cur = r;
             }
             if ( it == 0 ) {
                 eps = 0.5 * std::min( nu_min, cur->rep.d.min_a );
@@ -2023,6 +2134,17 @@ void solve( const CudaQueue &queue, const auto &pd, const auto &nu_in, const aut
                     fa_mem.push_back( sp::Facet{ SI( hi[ q ] ), SI( hj[ q ] ), hc[ q ] } );
                     fa_mem.push_back( sp::Facet{ SI( hj[ q ] ), SI( hi[ q ] ), hc[ q ] } );
                 }
+                // A SINK ( the host's unknown `n`, `prepare_tree` ): its couplings with the members are facets of the blocks, as on the
+                // CPU; the root level reads them summed per root ( `cur->sph` rewritten so: a member's row is its link alone, and the
+                // sum is the same again if the slot is assembled twice )
+                if ( sink ) {
+                    std::vector<double> sph, sph_root( n, 0.0 );
+                    CardTree<TR,DIM>::down( queue, sph, cur->sph, n );
+                    for ( SI k : tree.members )
+                        if ( sph[ k ] > 0 ) { fa_mem.push_back( sp::Facet{ k, n, sph[ k ] } ); fa_mem.push_back( sp::Facet{ n, k, sph[ k ] } ); }
+                    for ( SI i = 0; i < n; ++i ) sph_root[ tree.gs.root_of[ i ] ] += sph[ i ];
+                    CardTree<TR,DIM>::up( queue, cur->sph, sph_root );
+                }
                 // ( in the order of the ranks: the atomic of the copy gives them in any order, the host's sums must not depend on it )
                 std::sort( fa_mem.begin(), fa_mem.end(), []( const sp::Facet &a, const sp::Facet &b ) {
                     return a.i != b.i ? a.i < b.i : a.j != b.j ? a.j < b.j : a.c < b.c; } );
@@ -2053,10 +2175,10 @@ void solve( const CudaQueue &queue, const auto &pd, const auto &nu_in, const aut
                                ( const SI * ) cl_mem_dev, ( const SI * ) lrow, ( const TR * ) lcol, lval, ldia,
                                1e6 * c_scale );
             const double *tg = nue ? nue : nu;           // the targets ( an exact duplicate's carried by its representative )
-            if ( res_cur != RES_LIN )
+            if ( res_cur != RES_LIN && ! sink )
                 reduce( queue, n, RhsSums{ cur->a, tg, power, res_cur }, red2.partials, red2.out );
             launch_kernel( queue, &rhs_kernel, blocks_for( n ), BLOCK, 0, n, ( const double * ) cur->a, tg, power, res_cur,
-                           ( const Sum2 * ) red2.out, b );
+                           sink ? ( const Sum2 * ) nullptr : ( const Sum2 * ) red2.out, b );
             reduce( queue, n, SumOf{ b }, red1.partials, red1.out );
             if ( ! sink )                                // ( a sink: `L + diag( s )` is regular, `b` is no projection )
                 launch_kernel( queue, &subtract_scalar, blocks_for( n ), BLOCK, 0, b, reinterpret_cast<const double *>( red1.out ), 1.0 / double( n ), n );
@@ -2087,6 +2209,15 @@ void solve( const CudaQueue &queue, const auto &pd, const auto &nu_in, const aut
                 return lin_float ? linf.last_residual : lin.last_residual;
             };
             set_floor( 0 );
+            if ( forcing_on && lin_kind != LIN_HOST ) {
+                // the tolerance of this direction ( `ForcingRule` ), the masses' tolerance as the residual's scale
+                double rel = 0, enough = 0;
+                forcing.next( nr, res_cur, t_last, std::max( tol_abs, tol_rel > 0 ? tol_rel * nu_min : 0.0 ), rel, enough );
+                lin.rel_tol = linf.rel_tol = std::max( rel, lin_tol_min );
+                lin.enough = linf.enough = enough;
+                lin.rel_cap = linf.rel_cap = forcing.eta_max;
+                if ( trace ) std::printf( "      forcing: eta %.2e, enough %.2e\n", rel, enough );
+            }
             bool solved = lin_solve( b, d );
             if ( ! solved && lin_kind != LIN_HOST ) {
                 // THE FALLBACK: the card's solver has limits that a pathological laplacian can pass ( a row of thousands of
@@ -2123,6 +2254,7 @@ void solve( const CudaQueue &queue, const auto &pd, const auto &nu_in, const aut
                 std::vector<double> dh, flux0( n, 0.0 ), flux, corr( n, 0.0 ), dx;
                 CardTree<TR,DIM>::down( queue, dh, d, n );
                 for ( SI i = 0; i < n; ++i ) if ( ! gs.root_slot[ i ] ) dh[ i ] = 0;
+                if ( sink ) dh.push_back( 0.0 );          // ( the sink's slot: its weight is the gauge, `solve_with_sink` gives `x - x_sink` )
                 sp::GroupStructure::FacetIndex fx;
                 gs.index_facets( fa_mem, fx );
                 const int max_sweeps = gs.coupled ? gs.sweeps : 1;
@@ -2143,8 +2275,11 @@ void solve( const CudaQueue &queue, const auto &pd, const auto &nu_in, const aut
                     if ( sweep > 0 && ! ( change > gs.sweep_rtol * size ) ) break;
                 }
                 set_floor( 0 );
-                const double g = dh[ r0 ];
-                for ( SI i = 0; i < n; ++i ) if ( gs.root_slot[ i ] ) dh[ i ] -= g;
+                if ( ! sink ) {                          // ( a sink: the seeds' weights are absolute )
+                    const double g = dh[ r0 ];
+                    for ( SI i = 0; i < n; ++i ) if ( gs.root_slot[ i ] ) dh[ i ] -= g;
+                }
+                dh.resize( n );
                 CardTree<TR,DIM>::up( queue, d, dh );
                 if ( ! solved ) { st_status = sp::S_LINEAR_FAILURE; break; }
             } else if ( ! sink ) {
@@ -2157,6 +2292,31 @@ void solve( const CudaQueue &queue, const auto &pd, const auto &nu_in, const aut
             bool already = false;
             double alpha_lim = -1;
             int nb_evals = 0;
+            // SEARCH, OPTIMAL ( `sdotplan/Newton.h`, the same rule ): each refused trial says where the next one goes; the cells along `d`
+            // ( `AlphaForward`, `AlphaBackward` ) in 2D without a sink, their masses alone otherwise ( `FloorCrossing` ); not the groups
+            const bool searching = ( step_kind == STEP_SEARCH || step_kind == STEP_OPTIMAL ) && ! tree.on;
+            // ( the cells' edges along `d`: the sink's ball is no edge, and the images of a periodicity are not in `edges`' cuts --
+            //   measured, periodic2d_dyn: `alpha*` ~0 at each iteration, 400 iterations )
+            const bool along = DIM == 2 && ! sink && card.pb.nimg <= 1;
+            // ( `alpha*` at EVERY iteration here, not only when stuck as on the CPU: the polynomial pass is a fraction of a diagram, and a
+            // refused full step a whole one -- measured, unif 1e6: 10 diagrams / 2.4 s when stuck only, 6 / 0.6 s every time as LIMITS )
+            if constexpr ( DIM == 2 ) if ( step_kind == STEP_OPTIMAL && searching && along ) {
+                const double th0 = wall_now();
+                tm_lim.start( queue );
+                if constexpr ( CONST )
+                    reduce( queue, n, AlphaForward<TF,TR>{ pos, box_min, box_max, cuts, w, d, cur->edges, cur->nb_edges, n, rho, eps }, red_min.partials, red_min.out );
+                else
+                    reduce( queue, n, AlphaForwardDens<TF,TR,D>{ pos, box_min, box_max, cuts, w, d, cur->edges, cur->nb_edges, n, card.pb.dens, eps },
+                            red_min.partials, red_min.out );
+                Min1 am;
+                read_back( queue, &am, ( const Min1 * ) red_min.out, 1 );
+                tm_lim.stop( queue );
+                tm_lim.collect();
+                t_lim_host += wall_now() - th0;
+                const double tf = am.m >= 1 ? 1.0 : factor * am.m;
+                if ( tf >= t_min ) t = tf;
+                alpha_lim = am.m;
+            }
             if constexpr ( DIM == 2 ) if ( step_kind == STEP_LIMITS ) {   // ( 3D: `trials`, refused in `SdotPlanNd` )
                 const double th0 = wall_now();
                 tm_lim.start( queue );
@@ -2210,10 +2370,22 @@ void solve( const CudaQueue &queue, const auto &pd, const auto &nu_in, const aut
                 if ( trace ) std::printf( "      alpha* %.3e -> trial %.3e\n", am.m, t );
             }
 
-            // ---- THE DAMPING
+            // ---- THE DAMPING ( SEARCH, OPTIMAL: `sdotplan/NewtonRules.h::StepSearch` )
             bool taken = false;
             const double t_lim0 = t;
             sp::HopelessDamping hope;                     // ( `sdotplan/Report.h` )
+            sp::StepSearch search;
+            search.factor = factor;
+            search.floor_hard = along;                   // ( `AlphaBackward`: the cells' exact crossing, a bound the clamp does not lift )
+            const double *tg_dual = nue ? nue : nu;
+            double s0 = 0;                               // ( the dual's slope at 0 )
+            auto dual_slope = [&]( const double *a ) {
+                reduce( queue, n, DualSlope{ tg_dual, a, d }, red1.partials, red1.out );
+                Sum1 h;
+                read_back( queue, &h, ( const Sum1 * ) red1.out, 1 );
+                return h.s;
+            };
+            if ( searching ) s0 = dual_slope( cur->a );
             for ( int trial = 0; trial < max_backtracks && ! stop_all; ++trial ) {
                 if ( ! ( trial == 0 && already ) ) {
                     launch_kernel( queue, &trial_weights, blocks_for( n ), BLOCK, 0, n, ( const double * ) w, ( const double * ) d, t, r0, w2 );
@@ -2224,11 +2396,44 @@ void solve( const CudaQueue &queue, const auto &pd, const auto &nu_in, const aut
                 const double m2 = tri->rep.d.min_a, n2r = merit_of( tri->rep, res_cur );
                 if ( m2 >= eps && std::isfinite( n2r ) && n2r <= ( 1 - t / 2 ) * nr && n2r < nr ) { taken = true; break; }
                 const bool hopeless = hope.refused( t, n2r, nr, m2 >= eps && std::isfinite( n2r ) );
-                t /= 2;
+                if ( searching ) {
+                    double t_floor = 1e300;
+                    if ( ! ( m2 >= eps ) ) {
+                        const double th1 = wall_now();
+                        tm_lim.start( queue );
+                        bool done = false;
+                        if constexpr ( DIM == 2 ) if ( along ) {
+                            if constexpr ( CONST )
+                                reduce( queue, n, AlphaBackward<TF,TR>{ pos, box_min, box_max, cuts, w, d, tri->a, tri->edges, tri->nb_edges, n, rho, eps, t, nue },
+                                        red_mc.partials, red_mc.out );
+                            else
+                                reduce( queue, n, AlphaBackwardDens<TF,TR,D>{ pos, box_min, box_max, cuts, w, d, tri->a, tri->edges, tri->nb_edges, n, card.pb.dens, eps, t, nue },
+                                        red_mc.partials, red_mc.out );
+                            done = true;
+                        }
+                        if ( ! done )
+                            reduce( queue, n, FloorCrossing{ cur->a, b, tri->a, t, eps, nue }, red_mc.partials, red_mc.out );
+                        MinCount mc;
+                        read_back( queue, &mc, ( const MinCount * ) red_mc.out, 1 );
+                        tm_lim.stop( queue );
+                        tm_lim.collect();
+                        t_lim_host += wall_now() - th1;
+                        nb_cell_lim += SI( mc.c );
+                        if ( mc.c > 0 ) t_floor = std::min( t, mc.m );
+                    }
+                    const double g1 = dual_slope( tri->a );
+                    const double tn = search.next( t, t_floor, s0, g1 );
+                    if ( trace )
+                        std::printf( "      refused t %.3e ( min mass %.3e, eps %.3e, merit %.3e / %.3e ): floor crossing %.3e, dual %.3e %.3e -> %.3e\n",
+                                     t, m2, eps, n2r, nr, t_floor, s0, g1, tn );
+                    t = tn;
+                } else
+                    t /= 2;
                 ++nb_backtracks;
                 if ( t < t_min || hopeless )
                     break;
             }
+
             if ( trace ) {
                 std::printf( "    it %2d  |r|_2 %.3e  max|a-nu| %.3e  %llu empty  step %.2e  %d diag  [majorant %.3f  diag %.3f  asm %.3f  lin %.3f  lim %.3f]",
                              it, nr, worst, cur->rep.d.nb_empty, t, nb_diag - g0, tm_maj.total, tm_diag.total, tm_asm.total, t_lin, tm_lim.total );
@@ -2247,8 +2452,9 @@ void solve( const CudaQueue &queue, const auto &pd, const auto &nu_in, const aut
             }
             if ( ! taken && res_cur != RES_LIN ) {          // a refused log step: the iteration again in LIN ( `Newton.h` )
                 res_cur = RES_LIN;
-                if ( stage == 0 ) it_switch = it;
-                if ( trace ) std::printf( "      switch: residual -> lin ( the step of the log residual is refused )\n" );
+                rule.refused( x_min );
+                if ( stage == 0 && it_switch < 0 ) it_switch = it;
+                if ( trace ) std::printf( "      switch: residual -> lin ( the step of the log residual is refused, min a/nu %.3e )\n", x_min );
                 --nb_iter;
                 --it;
                 continue;
@@ -2258,12 +2464,24 @@ void solve( const CudaQueue &queue, const auto &pd, const auto &nu_in, const aut
             std::swap( w, w2 );
             std::swap( cur, tri );
             after_step( it + 1, t, nb_evals );
+            if constexpr ( MIXED ) {
+                // A SHORT FLOAT STEP NEAR THE SOLUTION ( a few halvings, the cells within a percent of their targets ): the merit
+                // is at the float kernel's rounding, which a refused step would only say many short steps later ( 3D gaussians,
+                // 5000 seeds: 13 steps of 1e-2 .. 1e-10 at 2e-3 relative ) -- the double kernel from the next iteration
+                if ( ! use_double && t < 1.0 / 32 && cur->rep.d.max_rel < 1e-2 && ! to_double( it + 1, "a short float step near the solution" ) ) {
+                    st_status = failed ? sp::S_FAILURE : sp::S_CAPACITY;
+                    break;
+                }
+            }
         }
         if ( st_status == sp::S_RUNNING )
             st_status = sp::S_MAX_ITERATIONS;
         if ( st_status != sp::S_CAPACITY && st_status != sp::S_FAILURE )
             residual_max = cur->rep.d.max_abs;
         status = st_status;
+        far_stagnated = st_status == sp::S_STAGNATION && sp::far_stagnation( cur->rep.d.max_abs, cur->rep.d.max_rel, tol_abs, tol_rel );
+        if ( trace && far_stagnated )
+            std::printf( "  stagnation far from the tolerance ( max|a-nu| %.3e, relative %.3e )\n", cur->rep.d.max_abs, cur->rep.d.max_rel );
         nb_steps_before = nb_steps > 0 ? int( rows[ SI( nb_steps - 1 ) * sp::NB_HIST + sp::H_STEP ] ) + 1 : 0;
         return st_status == sp::S_CONVERGED || st_status == sp::S_STAGNATION;
     };
@@ -2334,11 +2552,28 @@ void solve( const CudaQueue &queue, const auto &pd, const auto &nu_in, const aut
             if ( status == sp::S_LINEAR_FAILURE || stop_all )
                 break;
         }
-        if ( ! ok && can_continue && ! stop_all ) {      // AUTO, the plain Newton failed: the continuation, from the same start
+        // AUTO, the plain Newton failed -- or STAGNATED FAR from the tolerance ( `sdotplan/NewtonRules.h::far_stagnation` ): the
+        // continuation, from the same start; a stagnated plain Newton is kept ( its weights on the host ) if it does no better
+        if ( ( ! ok || far_stagnated ) && can_continue && ! stop_all ) {
             if ( trace ) std::printf( "  the plain Newton did not converge: width continuation from the start\n" );
+            const bool keep_plain = ok;
+            const int status_plain = status;
+            const double residual_plain = residual_max;
+            std::vector<double> w_plain;
+            if ( keep_plain ) {
+                w_plain.resize( n );
+                read_back( queue, w_plain.data(), ( const double * ) w, n );
+            }
             cuda_check( cudaMemcpyAsync( w, w_keep, sizeof( double ) * n, cudaMemcpyDeviceToDevice, queue.stream ), "copy of the start" );
             enter_continuation();
             if ( ! stop_all ) run_adaptive();
+            if ( keep_plain && ! stop_all && status != sp::S_CONVERGED && ( s_current > 0 || ! ( residual_max < residual_plain ) ) ) {
+                if ( trace ) std::printf( "  ( the continuation does no better: the stagnated plain Newton is kept )\n" );
+                cuda_check( cudaMemcpyAsync( w, w_plain.data(), sizeof( double ) * n, cudaMemcpyHostToDevice, queue.stream ), "copy of the plain weights" );
+                mass_at( 0, w, *cur );
+                status = status_plain;
+                residual_max = residual_plain;
+            }
         }
     } else
         run_adaptive();

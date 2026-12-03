@@ -27,6 +27,7 @@
 #include "Plane.h"
 #include "State.h"
 #include "Canonical.h"
+#include "GroupWalk.h"
 
 namespace sdot {
 
@@ -160,6 +161,8 @@ struct ProviderBsp {
     TK  slack = 0;                                       ///< `SLACK`: the boxes widened by this much ( the canonical cut: a plane through a vertex is never pruned )
     TF  p0[ D ], w0;
     TK  q0[ D ], v0;                                     ///< the same, for the pruning
+    bool gpre  = false;                                  ///< GROUPS: the other members of the group of `k0` first, all of them
+    bool gwalk = false;                                  ///< GROUPS: ... or met by the walk, with the tolerant pruning ( `can_cut_tol` )
 
     HD ProviderBsp( const PD &pd, SI k0 ) : pd( pd ), k0( k0 ), n( pd.nb_seeds() ) {
         const auto p = pd.point( k0 );
@@ -176,6 +179,22 @@ struct ProviderBsp {
 
         if constexpr ( MEMO )
             npre = int( pd.memo_counts( k0 ) );
+
+        // GROUPS. The planes between two members are computed in their aggregate's frame, and the tree's majorants only know the
+        // members' OUTER weights ( `W_root + s^2 v`, rounded ): the walk's exact test on them could reject a member whose plane
+        // cuts. A SMALL group ( `small_group` members at most ) proposes all its other members first, as it always did; a LARGE
+        // one ( a chain of close diracs, `groups.py::KAPPA_D` ) cannot ( N^2 planes: 22 s per diagram for a 1e5 chain on node14 ):
+        // its members are met by the walk like any seed, and a box the exact test rejects is given a second chance with the
+        // roundings on the side of "maybe" ( `can_cut_tol` ) -- the same cuts, near-linear. A member of a SITE of exact
+        // duplicates keeps the pre-pass: its site-mates' planes ( the fan ) are not bisectors of the positions.
+        // ( the rule is shared with the card: `cell/GroupWalk.h` )
+        if constexpr ( has_groups<PD>() ) {
+            if ( pd.next_member( k0 ) != k0 ) {
+                const SI a = pd.seed_parent( k0 );
+                gwalk = member_met_by_walk( k0, [&]( SI k ) { return pd.next_member( k ); }, a >= 0 && pd.agg_of_duplicates( a ) );
+                gpre = ! gwalk;
+            }
+        }
     }
 
     /// MEMO: the `q`-th memory of `k0`, a rank
@@ -188,9 +207,9 @@ struct ProviderBsp {
         p = seed_plane<TK,D>( pd, k0, p0, w0, k );
     }
 
-    /// GROUPS: a member of the group of `k0`, which the pre-pass proposes ( the tree's pruning reads the outer planes only )
+    /// GROUPS: a member of the group of `k0`, which the pre-pass proposes ( `gpre` )
     HD bool member( SI k ) const {
-        if constexpr ( has_groups<PD>() ) return pd.same_group( k0, k );
+        if constexpr ( has_groups<PD>() ) return gpre && pd.same_group( k0, k );
         else return false;
     }
 
@@ -210,11 +229,6 @@ struct ProviderBsp {
         else return TF( r == c );
     }
     static constexpr bool with_linear_part = [] { if constexpr ( requires { PD::periodic_linear_part; } ) return bool( PD::periodic_linear_part ); else return false; }();
-
-    /// THE QUADRATIC MAJORANT ( `AaBsp.node_wc / node_wq`, `bsp_quad_majorant` ), when the tree carries one: the same box test with
-    /// a curvature per axis and a lower constant. Not through a linear part ( a rotation does not keep it diagonal ): the
-    /// affine majorant alone is still one
-    static constexpr bool QUAD = [] { if constexpr ( requires { PD::has_quad; } ) return WEIGHTED && bool( PD::has_quad ) && ! with_linear_part; else return false; }();
 
     /// the box of node `n` for image `t`: the box of the image of the node's box ( translated, or rotated then boxed again )
     HD void image_box( SI n, SI t, TF *lo, TF *hi ) const {
@@ -266,16 +280,6 @@ struct ProviderBsp {
                 else ar = a[ r ];
                 B.a[ r ] = TK( ar );
                 b -= ar * shift( t, r );
-            }
-            if constexpr ( QUAD ) {
-                b -= TF( pd.tree.node_wq( n ) );
-                for ( int d = 0; d < D; ++d ) {
-                    const TF c = TF( pd.tree.node_wc( n, d ) ), m = ( lo[ d ] + hi[ d ] ) / 2;
-                    B.c[ d ] = TK( c );
-                    B.m[ d ] = TK( m );
-                    B.cm[ d ] = TK( c * m );
-                    B.inv[ d ] = TK( 1 / ( 1 - c ) );
-                }
             }
             B.b = TK( b );
         }
@@ -334,7 +338,7 @@ struct ProviderBsp {
         }
 
         if constexpr ( has_groups<PD>() ) {             // the members of the group first, whatever the tree would say of them
-            if ( ! l.gdone ) {
+            if ( gpre && ! l.gdone ) {
                 const SI j = pd.next_member( l.gcur < 0 ? k0 : l.gcur );
                 if ( j != k0 ) {
                     l.gcur = j;
@@ -392,7 +396,8 @@ struct ProviderBsp {
 
             // the whole point of the tree: a subtree that can no longer reach the cell is
             // not descended. Tested at POP time, hence against the cell as it is now.
-            if ( ! can_cut<WEIGHTED,TK,D,QUAD>( e, q0, v0, box( n, l.img ) ) )
+            const Box<TK,D> B = box( n, l.img );
+            if ( ! can_cut<WEIGHTED,TK,D>( e, q0, v0, B ) && ! ( gwalk && can_cut_tol<WEIGHTED,TK,D>( e, q0, v0, B ) ) )
                 continue;
 
             if ( h <= 1 ) {                              // a leaf: its ranks, as identifiers of the current image

@@ -24,6 +24,7 @@
 //                variation of log rho is too large goes to a finer rule, then to the scalar path ( adaptive, divergence form
 //                for the mass, exact on the faces )
 
+#include "BlurValues.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -128,34 +129,10 @@ struct ImageCells {
     /// mirrored at its edges ( its mass stays inside ). `pixel`: the narrowest side of a pixel, physical
     static constexpr bool blurrable = true;
     double pixel = 0;
+    double blur_min() const { return pixel / 4; }       ///< the narrowest width of the continuation, physical
 
-    // ( a gaussian of `sx`, `sy` pixels: three box filters per axis, running sums on the mirrored lines )
-    void blur_values( double sx, double sy ) {
-        auto widths = []( double sg, int ( &r )[ 3 ] ) {
-            const double wi = std::sqrt( 12 * sg * sg / 3 + 1 );
-            int wl = int( std::floor( wi ) );
-            if( wl % 2 == 0 ) --wl;
-            const int wu = wl + 2, m = int( std::lround( ( 12 * sg * sg - 3. * wl * wl - 12. * wl - 9 ) / ( -4. * wl - 4 ) ) );
-            for( int k = 0; k < 3; ++k ) r[ k ] = ( ( k < m ? wl : wu ) - 1 ) / 2;
-        };
-        auto mirror = []( long i, long n ) { i %= 2 * n; if( i < 0 ) i += 2 * n; return i < n ? i : 2 * n - 1 - i; };
-        auto line = [&]( double *x, int n, long stride, int r, std::vector<double> &tmp, std::vector<double> &pre ) {
-            if( r <= 0 ) return;
-            tmp.resize( n );
-            pre.assign( size_t( n ) + 2 * r + 1, 0.0 );
-            for( long k = -r; k < n + r; ++k ) pre[ k + r + 1 ] = pre[ k + r ] + x[ mirror( k, n ) * stride ];
-            for( int i = 0; i < n; ++i ) tmp[ i ] = ( pre[ i + 2 * r + 1 ] - pre[ i ] ) / ( 2 * r + 1 );
-            for( int i = 0; i < n; ++i ) x[ i * stride ] = tmp[ i ];
-        };
-        int rx[ 3 ], ry[ 3 ];
-        widths( sx, rx );
-        widths( sy, ry );
-        std::vector<double> tmp, pre;
-        for( int k = 0; k < 3; ++k ) {
-            for( int j = 0; j < ny; ++j ) line( v.data() + j, nx, ny, rx[ k ], tmp, pre );
-            for( int i = 0; i < nx; ++i ) line( v.data() + size_t( i ) * ny, ny, 1, ry[ k ], tmp, pre );
-        }
-    }
+    // ( a gaussian of `sx`, `sy` pixels: `BlurValues.h` )
+    void blur_values( double sx, double sy ) { blur_image_values( v.data(), nx, ny, sx, sy ); }
 
     template<int D, int B>
     void cells( const double ( & )[ D ][ B ], const double ( & )[ D ][ B ], const double *, const double *, double *, double ( & )[ D ][ B ], unsigned char *bad ) const {
@@ -531,6 +508,8 @@ struct GaussCells {
     int nk = 0;
     std::array<Gauss,K> g;
     double smallest_sigma = 0;                           ///< physical, before the blur
+    static constexpr bool blurrable = true;              ///< ( the width continuation: `blur` widens the gaussians )
+    double blur_min() const { return smallest_sigma / 4; }
 
     /// `prm`: per gaussian ( cx, cy, sigma, mass ), physical; `ox, oy, h, Sh2` as `ImageCells`. `blur`: the width of a gaussian
     /// convolved with the density ( the widths become `sqrt( sigma^2 + blur^2 )`, the masses stay ): the continuation of the

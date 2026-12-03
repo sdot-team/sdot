@@ -31,6 +31,11 @@ from loom.drivers.framework_defaults import concrete
 
 #: the separation of scales that makes an aggregate: its linkage height at most `KAPPA` times the height at which it joins the rest
 KAPPA = 1e-3
+#: an aggregate is EXTENDED when its extent ( the diagonal of its bounding box ) is above `KAPPA_D` times its join: a CHAIN or a SHEET
+#: of seeds much closer to one another than to the rest. It keeps its frame ( the planes inside it need it ), but its levels are
+#: coupled to the outside through its extent, `( extent / join )^2`, not `kappa^2` -- the solver does not make it a dense block
+#: ( `sdotplan/Groups.h::make_linear_view` )
+KAPPA_D = 0.1
 #: the radius of the sphere of the virtual diracs of exact duplicates, as a fraction of the local spacing
 VIRTUAL_RADIUS = 0.1
 #: in an aggregate that holds other positions too, how far inside its own part the fan of a site's duplicates is centred ( a
@@ -54,7 +59,8 @@ class Groups:
     ( `Groups.nested`, or the lists themselves as `PowerDiagram( groups = ... )` ), or one level from representatives
     ( `Groups.from_rep` )."""
 
-    def __init__( self, parent, agg_parent, center, scale, outer, dirs = None, seed_v = None, agg_v = None, positions = None, apex_shift = None ):
+    def __init__( self, parent, agg_parent, center, scale, outer, dirs = None, seed_v = None, agg_v = None, positions = None, apex_shift = None,
+                  extent = None, extended = None ):
         self.parent = np.asarray( parent, dtype = np.int64 ).reshape( -1 )
         self.agg_parent = np.asarray( agg_parent, dtype = np.int64 ).reshape( -1 )
         m = len( self.agg_parent )
@@ -70,6 +76,9 @@ class Groups:
         if ( self.parent >= m ).any() or ( self.parent < -1 ).any():
             raise ValueError( "Groups: `parent` gives an aggregate ( or -1 ) for each seed" )
         self._derived()
+        #: per aggregate: the diagonal of the bounding box of its diracs ( 0 when unknown ), and whether it is EXTENDED ( `KAPPA_D` )
+        self.extent = np.zeros( m ) if extent is None else np.asarray( extent, dtype = np.float64 ).reshape( m )
+        self.extended = np.zeros( m, dtype = bool ) if extended is None else np.asarray( extended, dtype = bool ).reshape( m )
         #: per aggregate of duplicates: its apex minus the position of its site ( the fan follows the site ), zero for the others
         if apex_shift is not None:
             self.apex_shift = np.asarray( apex_shift, dtype = np.float64 ).reshape( m, -1 )
@@ -115,6 +124,11 @@ class Groups:
     def nb_groups( self ):
         """the ROOT aggregates ( the groups of seeds that share one outer cell )"""
         return int( ( self.agg_parent < 0 ).sum() )
+
+    @property
+    def nb_extended( self ):
+        """the EXTENDED aggregates ( `KAPPA_D`: chains, sheets )"""
+        return int( self.extended.sum() )
 
     @property
     def depth( self ):
@@ -181,18 +195,20 @@ class Groups:
                 sv_keep = sv_keep * _arr( sv_keep, ( ~indup ).astype( np.float64 ) ) + _scatter( fill, pos, len( keep ) )
             sv, av = sv_keep, av[ np.flatnonzero( ~dup ) ]
         res = Groups( parent, agg_parent, self.center[ ~dup ], self.scale[ ~dup ], self.outer[ ~dup ], None, sv, av,
-                      apex_shift = self.apex_shift[ ~dup ] )
+                      apex_shift = self.apex_shift[ ~dup ], extent = self.extent[ ~dup ], extended = self.extended[ ~dup ] )
         res._validated = True
         return keep, res
 
     def with_virtual_weights( self, seed_v, agg_v ):
         """the same tree with these precise virtual weights"""
-        res = Groups( self.parent, self.agg_parent, self.center, self.scale, self.outer, self.dirs, seed_v, agg_v, apex_shift = self.apex_shift )
+        res = Groups( self.parent, self.agg_parent, self.center, self.scale, self.outer, self.dirs, seed_v, agg_v, apex_shift = self.apex_shift,
+                      extent = self.extent, extended = self.extended )
         res._validated = getattr( self, "_validated", False )
         return res
 
     def __repr__( self ):
-        return f"Groups( { len( self.parent ) } seeds, { self.nb_groups } groups, { self.nb_aggregates } aggregates, depth { self.depth } )"
+        ext = f", { self.nb_extended } extended" if self.nb_extended else ""
+        return f"Groups( { len( self.parent ) } seeds, { self.nb_groups } groups, { self.nb_aggregates } aggregates{ ext }, depth { self.depth } )"
 
     # ---- explicit trees ---------------------------------------------------------------------------------------------
 
@@ -279,26 +295,28 @@ def find_groups( positions, *, kappa = KAPPA, duplicates = None ):
     site[ dup ] = first
     uniq = np.flatnonzero( site == np.arange( n ) )
     U = P[ uniq ]
-    aggs, joins, nearest = _separated_nodes( U, kappa )     # ( lists of indices into `uniq`, by increasing join height )
-    if not aggs and not len( dup ):
+    aflat, aoff, joins, nearest = _separated_nodes( U, kappa )   # ( `aflat[ aoff[ a ]:aoff[ a + 1 ] ]`: indices into `uniq`, by increasing join )
+    na = len( aoff ) - 1
+    if not na and not len( dup ):
         return None
     # the aggregates of distinct positions: their parents, innermost first
     k = len( uniq )
-    inner = np.full( k, -1, dtype = np.int64 )       # the innermost aggregate holding each distinct position ...
-    top = np.full( k, -1, dtype = np.int64 )         # ... and the outermost one so far
-    agg_parent = np.full( len( aggs ), -1, dtype = np.int64 )
-    for a, mem in enumerate( aggs ):
-        kids = np.unique( top[ mem ] )
-        kids = kids[ kids >= 0 ]
-        agg_parent[ kids ] = a
-        top[ mem ] = a
-        fresh = mem[ inner[ mem ] < 0 ]
-        inner[ fresh ] = a
+    inner = np.full( k, -1, dtype = np.int64 )       # the innermost aggregate holding each distinct position
+    agg_parent = np.full( na, -1, dtype = np.int64 )
+    if na:                                           # ( per position, the aggregates holding it in order: each one's parent is the next )
+        owner = np.repeat( np.arange( na ), np.diff( aoff ) )
+        o = np.lexsort( ( owner, aflat ) )
+        fp, fa = aflat[ o ], owner[ o ]
+        same = fp[ 1: ] == fp[ :-1 ]
+        head = np.r_[ True, ~same ]
+        inner[ fp[ head ] ] = fa[ head ]
+        agg_parent[ fa[ :-1 ][ same ] ] = fa[ 1: ][ same ]
+        del aflat, owner, o, fp, fa
     # the seeds: each distinct position in its innermost aggregate, or in an aggregate of duplicates of its own
     u_of = np.searchsorted( uniq, site )             # the distinct position of each seed
     count = np.bincount( u_of, minlength = k )
     shared = np.flatnonzero( count > 1 )             # the distinct positions held by several seeds
-    m0 = len( aggs )
+    m0 = na
     dup_agg = np.full( k, -1, dtype = np.int64 )
     dup_agg[ shared ] = m0 + np.arange( len( shared ) )
     parent = np.where( count[ u_of ] > 1, dup_agg[ u_of ], inner[ u_of ] )
@@ -310,6 +328,44 @@ def find_groups( positions, *, kappa = KAPPA, duplicates = None ):
     if len( shared ):                                # a site's own join: the distance to its nearest other position
         join[ m0: ] = nearest[ shared ] if nearest is not None else h0
     return _finish( P, parent, agg_parent, join, h0 = h0, dups_done = True )
+
+
+def find_periodic_groups( positions, setup, *, kappa = KAPPA, duplicates = None ):
+    """THE TREE OF AGGREGATES OF A PERIODIC CLOUD ( `periodicity.PeriodicSetup` ): `( groups, straddling )`, `groups` that of
+    `find_groups` on the seeds as the diagram folds them, `None` when nothing needs grouping. The images of the seeds are
+    ordinary seeds for the members ( `diagram/Common.h::same_group` joins the seeds themselves ), so the frames are read on the
+    folded positions.
+
+    A cluster close through the torus only ( the edge of the fold passes between its members: `straddling` counts them ) is found
+    again on the seeds moved by half the lattice before the fold ( the edge then runs through the middle of the support ): a
+    group there whose members the first folding put far apart. Those clusters are folded in one piece, with the map of their
+    representative ( `fold( together = groups.rep )`, which the diagram does too when given the tree: a member a little outside
+    the support ) -- for a group of translations only: with rotations or symmetries `groups` leaves them out. `duplicates`: the
+    hash of the exact duplicates of the folded seeds, when known."""
+    P = _host( positions )
+    F = _host( setup.fold( P )[ 0 ] )
+    g = find_groups( F, kappa = kappa, duplicates = duplicates )
+    B = np.asarray( setup.lattice, dtype = float ).reshape( -1, P.shape[ 1 ] )
+    if not len( B ):
+        return g, 0
+    g2 = find_groups( _host( setup.fold( P + B.sum( axis = 0 ) / 2 )[ 0 ] ), kappa = kappa )
+    if g2 is None:
+        return g, 0
+    period = float( np.linalg.norm( B, axis = 1 ).min() )
+    root = np.arange( len( F ) ) if g is None else g.rep
+    together = np.arange( len( F ) )
+    straddling = 0
+    for mem in g2.members().values():
+        if len( np.unique( root[ mem ] ) ) > 1 and np.ptp( F[ mem ], axis = 0 ).max() > period / 4:
+            together[ mem ] = min( mem )
+            straddling += 1
+    if not straddling or not setup.translation_only:  # ( with rotations: not folded in one piece, the caller refuses )
+        return g, straddling
+    F3 = _host( setup.fold( P, together )[ 0 ] )
+    g = find_groups( F3, kappa = kappa )
+    if g is None or not np.array_equal( _host( setup.fold( P, g.rep )[ 0 ] ), F3 ):
+        raise RuntimeError( "find_periodic_groups: the clusters across the edge of the fold do not fold in one piece" )
+    return g, straddling
 
 
 def _finish( P, parent, agg_parent, join, radius = None, dirs = None, h0 = None, dups_done = False, apex = None ):
@@ -368,6 +424,17 @@ def _finish( P, parent, agg_parent, join, radius = None, dirs = None, h0 = None,
         keep = agg_parent[ a ] >= 0
         s, a = s[ keep ], agg_parent[ a[ keep ] ]
     center = acc / np.maximum( cnt, 1 )[ :, None ]
+    # THE EXTENT: the diagonal of the bounding box ( within sqrt( d ) of the diameter ), against the join ( `KAPPA_D` )
+    lo, hi = np.full( ( m, d ), np.inf ), np.full( ( m, d ), -np.inf )
+    s = np.flatnonzero( parent >= 0 )
+    a = parent[ s ].copy()
+    while len( s ):
+        np.minimum.at( lo, a, P[ s ] )
+        np.maximum.at( hi, a, P[ s ] )
+        keep = agg_parent[ a ] >= 0
+        s, a = s[ keep ], agg_parent[ a[ keep ] ]
+    extent = np.linalg.norm( np.maximum( hi - lo, 0 ), axis = 1 ) if m else np.zeros( 0 )
+    extended = ( join > 0 ) & ( extent > KAPPA_D * join )
     rad = np.zeros( m )
     s = np.flatnonzero( parent >= 0 )
     a = parent[ s ].copy()
@@ -427,34 +494,40 @@ def _finish( P, parent, agg_parent, join, radius = None, dirs = None, h0 = None,
                 u = spring_directions( int( kk ), d )
                 sel = np.repeat( sizes, sizes ) == kk
                 D[ o[ sel ] ] = u[ rank[ sel ] ]
-    res = Groups( parent, agg_parent, center, scale, np.where( is_dup, 0.0, outer ), D, positions = P )
+    res = Groups( parent, agg_parent, center, scale, np.where( is_dup, 0.0, outer ), D, positions = P, extent = extent,
+                  extended = extended & ~is_dup )
     res._validated = True                            # ( its duplicates were read on these positions )
     return res
 
 
 def _separated_nodes( U, kappa ):
-    """THE AGGREGATES OF DISTINCT POSITIONS `U` ( `[ k, d ]` ): `( members, joins )`, each a list of indices into `U` and the
-    height at which it joins its parent, by increasing join -- the nodes of the single-linkage tree with `d <= kappa d_parent` --
-    and the distance from each position to its nearest other one"""
+    """THE AGGREGATES OF DISTINCT POSITIONS `U` ( `[ k, d ]` ): `( flat, off, joins, nearest )`, the indices into `U` of each
+    ( `flat[ off[ a ]:off[ a + 1 ] ]`, increasing ) and the height at which it joins its parent, by increasing join -- the nodes
+    of the single-linkage tree with `d <= kappa d_parent` -- and the distance from each position to its nearest other one"""
     from scipy.spatial import cKDTree
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
     k, d = U.shape
     if k < 3:
-        return [], [], None
+        return np.zeros( 0, dtype = np.int64 ), np.zeros( 1, dtype = np.int64 ), np.zeros( 0 ), None
     K = min( k - 1, 2 * d + 1 )                  # ( the minimum spanning tree is in the near neighbours, Delaunay's degree ~ 2 d )
     tree = cKDTree( U, balanced_tree = False, compact_nodes = False )   # ( twice as fast to build, the queries as fast )
-    dist, idx = tree.query( U, k = K + 1, workers = -1 )
+    dist, idx = tree.query( U, k = K + 1, workers = _workers( k ) )
     a = np.repeat( np.arange( k, dtype = np.int64 ), K )
     b = idx[ :, 1: ].reshape( -1 ).astype( np.int64 )
     l = dist[ :, 1: ].reshape( -1 )
-    a, b, l = _connect( U, tree, a, b, l, K )
-    # ONLY THE SHORT EDGES: an aggregate's height is at most `kappa` times its join, itself at most the longest edge -- the
-    # components of the edges up to `kappa max l` are the only nodes that can be aggregates ( their inner nodes included )
+    a, b, l, T, R, far = _connect( U, tree, a, b, l, K, kappa )
+    # ONLY THE SHORT EDGES: an aggregate's height is at most `kappa` times its join, itself at most the longest edge of the
+    # spanning tree -- the components of the edges up to `T >= kappa max join` are the only nodes that can be aggregates ( their
+    # inner nodes included ). Any such `T` gives the same nodes ( see `_connect` ): `kappa max l` when the near neighbours are
+    # connected, a bound of it otherwise
     every = ( a, b, l )
-    short = l <= kappa * l.max()
+    short = l <= T
     a, b, l = a[ short ], b[ short ], l[ short ]
-    # Kruskal by batches: the edges of lengths in [ 2^e, 2^( e + 1 ) )
+    # Kruskal by batches: the edges of lengths in [ 2^e, 2^( e + 1 ) ). A component's `height` is the longest edge of the
+    # batches that merged it, not of its spanning tree: at most twice the exact one ( its last merge took an edge of that
+    # batch ), which is computed where the factor decides ( `_exact_heights` ) -- so that the nodes do not depend on where `T`
+    # cuts its batch ( `_connect` )
     ex = np.frexp( l )[ 1 ].astype( np.int16 )
     order = np.argsort( ex, kind = "stable" )    # ( a radix sort on small ints )
     a, b, l, ex = a[ order ], b[ order ], l[ order ], ex[ order ]
@@ -465,7 +538,7 @@ def _separated_nodes( U, kappa ):
     size = np.ones( k, dtype = np.int64 )        # ... and its number of positions
     mark = np.zeros( k, dtype = bool )
     slot = np.zeros( k, dtype = np.int64 )
-    members, joins = [], []
+    chunks, counts, joins, hts = [], [], [], []  # ( the nodes' positions, flat; `hts`: the height read, negative when exact )
     for s, e in zip( starts, ends ):
         la, lb = label[ a[ s:e ] ], label[ b[ s:e ] ]
         cross = la != lb
@@ -482,9 +555,15 @@ def _separated_nodes( U, kappa ):
         jn = np.full( len( inv_l ), np.inf )
         np.minimum.at( jn, inv, np.r_[ ll, ll ] )
         sep = ( size[ inv_l ] > 1 ) & ( height[ inv_l ] <= kappa * jn )
-        for c, j in zip( inv_l[ sep ], jn[ sep ] ):
-            members.append( np.flatnonzero( label == c ) )
-            joins.append( float( j ) )
+        near = ( size[ inv_l ] > 1 ) & ~sep & ( height[ inv_l ] <= 2 * kappa * jn )
+        hr = height[ inv_l ].copy()
+        if near.any():                           # ( `height` is within a factor 2: the exact one where that decides )
+            hr[ near ] = -_exact_heights( every, K, label, inv_l[ near ] )
+            sep[ near ] = -hr[ near ] <= kappa * jn[ near ]
+        if sep.any():
+            _append_members( chunks, counts, label, inv_l[ sep ] )
+            joins += jn[ sep ].tolist()
+            hts += hr[ sep ].tolist()
         # merge ( on the labels involved only )
         nl = len( inv_l )
         g = coo_matrix( ( np.ones( len( la ) ), ( inv[ :len( la ) ], inv[ len( la ): ] ) ), shape = ( nl, nl ) )
@@ -507,60 +586,590 @@ def _separated_nodes( U, kappa ):
     jn = np.full( k, np.inf )
     np.minimum.at( jn, la[ cross ], every[ 2 ][ cross ] )
     np.minimum.at( jn, lb[ cross ], every[ 2 ][ cross ] )
-    tops = np.flatnonzero( ( label == np.arange( k ) ) & ( size > 1 ) & ( height <= kappa * jn ) & np.isfinite( jn ) )
+    if far is not None:                          # ( the components that no edge `<= R` leaves: bounded by the sample's edges )
+        jn = _far_joins( label, size, jn, far )
+    root = ( label == np.arange( k ) ) & ( size > 1 ) & np.isfinite( jn )
+    sep = root & ( height <= kappa * jn )
+    near = np.flatnonzero( root & ~sep & ( height <= 2 * kappa * jn ) )
+    hr = height.copy()
+    if len( near ):
+        hr[ near ] = -_exact_heights( every, K, label, near )
+        sep[ near ] = -hr[ near ] <= kappa * jn[ near ]
+    tops = np.flatnonzero( sep )
     if len( tops ):
-        order = np.argsort( label, kind = "stable" )
-        starts = np.searchsorted( label[ order ], tops )
-        for c, s0 in zip( tops, starts ):
-            members.append( order[ s0:s0 + size[ c ] ] )
-            joins.append( float( jn[ c ] ) )
-    order = np.argsort( np.asarray( joins ), kind = "stable" )
-    return [ members[ i ] for i in order ], [ joins[ i ] for i in order ], dist[ :, 1 ]
+        _append_members( chunks, counts, label, tops )
+        joins += jn[ tops ].tolist()
+        hts += hr[ tops ].tolist()
+    if not chunks:
+        return np.zeros( 0, dtype = np.int64 ), np.zeros( 1, dtype = np.int64 ), np.zeros( 0 ), dist[ :, 1 ]
+    flat = np.concatenate( chunks )
+    off = np.r_[ 0, np.cumsum( np.concatenate( counts ) ) ]
+    del chunks, counts
+    # THE EXACT JOINS: the edges give a join that is a true distance out of the node, the shortest one of the graph; the
+    # minimum spanning tree's ( the distance from the node to the rest ) may be shorter when the near neighbours miss it ( a
+    # cluster whose neighbours' graph component holds an outside point ). Only shorter: a node kept if still separated
+    up = np.asarray( joins )
+    J = _exact_joins( U, tree, flat, off, up )
+    keep = np.ones( len( up ), dtype = bool )
+    for i in np.flatnonzero( J < up ):
+        h = hts[ i ]
+        mem = flat[ off[ i ]:off[ i + 1 ] ]
+        if h >= 0 and kappa * J[ i ] < h <= 2 * kappa * J[ i ]:      # ( a batch height: the exact one where that decides )
+            lab = np.arange( k, dtype = np.int64 )
+            lab[ mem ] = mem[ 0 ]
+            h = -_exact_heights( every, K, lab, mem[ :1 ] )[ 0 ]
+        keep[ i ] = abs( h ) <= kappa * J[ i ]
+    sel = np.flatnonzero( keep )
+    sel = sel[ np.argsort( J[ sel ], kind = "stable" ) ]
+    flat, off = _take_segments( flat, off, sel )
+    return flat, off, J[ sel ], dist[ :, 1 ]
 
 
-def _connect( U, tree, a, b, l, K ):
+def _take_segments( flat, off, sel ):
+    """the segments `sel` of `( flat, off )`, in that order, as a new `( flat, off )`"""
+    ln = off[ sel + 1 ] - off[ sel ]
+    noff = np.r_[ 0, np.cumsum( ln ) ]
+    return flat[ np.repeat( off[ sel ] - noff[ :-1 ], ln ) + np.arange( noff[ -1 ] ) ], noff
+
+
+def _append_members( chunks, counts, label, cs ):
+    """appends to `chunks` the positions of the components `cs` ( labels, increasing ), each in increasing order, one after the
+    other, and their numbers to `counts`"""
+    if len( cs ) == 1:
+        chunks.append( np.flatnonzero( label == cs[ 0 ] ) )
+        counts.append( np.array( [ len( chunks[ -1 ] ) ], dtype = np.int64 ) )
+        return
+    pos = np.full( len( label ), -1, dtype = np.int64 )
+    pos[ cs ] = np.arange( len( cs ) )
+    w = pos[ label ]
+    pts = np.flatnonzero( w >= 0 )
+    pts = pts[ np.argsort( w[ pts ], kind = "stable" ) ]
+    chunks.append( pts )
+    counts.append( np.bincount( w[ pts ], minlength = len( cs ) ) )
+
+
+def _exact_joins( U, tree, flat, off, up ):
+    """the distance from each set of positions ( disjoint or nested, `flat[ off[ i ]:off[ i + 1 ] ]` ) to the rest, given `up`, a distance from a point of each to
+    a point out of it: the points within `u + rad` of the set's first point `r` ( `u` the bound, `rad` the set's radius around
+    `r` ) hold the nearest one out ( `d( q, r ) <= J + rad <= u + rad` ). `u` tightened by the nearest point out of `r` for the
+    small sets; the pairs pruned by a projection on the direction from `r` to the nearest point out of it
+    ( `d( p, q ) >= < q - r, e > - < p - r, e >` ), and by the shortest pair found first ( the front point of the set, and back )"""
+    from scipy.spatial import cKDTree
+    from itertools import chain
+    k = len( U )
+    m = len( off ) - 1
+    sizes = np.diff( off )
+    owner = np.repeat( np.arange( m ), sizes )
+    reps = flat[ off[ :-1 ] ]
+    mkeys = np.sort( owner * k + flat )
+    def inside( c, q ):                          # ( is `q` in set `c` )
+        key = c * k + q
+        j = np.minimum( np.searchsorted( mkeys, key ), len( mkeys ) - 1 )
+        return mkeys[ j ] == key
+    rad = np.maximum.reduceat( np.sqrt( ( ( U[ flat ] - U[ reps[ owner ] ] ) ** 2 ).sum( axis = 1 ) ), off[ :-1 ] )
+    u = np.asarray( up, dtype = np.float64 ).copy()
+    # the nearest point out of `r`, for the small sets: among its `size + 1` nearest ( a power of 2 ); when the list reaches
+    # beyond `u + rad`, it holds the ball
+    bucket = np.where( sizes < 1024, 2 ** np.ceil( np.log2( sizes + 1 ) ).astype( np.int64 ), 0 )
+    done = np.zeros( m, dtype = bool )
+    Q, QO = [], []
+    for kb in np.unique( bucket[ bucket > 0 ] ):
+        sel = np.flatnonzero( bucket == kb )
+        kq = int( min( kb, k ) )
+        dq, iq = tree.query( U[ reps[ sel ] ], k = kq, workers = _workers( len( sel ) * kq ) )
+        out = ~inside( np.repeat( sel, kq ).reshape( iq.shape ), iq )
+        col = out.argmax( axis = 1 )
+        rr = np.arange( len( sel ) )
+        ok = out[ rr, col ]
+        u[ sel[ ok ] ] = np.minimum( u[ sel[ ok ] ], dq[ rr[ ok ], col[ ok ] ] )
+        rb = ( u[ sel ] + rad[ sel ] ) * ( 1 + 1e-9 ) + 1e-300
+        cov = ( dq[ :, -1 ] > rb ) | ( kq == k )
+        take = out & cov[ :, None ] & ( dq <= rb[ :, None ] )
+        Q.append( iq[ take ] ), QO.append( np.repeat( sel, take.sum( axis = 1 ) ) )
+        done[ sel[ cov ] ] = True
+        del dq, iq, out, take
+    # the points out of each other set within `u + rad` of its first point
+    rest = np.flatnonzero( ~done )
+    if len( rest ):
+        balls = tree.query_ball_point( U[ reps[ rest ] ], ( u[ rest ] + rad[ rest ] ) * ( 1 + 1e-9 ) + 1e-300,
+                                       workers = _workers( 64 * len( rest ) ) )
+        nb = np.fromiter( map( len, balls ), dtype = np.int64, count = len( rest ) )
+        q = np.fromiter( chain.from_iterable( balls ), dtype = np.int64, count = int( nb.sum() ) )
+        del balls
+        qo = np.repeat( rest, nb )
+        keep = ~inside( qo, q )
+        Q.append( q[ keep ] ), QO.append( qo[ keep ] )
+    q, qo = np.concatenate( Q ).astype( np.int64 ), np.concatenate( QO ).astype( np.int64 )
+    del Q, QO
+    nq = np.bincount( qo, minlength = m )
+    qoff = np.r_[ 0, np.cumsum( nq ) ]
+    # the direction from `r` to its nearest point out ( in the ball )
+    dqr = np.sqrt( ( ( U[ q ] - U[ reps[ qo ] ] ) ** 2 ).sum( axis = 1 ) )
+    o = np.lexsort( ( dqr, qo ) )
+    q, qo, dqr = q[ o ], qo[ o ], dqr[ o ]
+    q1 = q[ qoff[ :-1 ] ]                        # ( every set has one: the point of `up` is in its ball )
+    e = U[ q1 ] - U[ reps ]
+    e /= np.linalg.norm( e, axis = 1, keepdims = True )
+    bp = ( ( U[ flat ] - U[ reps[ owner ] ] ) * e[ owner ] ).sum( axis = 1 )      # ( projections of the members ... )
+    aq = ( ( U[ q ] - U[ reps[ qo ] ] ) * e[ qo ] ).sum( axis = 1 )               # ( ... and of the points out )
+    # a short pair first: the front member ( largest projection ) to every point out, then that point to every member
+    front = flat[ off[ :-1 ] + _argmax_reduceat( bp, off ) ]
+    d1 = np.sqrt( ( ( U[ q ] - U[ front[ qo ] ] ) ** 2 ).sum( axis = 1 ) )
+    i1 = qoff[ :-1 ] + _argmin_reduceat( d1, qoff )
+    qb = q[ i1 ]
+    J, Pb, Qb = d1[ i1 ], front.copy(), qb.copy()          # ( the shortest pair so far )
+    d2 = np.sqrt( ( ( U[ flat ] - U[ qb[ owner ] ] ) ** 2 ).sum( axis = 1 ) )
+    i2 = off[ :-1 ] + _argmin_reduceat( d2, off )
+    better = d2[ i2 ] < J
+    J[ better ], Pb[ better ] = d2[ i2 ][ better ], flat[ i2 ][ better ]
+    # the pairs left: members with `bp >= min aq - J`, points out with `aq <= max bp + J`
+    pm = bp >= np.minimum.reduceat( aq, qoff[ :-1 ] )[ owner ] - J[ owner ]
+    pq = aq <= np.maximum.reduceat( bp, off[ :-1 ] )[ qo ] + J[ qo ]
+    fm, fo = flat[ pm ], owner[ pm ]
+    fq, fqo = q[ pq ], qo[ pq ]
+    cm, cq = np.bincount( fo, minlength = m ), np.bincount( fqo, minlength = m )
+    moff, qoff2 = np.r_[ 0, np.cumsum( cm ) ], np.r_[ 0, np.cumsum( cq ) ]
+    npair = cm * cq
+    big = np.flatnonzero( npair > 1 << 20 )
+    for c in big:                                # ( large sets: a tree of the members )
+        mc, qc = fm[ moff[ c ]:moff[ c + 1 ] ], fq[ qoff2[ c ]:qoff2[ c + 1 ] ]
+        dd, ii = cKDTree( U[ mc ] ).query( U[ qc ], k = 1, workers = _workers( len( qc ) ) )
+        j = int( dd.argmin() )
+        if dd[ j ] < J[ c ]:
+            J[ c ], Pb[ c ], Qb[ c ] = dd[ j ], mc[ ii[ j ] ], qc[ j ]
+    npair[ big ] = 0
+    cs = np.flatnonzero( npair > 0 )
+    i0 = 0
+    while i0 < len( cs ):                        # ( the other pairs, by chunks of about 2^22 )
+        i1 = i0 + max( 1, int( np.searchsorted( np.cumsum( npair[ cs[ i0: ] ] ), 1 << 22 ) ) )
+        cc = cs[ i0:i1 ]
+        npc = npair[ cc ]
+        start = np.repeat( np.cumsum( npc ) - npc, npc )
+        t = np.arange( int( npc.sum() ) ) - start
+        cr = np.repeat( cc, npc )
+        im = moff[ cr ] + t % cm[ cr ]
+        iq = qoff2[ cr ] + t // cm[ cr ]
+        dd = np.sqrt( ( ( U[ fm[ im ] ] - U[ fq[ iq ] ] ) ** 2 ).sum( axis = 1 ) )
+        ib = np.r_[ 0, np.cumsum( npc ) ]
+        ib = ib[ :-1 ] + _argmin_reduceat( dd, ib )
+        better = dd[ ib ] < J[ cc ]
+        cb = cc[ better ]
+        J[ cb ], Pb[ cb ], Qb[ cb ] = dd[ ib ][ better ], fm[ im[ ib ] ][ better ], fq[ iq[ ib ] ][ better ]
+        i0 = i1
+    kd = _kd_distances( U[ Pb ], U[ Qb ] )         # ( rounded as the k-d tree does: the graph's edge when it is that pair )
+    if kd is not None:
+        return kd
+    up = np.asarray( up, dtype = np.float64 )
+    return np.where( J < up * ( 1 - 1e-12 ), J, up )
+
+
+_KD_FMA = {}
+
+
+def _kd_distances( P, Q ):
+    """`| P - Q |` per row, rounded as `cKDTree` does: the squares accumulated with or without a fused multiply-add, whichever
+    the compiled scipy does ( found once on a sample ); `None` when neither ( beyond 3 dimensions )"""
+    import math
+    global _KD_FMA
+    def fused( P, Q ):
+        out = np.empty( len( P ) )
+        for i, ( p, q ) in enumerate( zip( P.tolist(), Q.tolist() ) ):
+            acc = ( p[ 0 ] - q[ 0 ] ) * ( p[ 0 ] - q[ 0 ] )
+            for a, b in zip( p[ 1: ], q[ 1: ] ):
+                acc = math.fma( a - b, a - b, acc )
+            out[ i ] = math.sqrt( acc )
+        return out
+    plain = lambda P, Q: np.sqrt( ( ( P - Q ) ** 2 ).sum( axis = 1 ) )
+    dim = P.shape[ 1 ]
+    if dim not in _KD_FMA:
+        from scipy.spatial import cKDTree
+        rng = np.random.default_rng( 0 )
+        X, Y = rng.uniform( 0, 1, ( 256, dim ) ), rng.uniform( 0, 1, ( 256, dim ) )
+        d, i = cKDTree( X ).query( Y, k = 1 )
+        _KD_FMA[ dim ] = 0 if np.array_equal( plain( X[ i ], Y ), d ) else 1 if np.array_equal( fused( X[ i ], Y ), d ) else None
+    f = _KD_FMA[ dim ]
+    return None if f is None else fused( P, Q ) if f else plain( P, Q )
+
+
+def _argmax_reduceat( x, off ):
+    """per segment `off[ i ]:off[ i + 1 ]` ( none empty ), the offset of its ( first ) largest value in it"""
+    sz = np.diff( off )
+    at = np.where( x == np.repeat( np.maximum.reduceat( x, off[ :-1 ] ), sz ), np.arange( len( x ) ), len( x ) )
+    return np.minimum.reduceat( at, off[ :-1 ] ) - off[ :-1 ]
+
+
+def _argmin_reduceat( x, off ):
+    """per segment `off[ i ]:off[ i + 1 ]` ( none empty ), the offset of its ( first ) smallest value in it"""
+    sz = np.diff( off )
+    at = np.where( x == np.repeat( np.minimum.reduceat( x, off[ :-1 ] ), sz ), np.arange( len( x ) ), len( x ) )
+    return np.minimum.reduceat( at, off[ :-1 ] ) - off[ :-1 ]
+
+
+def _exact_heights( every, K, label, cands ):
+    """the longest edge of the minimum spanning tree of each component `cands` ( labels ) on its inner edges of the graph `every`
+    ( the near neighbours first, `K` per position, then the others ). All of them: a component connected by the edges below a
+    length has its tree below it, whatever longer inner edges the batches have not read yet"""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import minimum_spanning_tree
+    ea, eb, el = every
+    k = len( label )
+    pos = np.full( k, -1, dtype = np.int64 )
+    pos[ cands ] = np.arange( len( cands ) )
+    w = pos[ label ]
+    pts = np.flatnonzero( w >= 0 )
+    rows = ( pts[ :, None ] * K + np.arange( K ) ).reshape( -1 )
+    xs = np.flatnonzero( w[ ea[ k * K: ] ] >= 0 ) + k * K       # ( the other edges from these positions )
+    rows = np.r_[ rows, xs ]
+    a, b, l = ea[ rows ], eb[ rows ], el[ rows ]
+    inner = w[ a ] == w[ b ]
+    lo, hi, el = np.minimum( a[ inner ], b[ inner ] ), np.maximum( a[ inner ], b[ inner ] ), l[ inner ]
+    _, u = np.unique( lo * k + hi, return_index = True )        # ( once each: a sparse matrix sums the duplicates )
+    lo, hi, el = lo[ u ], hi[ u ], el[ u ]
+    nodes, inv = np.unique( np.r_[ lo, hi ], return_inverse = True )
+    m = len( nodes )
+    t = minimum_spanning_tree( coo_matrix( ( el, ( inv[ :len( lo ) ], inv[ len( lo ): ] ) ), shape = ( m, m ) ) ).tocoo()
+    h = np.zeros( len( cands ) )
+    np.maximum.at( h, w[ nodes[ t.row ] ], t.data )
+    return h
+
+
+#: per component of the near-neighbour graph, how many of its points bound its distance to the others ( `_connect` ), at most:
+#: `k / 16` points in all, one per component at least
+_SAMPLE = 256
+#: `False`: the joins between the components of the near neighbours all exact ( the reference of `_connect`, for the tests )
+_BOUNDED = True
+
+
+def _connect( U, tree, a, b, l, K, kappa ):
     """the near-neighbour edges, plus what joins their components when they are several ( a cluster of more than `K` close points
-    away from the rest ): for each component but the largest, its shortest edge out found among more neighbours ( Boruvka ). The
-    components are found once on the whole graph; each round's new edges only merge them ( a graph on the components )."""
-    from scipy.sparse import coo_matrix, csr_matrix
+    away from the rest, a line of seeds ): `( a, b, l, T, R, far )`, the edges, the length `T` up to which `_separated_nodes`
+    merges them, the length `R` up to which the joins between components are exact, and `far` ( `None`, or edges that bound the
+    joins beyond `R`, for `_far_joins` ).
+
+    THE REFERENCE is the exact spanning tree of the components ( Boruvka, `_boruvka` ): `E` = the near neighbours plus `B`, the
+    shortest edge out of each component, round after round, and `T = kappa max l`. It is what a few large components cost ( 32
+    lines of 3e4 seeds: 7 s at 1e6, as much as the solve ) while an aggregate only reads the short edges and the joins of its
+    candidates ( 1e4 isolated clusters of 100: 10 s ). So when more than `1 / 16` of the points are out of the largest one:
+
+      * `B_R` for `R = max l`: Boruvka, exact, but only for the joins up to `R` ( k-d tree queries bounded by `R` ), and on the
+        points that have a point of another component within `R` only ( `_near_other`: a grid of cells `R` wide; two points
+        at most `R` apart are in neighbouring cells, so both are kept ). The edges of `B` up to `R` are those of `B_R`: Boruvka
+        restricted to them ( each round's shortest edges out are exact when they are `<= R`, and edges of the minimum spanning
+        forest ) builds the minimum spanning forest of the components joined by edges up to `R`, which is `B`'s part up to `R`.
+        Its components `D` ( a line of seeds cut in pieces by its gaps is one again );
+      * `S`, the exact spanning tree of the `D` on a sample of each ( `_sample`: one point at least ): each of its edges is a true distance between two points of
+        different components, so with `B_R` it is a spanning tree of the components whose edges are at most
+        `L = max( max l, max S )`. That bounds the longest edge of `B` ( a spanning tree's longest edge bounds the minimum
+        one's ), so the longest edge of the minimum spanning forest of `E`, so every join;
+      * `T = kappa L`; when `T > R`, `R = T` and `B_R` is completed from the `D` in the same way ( Boruvka from a forest of
+        edges of the minimum one is still Boruvka );
+      * `E' = near neighbours + B_R`, and `S` for `_far_joins`.
+
+    WHY THE SAME NODES ( up to ties between equal distances, which Boruvka and the k-d tree already break arbitrarily ):
+      1. Kruskal by batches up to any `T' >= kappa max( joins )` reports the same nodes and joins, in the same order ( its
+         decisions read the exact heights where the batch's factor 2 could change them ). A node that can be an aggregate has
+         height `<= kappa join <= T'`: all its edges are merged. A component left at `T'` that merges later in the batch of `T'`
+         is reported at the end with its shortest edge out, the one that batch would give it. A component formed in the batch
+         of `T'` and left at `T'` has height `>= 2^e > join / 2 > join kappa` if it joins in that batch, else it is reported at
+         the end as a later batch would report it. The nodes above `T'` have height `> T' >= kappa join`. Equal joins are in
+         one batch or all at the end: ordered by smallest index in both. The reference's `kappa max l` and `kappa L` are both
+         such `T'` ( `L >= max l_ref >= max join` ). ( Before 02/12 the decisions read the batch heights alone: a node of exact
+         height below `kappa join` was missed when its batch height was above, which depended on where `T` cut its batch. )
+      2. Edges up to `T <= R`: `E` and `E'` have the same ( those of `B` up to `R` are `B_R` ), so the same components and batches.
+      3. The joins at the end: the shortest edge of `E` out of a component `C`. If `E'` has one `<= R` out of `C`, it is that
+         ( `E \\ E'` is `B`'s edges `> R` ). Otherwise no near-neighbour edge leaves `C` ( they are all `<= max l <= R` ): `C`
+         is a union of components of the near neighbours, and `B`'s shortest edge out of it is the exact distance from `C` to
+         the rest ( cut property of the minimum spanning tree of the components, `B`, whose edges `_boruvka` finds exactly ),
+         bounded above by `S`'s edges out of `C`
+         ( there is one: `C` is a union of `D` ). `_far_joins` gives that bound, and `_exact_joins` the distance for the nodes
+         it does not already rule out.
+      4. Then every node kept gets its exact join, the distance to the rest ( `_exact_joins`, in both paths ): only shorter
+         than the graph's, so only nodes the graph kept can stay."""
+    from scipy.sparse import csr_matrix
     from scipy.sparse.csgraph import connected_components
     k = U.shape[ 0 ]
     # ( the near neighbours, `K` per row in order: a CSR as it is, no sort )
     g = csr_matrix( ( np.ones( len( a ), dtype = np.int8 ), b, np.arange( 0, len( a ) + 1, K ) ), shape = ( k, k ) )
     nc, comp = connected_components( g, directed = True, connection = "weak" )
+    if nc <= 1:
+        return a, b, l, kappa * l.max(), l.max(), None
+    lk = float( l.max() )
+    # few points out of the largest component ( Boruvka only queries those ): the exact joins at once ( the reference )
+    if not _BOUNDED or 16 * ( k - np.bincount( comp ).max() ) <= k:
+        ea, eb, el = _boruvka( U, comp, nc, K, tree )
+        a, b, l = np.r_[ a, ea ], np.r_[ b, eb ], np.r_[ l, el ]
+        return a, b, l, kappa * l.max(), l.max(), None
+    A, B, L = [ a ], [ b ], [ l ]
+    comp, nc = _bounded_joins( U, comp, nc, lk, K, tree, A, B, L )
+    if nc > 1:
+        pick = _sample( comp, nc )
+        sa, sb, sl = _boruvka( U[ pick ], comp[ pick ], nc, K )
+        far = ( pick[ sa ], pick[ sb ], sl )
+    else:
+        sl, far = np.zeros( 0 ), None
+    T = kappa * max( lk, float( sl.max() ) if len( sl ) else 0.0 )
+    R = lk
+    if T > R and nc > 1:
+        R = T
+        _bounded_joins( U, comp, nc, R, K, tree, A, B, L )
+    return np.concatenate( A ), np.concatenate( B ), np.concatenate( L ), T, R, far
+
+
+def _sample( comp, nc ):
+    """about `min( _SAMPLE, k / 16 / nc )` points of each component, at least one: the indices multiple of a step ( sorted )"""
+    k = len( comp )
+    per = max( 1, min( _SAMPLE, k // 16 // nc ) )
+    step = np.maximum( 1, -( -np.bincount( comp, minlength = nc ) // per ) )
+    pick = np.arange( k ) % step[ comp ] == 0
+    none = np.bincount( comp[ pick ], minlength = nc ) == 0
+    if none.any():                               # ( a component without such an index: its first point )
+        sel = np.flatnonzero( none[ comp ] )
+        _, first = np.unique( comp[ sel ], return_index = True )
+        pick[ sel[ first ] ] = True
+    return np.flatnonzero( pick )
+
+
+def _bounded_joins( U, comp, nc, R, K, tree, A, B, L ):
+    """the joins up to `R` of the components `comp` ( `_connect` ), appended to `A, B, L`: `( comp, nc )` merged by them"""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    near = _near_other( U, comp, R )
+    if not len( near ):
+        return comp, nc
+    uq, cn = np.unique( comp[ near ], return_inverse = True )
+    ea, eb, el = _boruvka( U[ near ], cn.reshape( -1 ), len( uq ), K, tree, cutoff = R, ids = None if len( near ) == len( U ) else near )
+    if not len( ea ):
+        return comp, nc
+    ea, eb = near[ ea ], near[ eb ]
+    A.append( ea ), B.append( eb ), L.append( el )
+    h = coo_matrix( ( np.ones( len( ea ), dtype = np.int8 ), ( comp[ ea ], comp[ eb ] ) ), shape = ( nc, nc ) )
+    nc, merged = connected_components( h, directed = False )
+    return merged[ comp ], nc
+
+
+def _boruvka( X, comp, nc, K, tree = None, cutoff = np.inf, ids = None ):
+    """the edges that join the components `comp` ( `0 .. nc - 1` ) of the points `X`: `( a, b, l )`, for each component but the
+    largest, its shortest edge out, round after round ( Boruvka ), the components merged by each round's edges -- only the edges up
+    to `cutoff` ( the minimum spanning forest of the components joined by those ), all of them by default"""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+    k = X.shape[ 0 ]
+    if tree is None:
+        tree = cKDTree( X, balanced_tree = False, compact_nodes = False )
+    # `ids`: `X` is `tree`'s points `ids`, those near another component within `cutoff` ( `_near_other` ). Its neighbours
+    # among the others are of the point's own component ( within `cutoff` of a point whose cells hold one component only ):
+    # mapped to `k`, never another component; a list ends ( `inf` ) only when no point is left within `cutoff`
+    it = np.int32 if tree.n < 2 ** 31 - 1 else np.int64      # ( the neighbours' indices in 32 bits: half the memory )
+    loc = None
+    if ids is not None:
+        loc = np.full( tree.n + 1, X.shape[ 0 ], dtype = it )
+        loc[ ids ] = np.arange( len( ids ) )
+    def query( x, kq, bound ):                       # ( by chunks: no full-size int64 copy )
+        dq, iq = np.empty( ( len( x ), kq ) ), np.empty( ( len( x ), kq ), dtype = it )
+        for c0 in range( 0, len( x ), 1 << 17 ):
+            d, i = tree.query( x[ c0:c0 + ( 1 << 17 ) ], k = kq, workers = _workers( min( len( x ) - c0, 1 << 17 ) * kq ),
+                               distance_upper_bound = bound )
+            dq[ c0:c0 + len( d ) ] = d.reshape( len( d ), kq )
+            iq[ c0:c0 + len( d ) ] = ( i if loc is None else loc[ i ] ).reshape( len( d ), kq )
+        return dq, iq
+    A, B, L = [], [], []
+    comp = comp.astype( it )
+    comp_ext = np.r_[ comp, it( -1 ) ]               # ( a neighbour beyond `cutoff` has index `k` )
+    kk = min( k - 1, 4 * K )
+    # ( each point's neighbours are queried once and kept across rounds, while one of them is in another component: the rounds
+    # only merge components, so a list all in the point's own one stays so )
+    row = np.full( k, -1, dtype = np.int64 )         # the row of each point in `Dst, Ist`, -1 not queried, -2 no other component there
+    lbp = np.full( k, np.inf )                       # for the -2: the distance to its last neighbour ( inf: all those within `cutoff` )
+    Dst, Ist = np.zeros( ( 0, kk + 1 ) ), np.zeros( ( 0, kk + 1 ), dtype = it )
+    act = np.arange( k )                             # ( the points that can still matter: not settled with nothing within `cutoff` )
+    stored = np.zeros( 0, dtype = np.int64 )         # ( the points with a row )
     for _ in range( 64 ):
         if nc <= 1:
             break
         big = np.bincount( comp ).argmax()
-        pts = np.flatnonzero( comp != big )
-        kk = min( k - 1, 4 * K )
-        best = {}
-        while True:
-            dist, idx = tree.query( U[ pts ], k = kk + 1, workers = -1 )
-            other = comp[ idx ] != comp[ pts ][ :, None ]
-            other[ :, 0 ] = False
-            hit = other.any( axis = 1 )
-            col = other.argmax( axis = 1 )
-            for p, h, c in zip( pts, hit, col ):
-                if h:
-                    dd = dist[ pts.searchsorted( p ), c ]
-                    cp = comp[ p ]
-                    if cp not in best or dd < best[ cp ][ 2 ]:
-                        best[ cp ] = ( p, idx[ pts.searchsorted( p ), c ], dd )
-            if len( best ) == nc - 1 or kk >= k - 1:
-                break
-            kk = min( k - 1, 4 * kk )
-        if not best:
+        pts = act[ comp[ act ] != big ]
+        if not len( pts ):                           # ( the others' points all settled, nothing within `cutoff`: no edge left )
             break
-        e = np.asarray( list( best.values() ) )
-        ea, eb = e[ :, 0 ].astype( np.int64 ), e[ :, 1 ].astype( np.int64 )
-        a = np.r_[ a, ea ]
-        b = np.r_[ b, eb ]
-        l = np.r_[ l, e[ :, 2 ] ]
+        # THE NEAREST POINT OF ANOTHER COMPONENT, for each point of `pts`. First among its `4 K` nearest ( exact when one is there:
+        # they come sorted ). A point none of whose neighbours is in another component has none closer than its last neighbour
+        # ( none within `cutoff` when the query returned fewer ): a component's shortest edge is exact when no such bound of its
+        # points is below the shortest edge found. For the others ( a long cluster: 32 parallel lines of 6e5 seeds asked for 1280
+        # neighbours per point when `k` grew by 4 until one showed up, 12 GB and a minute ), exactly and in O( n ) memory: those
+        # components numbered 1 .. u, every other point 0, and for each bit of these numbers a k-d tree of the points whose bit is
+        # 0 queried ( k = 1 ) by those whose bit is 1 ( the points whose bound is below the edge found ), and the other way round.
+        # Two points of different components that are not both 0 differ by a bit, so the true nearest other point is a candidate
+        # of one round, and every candidate is in another component.
+        cp = comp[ pts ]
+        miss = pts[ row[ pts ] == -1 ]
+        if len( miss ):
+            dq, iq = query( X[ miss ], kk + 1, cutoff )
+            row[ miss ] = len( Dst ) + np.arange( len( miss ) )
+            Dst, Ist = ( dq, iq ) if not len( Dst ) else ( np.concatenate( [ Dst, dq ] ), np.concatenate( [ Ist, iq ] ) )
+            del dq, iq
+        lp = np.flatnonzero( row[ pts ] >= 0 )       # ( into `pts` )
+        r = row[ pts[ lp ] ]
+        if len( r ) == len( Dst ) and ( r == np.arange( len( r ) ) ).all():
+            dist, idx = Dst, Ist                     # ( no copy: all the rows, in order )
+        else:
+            dist, idx = Dst[ r ], Ist[ r ]
+        del Dst, Ist, r
+        other = comp_ext[ idx ] != cp[ lp, None ]
+        other &= idx < k
+        other[ :, 0 ] = False
+        col = other.argmax( axis = 1 )
+        rows = np.arange( len( lp ) )
+        live = other[ rows, col ]
+        dd = np.full( len( pts ), np.inf )
+        nb = np.zeros( len( pts ), dtype = np.int64 )
+        dd[ lp[ live ] ] = dist[ rows[ live ], col[ live ] ]
+        nb[ lp[ live ] ] = idx[ rows[ live ], col[ live ] ]
+        del other
+        dead = ~live
+        lbp[ pts[ lp[ dead ] ] ] = dist[ dead, -1 ]           # ( inf when the list ended within `cutoff` )
+        row[ stored ] = -1                           # ( the rows kept: those with a neighbour in another component )
+        row[ pts[ lp[ ~live ] ] ] = -2
+        stored = pts[ lp[ live ] ]
+        row[ stored ] = np.arange( len( stored ) )
+        Dst, Ist = dist[ live ], idx[ live ]
+        del dist, idx
+        lb = lbp[ pts ]                              # ( inf for the points that found one )
+        cmin, ulb = np.full( nc, np.inf ), np.full( nc, np.inf )
+        np.minimum.at( cmin, cp, dd )
+        np.minimum.at( ulb, cp, lb )
+        need = cmin > ulb
+        need[ big ] = False
+        if need.any() and np.isfinite( cmin[ need ] ).any():
+            # ( a component that found an edge: its points whose bound is below it look further, up to that edge only -- few
+            # points within so short a distance; a list that ends before it settles the point )
+            sc = np.flatnonzero( need[ cp ] & ( lb < cmin[ cp ] ) & np.isfinite( cmin[ cp ] ) )
+            k2 = min( k - 1, 16 * K )
+            for c0 in range( 0, len( sc ), 1 << 16 ):
+                q = sc[ c0:c0 + ( 1 << 16 ) ]
+                bq = np.minimum( cmin[ cp[ q ] ], cutoff )
+                dq, iq = query( X[ pts[ q ] ], k2 + 1, float( bq.max() ) )
+                oth = ( iq < k ) & ( comp_ext[ iq ] != cp[ q, None ] )
+                oth[ :, 0 ] = False
+                col = oth.argmax( axis = 1 )
+                rr = np.arange( len( q ) )
+                hit = oth[ rr, col ] & ( dq[ rr, col ] < dd[ q ] )
+                dd[ q[ hit ] ] = dq[ rr[ hit ], col[ hit ] ]
+                nb[ q[ hit ] ] = iq[ rr[ hit ], col[ hit ] ]
+                last = dq[ :, -1 ]                   # ( inf when the list ended within the bound: settled )
+                lb[ q ] = np.where( oth.any( axis = 1 ) | ( last >= bq ), np.inf, last )
+                del dq, iq, oth
+            cmin[ : ] = np.inf
+            np.minimum.at( cmin, cp, dd )
+            ulb[ : ] = np.inf
+            np.minimum.at( ulb, cp, lb )
+            need = cmin > ulb
+            need[ big ] = False
+        if need.any():
+            num = np.zeros( nc, dtype = np.int64 )
+            num[ need ] = np.arange( 1, need.sum() + 1 )
+            lab = num[ comp ]
+            src_all = np.flatnonzero( need[ cp ] & ( lb < cmin[ cp ] ) )        # ( into `pts` )
+            for bit in range( int( num.max() ).bit_length() ):
+                side = ( lab >> bit ) & 1
+                for s in ( 0, 1 ):
+                    tgt = np.flatnonzero( side == s )
+                    src = src_all[ side[ pts[ src_all ] ] != s ]
+                    if not len( tgt ) or not len( src ):
+                        continue
+                    dq, iq = cKDTree( X[ tgt ], balanced_tree = False, compact_nodes = False ).query( X[ pts[ src ] ], k = 1, workers = _workers( len( src ) ),
+                                                                                                      distance_upper_bound = cutoff )
+                    closer = dq < dd[ src ]
+                    dd[ src[ closer ] ] = dq[ closer ]
+                    nb[ src[ closer ] ] = tgt[ iq[ closer ] ]
+        # per component, its shortest edge out ( the first point in case of a tie )
+        order = np.lexsort( ( dd, cp ) )
+        first = order[ np.r_[ True, cp[ order[ 1: ] ] != cp[ order[ :-1 ] ] ] ]
+        first = first[ np.isfinite( dd[ first ] ) ]
+        if not len( first ):
+            break
+        ea, eb = pts[ first ], nb[ first ]
+        A.append( ea ), B.append( eb ), L.append( dd[ first ] )
         h = coo_matrix( ( np.ones( len( ea ), dtype = np.int8 ), ( comp[ ea ], comp[ eb ] ) ), shape = ( nc, nc ) )
         nc, merged = connected_components( h, directed = False )
-        comp = merged[ comp ]
-    return a, b, l
+        comp = merged[ comp ].astype( it )
+        comp_ext = np.r_[ comp, it( -1 ) ]
+        act = act[ ( row[ act ] != -2 ) | np.isfinite( lbp[ act ] ) ]
+    if not A:
+        return np.zeros( 0, dtype = np.int64 ), np.zeros( 0, dtype = np.int64 ), np.zeros( 0 )
+    return np.concatenate( A ), np.concatenate( B ), np.concatenate( L )
+
+
+def _near_other( U, comp, R ):
+    """the points that may have a point of another component within `R` ( sorted indices; all of them beyond 3 dimensions ): those of
+    the cells of a grid `R` wide whose neighbourhood ( 3^d cells ) holds several components. Two points at most `R` apart are in
+    neighbouring cells. The cells are hashed linearly ( `sum c_i m_i` mod 2^64, so a neighbour's key is a sum ): a collision only
+    merges cells, which keeps more points"""
+    from itertools import product
+    k, d = U.shape
+    if d > 3:
+        return np.arange( k )
+    c = np.floor( ( U - U.min( axis = 0 ) ) / ( R * ( 1 + 1e-6 ) ) )      # ( `|dx| <= R` gives cells at most 1 apart, rounding included )
+    c = np.minimum( c, 2.0 ** 52 ).astype( np.uint64 )                     # ( a clip merges far cells only: more points kept )
+    mult = [ 1, 0x9E3779B97F4A7C15, 0xC2B2AE3D27D4EB4F ][ :d ]
+    key = c[ :, 0 ] * np.uint64( mult[ 0 ] )
+    for i in range( 1, d ):
+        key += c[ :, i ] * np.uint64( mult[ i ] )
+    del c
+    order = np.argsort( key )
+    ks = key[ order ]
+    del key
+    starts = np.flatnonzero( np.r_[ True, ks[ 1: ] != ks[ :-1 ] ] )
+    uk = ks[ starts ]
+    del ks
+    cs = comp[ order ]
+    cmin, cmax = np.minimum.reduceat( cs, starts ), np.maximum.reduceat( cs, starts )
+    del cs
+    lo, hi = cmin.copy(), cmax.copy()
+    for off in product( ( -1, 0, 1 ), repeat = d ):
+        if not any( off ):
+            continue
+        ho = np.uint64( sum( o * m for o, m in zip( off, mult ) ) % 2 ** 64 )
+        nk = uk + ho
+        j = np.minimum( np.searchsorted( uk, nk ), len( uk ) - 1 )
+        hit = np.flatnonzero( uk[ j ] == nk )
+        lo[ hit ] = np.minimum( lo[ hit ], cmin[ j[ hit ] ] )
+        hi[ hit ] = np.maximum( hi[ hit ], cmax[ j[ hit ] ] )
+    hot = lo != hi
+    sizes = np.diff( np.r_[ starts, k ] )
+    return np.sort( order[ np.repeat( hot, sizes ) ] )
+
+
+def _far_joins( label, size, jn, far ):
+    """`jn` with a bound of the joins of the components that no edge `<= R` leaves ( `_connect`, 3. ): the sample's shortest edge
+    out of them, a true distance from a point of theirs to a point out ( made exact by `_exact_joins` for the nodes kept )"""
+    k = len( label )
+    fa, fb, fl = far
+    la, lb = label[ fa ], label[ fb ]
+    cross = la != lb
+    ub = np.full( k, np.inf )
+    np.minimum.at( ub, la[ cross ], fl[ cross ] )
+    np.minimum.at( ub, lb[ cross ], fl[ cross ] )
+    lone = ( label == np.arange( k ) ) & ( size > 1 ) & ~np.isfinite( jn )
+    jn = jn.copy()
+    jn[ lone ] = ub[ lone ]
+    return jn
+
+
+_NB_CPUS = None
+
+
+def _workers( work ):
+    """the threads of a k-d tree query of `work` neighbours: one per `2^15` ( a thread costs about as much to start ), at most the
+    cpus this process may use ( `-1` starts one per core of the machine for every query: 128 on node14, 1.4 s of starts in
+    `find_groups` )"""
+    global _NB_CPUS
+    if _NB_CPUS is None:
+        import os
+        try:
+            _NB_CPUS = len( os.sched_getaffinity( 0 ) )
+        except AttributeError:
+            _NB_CPUS = os.cpu_count() or 1
+    return int( min( _NB_CPUS, max( 1, work >> 15 ) ) )
 
 
 def _depths( agg_parent ):

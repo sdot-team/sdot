@@ -1,9 +1,8 @@
-"""A page written, and where it opens: `OUTPUT: file://...`, a link a terminal opens with a ctrl+click.
+"""A page written, and where it opens, a link a terminal opens with a ctrl+click.
 
 The page is written beside its place then renamed over it: a reader never sees half of it, not even
-errand bringing it back while the run writes it again. Under errand, `errand.view` says where it opens:
-a run on another machine has its file brought back at once and said by its path on the machine that
-drives it, where the link opens."""
+errand bringing it back while the run writes it again. Where it opens is `errand.view`'s to say: in a run, errand does, on the
+machine one looks from; by hand, errand's Python does, on the error output, once per page."""
 import os
 from pathlib import Path
 
@@ -19,11 +18,5 @@ def write_page( path, text: str ) -> Path:
 
 
 def announce( path ):
-    path = Path( path )
-    try:
-        import errand
-        if errand.view( path.absolute() ):
-            return
-    except ImportError:
-        pass
-    print( f"OUTPUT: { path.absolute().as_uri() }" )
+    import errand
+    errand.view( Path( path ).absolute() )

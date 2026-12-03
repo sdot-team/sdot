@@ -10,6 +10,9 @@
 #include <sdot/grid/GridNewton2D.h>
 #include "lanczos.h"
 #include "HexTensor.h"
+#include "HexFourier.h"
+#include "HexLines.h"
+#include "RotTensor.h"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -109,7 +112,68 @@ int main( int argc, char **argv ) {
                 }
                 ht.build( N, N, dg, ka, kb );
             }
+            // ( SQ_PREC=dct | lines | tensor_lines: hex_stencil's Fourier and line filters on the square grid, in this plain PCG )
+            static const std::string sqp = std::getenv( "SQ_PREC" ) ? std::getenv( "SQ_PREC" ) : "";
+            static hexgrid::HexFourier four;
+            static hexgrid::HexLines lines;
+            std::vector<double> sdg( n, 0 ), szl( n );
+            if( ! sqp.empty() ) {
+                const T *W = op.W->data();
+                std::vector<int> nb6( 6 * size_t( n ), -1 );
+                std::vector<double> ws6( 6 * size_t( n ), 0 );
+                for( int aa = 0; aa < N; ++aa ) for( int bb = 0; bb < N; ++bb ) {
+                    const int i = ( aa + 1 ) * P + bb + 1, u = aa * N + bb;
+                    for( int k = 0; k < 8; ++k ) {
+                        const T w = W[ k * PP + i ]; sdg[ u ] += w;
+                        const int ox = T1::off_x[ k ], oy = T1::off_y[ k ];
+                        const int slot = ox == 0 && oy == 1 ? 0 : ox == 1 && oy == 0 ? 1 : ox == 0 && oy == -1 ? 3 : ox == -1 && oy == 0 ? 4 : -1;
+                        if( slot < 0 ) continue;
+                        const int aj = aa + ox, bj = bb + oy;
+                        if( aj >= 0 && aj < N && bj >= 0 && bj < N ) { nb6[ 6 * u + slot ] = aj * N + bj; ws6[ 6 * u + slot ] = w; }
+                    }
+                }
+                for( size_t e = 0; e < op.ex_w.size(); ++e ) { const int i = op.ex_ij[ e ].first; sdg[ ( i / P - 1 ) * N + i % P - 1 ] += op.ex_w[ e ]; }
+                if( sqp == "dct" ) { four.ry = 1; four.build( N, N, sdg ); }
+                else {
+                    lines.ndir = 2;
+                    if( const char *a_ = std::getenv( "LINES_A" ) ) { lines.alphas.clear(); for( std::string v = a_; ! v.empty(); ) { const size_t c_ = v.find_first_of( ",;" ); lines.alphas.push_back( std::atof( v.substr( 0, c_ ).c_str() ) ); v = c_ == std::string::npos ? "" : v.substr( c_ + 1 ); } }
+                    lines.build( n, nb6, ws6, sdg );
+                }
+            }
+            static const double lw = std::getenv( "LINES_W" ) ? std::atof( std::getenv( "LINES_W" ) ) : 1;
+            // ( ROT=weight: the 45 degree family added to the axis tensor blur, switched on where the diagonal faces dominate;
+            //   ROT_T0, ROT_T1: the ramp of the diagonal share; ROT_ALL=1: everywhere )
+            static const double rotw = std::getenv( "ROT" ) ? std::atof( std::getenv( "ROT" ) ) : 0;
+            static hexgrid::RotTensor rot;
+            std::vector<double> rz_( n );
+            if( rotw > 0 ) {
+                if( const char *t_ = std::getenv( "ROT_T0" ) ) rot.t0 = std::atof( t_ );
+                if( const char *t_ = std::getenv( "ROT_T1" ) ) rot.t1 = std::atof( t_ );
+                rot.all = std::getenv( "ROT_ALL" ) != nullptr;
+                std::vector<double> ku( n, 0 ), kv( n, 0 ), wd( n, 0 ), dg2( n, 0 );
+                const T *W = op.W->data();
+                for( int aa = 0; aa < N; ++aa ) for( int bb = 0; bb < N; ++bb ) {
+                    const int i = ( aa + 1 ) * P + bb + 1, u = aa * N + bb;
+                    for( int kk = 0; kk < 8; ++kk ) {
+                        const T w = W[ kk * PP + i ]; const int ox = T1::off_x[ kk ], oy = T1::off_y[ kk ], du = ox + oy, dv = ox - oy;
+                        ku[ u ] += w * du * du; kv[ u ] += w * dv * dv; dg2[ u ] += w; if( ox && oy ) wd[ u ] += w;
+                    }
+                }
+                for( size_t e = 0; e < op.ex_w.size(); ++e ) {
+                    const int i = op.ex_ij[ e ].first, j = op.ex_ij[ e ].second, u = ( i / P - 1 ) * N + i % P - 1;
+                    const int da = j / P - i / P, db = j % P - i % P, du = da + db, dv = da - db;
+                    ku[ u ] += op.ex_w[ e ] * du * du; kv[ u ] += op.ex_w[ e ] * dv * dv; dg2[ u ] += op.ex_w[ e ]; if( da && db ) wd[ u ] += op.ex_w[ e ];
+                }
+                rot.build( N, ku, kv, wd, dg2 );
+            }
             auto apply_M = [&] {
+                if( sqp == "dct" || sqp == "lines" ) {
+                    for( int aa = 0; aa < N; ++aa ) for( int bb = 0; bb < N; ++bb ) ru[ aa * N + bb ] = r[ ( aa + 1 ) * P + bb + 1 ];
+                    if( sqp == "dct" ) four.apply( ru.data(), zu.data() ); else lines.apply( n, ru.data(), zu.data() );
+                    T sz = 0; for( T v : zu ) sz += v; sz /= n;
+                    for( int aa = 0; aa < N; ++aa ) for( int bb = 0; bb < N; ++bb ) z[ ( aa + 1 ) * P + bb + 1 ] = zu[ aa * N + bb ] - sz;
+                    return;
+                }
                 if( mine ) {
                     for( int aa = 0; aa < N; ++aa ) for( int bb = 0; bb < N; ++bb ) ru[ aa * N + bb ] = r[ ( aa + 1 ) * P + bb + 1 ];
                     ht.apply( N, ru.data(), zu.data() );
@@ -117,13 +181,24 @@ int main( int argc, char **argv ) {
                     for( int aa = 0; aa < N; ++aa ) for( int bb = 0; bb < N; ++bb ) z[ ( aa + 1 ) * P + bb + 1 ] = zu[ aa * N + bb ] - sz;
                     return;
                 }
+                if( sqp == "tensor_lines" ) { // ( the fine Jacobi term replaced by LINES_W x the line filters, added below )
+                    for( int aa = 0; aa < N; ++aa ) for( int bb = 0; bb < N; ++bb ) ru[ aa * N + bb ] = r[ ( aa + 1 ) * P + bb + 1 ];
+                    lines.apply( n, ru.data(), szl.data() );
+                }
                 for( int aa = 0; aa < N; ++aa ) M.row_b( aa, &r[ ( aa + 1 ) * P + 1 ] );
                 M.coarse();
                 T sz = 0;
                 for( int aa = 0; aa < N; ++aa ) {
-                    for( int bb = 0; bb < N; ++bb ) zr[ bb ] = M.id0[ ( aa + 1 ) * P + bb + 1 ] * r[ ( aa + 1 ) * P + bb + 1 ];
+                    for( int bb = 0; bb < N; ++bb ) zr[ bb ] = sqp == "tensor_lines" ? 0 : M.id0[ ( aa + 1 ) * P + bb + 1 ] * r[ ( aa + 1 ) * P + bb + 1 ];
                     M.row_c( aa, zr.data() );
+                    if( sqp == "tensor_lines" ) for( int bb = 0; bb < N; ++bb ) zr[ bb ] += lw * szl[ aa * N + bb ];
                     for( int bb = 0; bb < N; ++bb ) { z[ ( aa + 1 ) * P + bb + 1 ] = zr[ bb ]; sz += zr[ bb ]; }
+                }
+                if( rotw > 0 ) {
+                    for( int aa = 0; aa < N; ++aa ) for( int bb = 0; bb < N; ++bb ) ru[ aa * N + bb ] = r[ ( aa + 1 ) * P + bb + 1 ];
+                    std::fill( rz_.begin(), rz_.end(), 0.0 );
+                    rot.apply_add( ru.data(), rz_.data(), rotw );
+                    for( int aa = 0; aa < N; ++aa ) for( int bb = 0; bb < N; ++bb ) { z[ ( aa + 1 ) * P + bb + 1 ] += rz_[ aa * N + bb ]; sz += rz_[ aa * N + bb ]; }
                 }
                 sz /= n;
                 for( int aa = 0; aa < N; ++aa ) for( int bb = 0; bb < N; ++bb ) z[ ( aa + 1 ) * P + bb + 1 ] -= sz;
@@ -142,6 +217,11 @@ int main( int argc, char **argv ) {
             apply_M(); pv = z;
             T rz = dot( r, z ), nb0 = std::sqrt( dot( r, r ) );
             std::vector<double> als, bes;
+            // ( MODES=file: the Lanczos vectors q_j = ( -1 )^j z_j / sqrt( r_j . z_j ) kept, the Ritz vectors written after the solve )
+            static const char *modes = std::getenv( "MODES" );
+            std::vector<std::vector<float>> lz;
+            auto keep_z = [&]( T rzj ) { if( ! modes ) return; std::vector<float> v( n ); const T sc = ( lz.size() % 2 ? -1 : 1 ) / std::sqrt( rzj ); for( int aa = 0; aa < N; ++aa ) for( int bb = 0; bb < N; ++bb ) v[ aa * N + bb ] = float( sc * z[ ( aa + 1 ) * P + bb + 1 ] ); lz.push_back( std::move( v ) ); };
+            keep_z( rz );
             int k = 0;
             for( ; k < 20000; ++k ) {
                 matvec();
@@ -150,10 +230,62 @@ int main( int argc, char **argv ) {
                 if( std::sqrt( dot( r, r ) ) <= cg_rtol * nb0 ) { ++k; break; }
                 apply_M();
                 const T rz2 = dot( r, z ), be = rz2 / rz; bes.push_back( be ); rz = rz2;
+                keep_z( rz );
                 for( int i = 0; i < PP; ++i ) pv[ i ] = z[ i ] + be * pv[ i ];
             }
             double lo, hi; lanczos_extremes( als, bes, lo, hi );
             std::printf( "    CG %d its: lambda %.3e .. %.3e, kappa %.1f\n", k, lo, hi, hi / lo );
+            if( modes ) {
+                // T ( m x m ) of the CG coefficients, its eigenpairs by cyclic Jacobi, the Ritz vectors of the 3 smallest and 2 largest
+                const int m = int( als.size() );
+                std::vector<double> A( size_t( m ) * m, 0 ), V( size_t( m ) * m, 0 );
+                for( int j = 0; j < m; ++j ) {
+                    A[ j * m + j ] = 1 / als[ j ] + ( j ? bes[ j - 1 ] / als[ j - 1 ] : 0 );
+                    if( j + 1 < m ) A[ j * m + j + 1 ] = A[ ( j + 1 ) * m + j ] = std::sqrt( std::max( bes[ j ], 0.0 ) ) / als[ j ];
+                    V[ j * m + j ] = 1;
+                }
+                for( int sweep = 0; sweep < 60; ++sweep ) {
+                    double off = 0;
+                    for( int p_ = 0; p_ < m; ++p_ ) for( int q_ = p_ + 1; q_ < m; ++q_ ) off += A[ p_ * m + q_ ] * A[ p_ * m + q_ ];
+                    if( off < 1e-24 ) break;
+                    for( int p_ = 0; p_ < m; ++p_ ) for( int q_ = p_ + 1; q_ < m; ++q_ ) {
+                        const double apq = A[ p_ * m + q_ ];
+                        if( std::abs( apq ) < 1e-300 ) continue;
+                        const double th = 0.5 * ( A[ q_ * m + q_ ] - A[ p_ * m + p_ ] ) / apq, tt = ( th >= 0 ? 1 : -1 ) / ( std::abs( th ) + std::sqrt( th * th + 1 ) );
+                        const double c_ = 1 / std::sqrt( tt * tt + 1 ), s_ = tt * c_;
+                        for( int r_ = 0; r_ < m; ++r_ ) { const double a1 = A[ r_ * m + p_ ], a2 = A[ r_ * m + q_ ]; A[ r_ * m + p_ ] = c_ * a1 - s_ * a2; A[ r_ * m + q_ ] = s_ * a1 + c_ * a2; }
+                        for( int r_ = 0; r_ < m; ++r_ ) { const double a1 = A[ p_ * m + r_ ], a2 = A[ q_ * m + r_ ]; A[ p_ * m + r_ ] = c_ * a1 - s_ * a2; A[ q_ * m + r_ ] = s_ * a1 + c_ * a2; }
+                        for( int r_ = 0; r_ < m; ++r_ ) { const double v1 = V[ r_ * m + p_ ], v2 = V[ r_ * m + q_ ]; V[ r_ * m + p_ ] = c_ * v1 - s_ * v2; V[ r_ * m + q_ ] = s_ * v1 + c_ * v2; }
+                    }
+                }
+                std::vector<int> ord( m ); for( int j = 0; j < m; ++j ) ord[ j ] = j;
+                std::sort( ord.begin(), ord.end(), [&]( int u, int v ) { return A[ u * m + u ] < A[ v * m + v ]; } );
+                std::vector<int> pick = { ord[ 0 ], ord[ std::min( 1, m - 1 ) ], ord[ std::min( 2, m - 1 ) ], ord[ m - 2 > 0 ? m - 2 : 0 ], ord[ m - 1 ] };
+                FILE *f = std::fopen( modes, "wb" );
+                const int hdr[ 2 ] = { N, int( pick.size() ) };
+                std::fwrite( hdr, sizeof( int ), 2, f );
+                for( int pk : pick ) { const double lam = A[ pk * m + pk ]; std::fwrite( &lam, sizeof( double ), 1, f ); }
+                for( int pk : pick ) {
+                    std::vector<float> xv( n, 0 );
+                    for( int j = 0; j < m; ++j ) { const float y = float( V[ j * m + pk ] ); for( int i = 0; i < n; ++i ) xv[ i ] += y * lz[ j ][ i ]; }
+                    std::fwrite( xv.data(), sizeof( float ), n, f );
+                }
+                // per cell: diagonal, conductances along a and b, and along the two diagonals
+                std::vector<float> fd( 5 * size_t( n ), 0 );
+                const T *Wp = op.W->data();
+                for( int aa = 0; aa < N; ++aa ) for( int bb = 0; bb < N; ++bb ) {
+                    const int i = ( aa + 1 ) * P + bb + 1, u = aa * N + bb;
+                    for( int kk = 0; kk < 8; ++kk ) {
+                        const T w = Wp[ kk * PP + i ]; const int ox = T1::off_x[ kk ], oy = T1::off_y[ kk ];
+                        fd[ u ] += float( w ); fd[ n + u ] += float( w * ox * ox ); fd[ 2 * n + u ] += float( w * oy * oy );
+                        fd[ 3 * n + u ] += float( w * ( ox == oy && ox ) ); fd[ 4 * n + u ] += float( w * ( ox == -oy && ox ) );
+                    }
+                }
+                for( size_t e = 0; e < op.ex_w.size(); ++e ) { const int i = op.ex_ij[ e ].first; fd[ ( i / P - 1 ) * N + i % P - 1 ] += float( op.ex_w[ e ] ); }
+                std::fwrite( fd.data(), sizeof( float ), fd.size(), f );
+                std::fclose( f );
+                std::printf( "    modes written: lambda" ); for( int pk : pick ) std::printf( " %.3e", A[ pk * m + pk ] ); std::printf( "\n" );
+            }
             dx = x; n_cg += k;
         } else
         n_cg += pcg_fused( op, M, rhs, dx, cg_rtol, 20000, par );

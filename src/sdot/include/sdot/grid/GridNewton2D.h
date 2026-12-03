@@ -1,9 +1,10 @@
 #pragma once
 
 // THE SOLVER OF THE DIRACS OF A 2D GRID ( `SumOfDiracsOnAGrid`, `SdotPlanNd._build_grid` ): damped Newton on the weights of
-// N x N seeds at the centres of the square cells of a grid, N a power of two, the domain being the box of the grid.
+// Na x Nb seeds at the centres of the square cells of a grid ( any sizes ), the domain being the box of the grid.
 // A port of `bench/experiments/grid_stencil/newton.cpp`. No positions are stored: everything is in INDEX UNITS ( seed
-// `( a, b )` at `( a, b )`, the domain `[ -1/2, N - 1/2 ]^2`, `psi = w / h^2` ), physical units only at the edges.
+// `( a, b )` at `( a, b )`, flat index a Nb + b, the domain `[ -1/2, Na - 1/2 ] x [ -1/2, Nb - 1/2 ]`, `psi = w / h^2` ), physical
+// units only at the edges. The sizes of a level: `Dims` ( `GridDims.h` ).
 //
 //   geometry   ring-1 stencil ( `StencilKernel.h` ) + the ZONE CERTIFICATE: the ring-1 cells contain the true ones, so the sum of
 //              their areas on a zone exceeds the zone exactly where a cell is wrong. Rounds: the cells that touch a bad zone
@@ -15,7 +16,8 @@
 //   linear     H = dm / dpsi, matrix-free: per cell 8 weights toward the ring-1 neighbours in SoA planes, plus a short list of
 //              extra ( i, j, w ) for the faces of the cells that came from ring 2 or from the exact path. PCG in row
 //              passes, preconditioned by the weighted semi-coarsened tent blurs ( `TensorPrecond` )
-//   start      coarse to fine: the solve on n0, 2 n0, ..., N, each level from the cubic interpolation of the previous psi
+//   start      coarse to fine: the levels of cells of side 2^l h over the same box, ceil( Na / 2^l ) x ceil( Nb / 2^l ), each
+//              from the cubic interpolation of the previous psi
 //   damping    sharp targets ( cells a hundredth of a pixel wide beside cells of ten pixels ): the line search on the residual,
 //              `tau` brought under the limit of the cells that a trial left under the floor, the cells that remain empty repaired
 //              one by one ( `newton` )
@@ -31,6 +33,10 @@
 #include "../sdotplan/Sweep.h"
 #include "../sdotplan/Bounds.h"
 #include "../sdotplan/WarmRepair.h"
+#include "../sdotplan/Convolved.h"
+#include "GridSteps.h"
+#include "../ZoneCertificate.h"
+#include <memory>
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -40,6 +46,9 @@
 #include <vector>
 #include <unordered_map>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
 
 namespace sdot {
 namespace grid {
@@ -112,17 +121,17 @@ struct GridListPd {
     static constexpr bool on_cpu = true;
     static constexpr bool has_weights = true;
 
-    int N;
+    int Na, Nb;
     double ox, oy, h;                                    ///< the corner of the grid and the side of a cell ( physical )
-    const T *psi;                                        ///< index units, N * N
+    const T *psi;                                        ///< index units, Na * Nb
     const int *ranks = nullptr;                          ///< the neighbours of the cell being built
     int nb = 0;
 
-    SI   nb_seeds() const { return SI( N ) * N; }
+    SI   nb_seeds() const { return SI( Na ) * Nb; }
     SI   user_id( SI k ) const { return k; }
     SI   seed_of( SI k ) const { return k; }
     auto point( SI k ) const {
-        const T a = T( k / N ) + T( 0.5 ), b = T( k % N ) + T( 0.5 );
+        const T a = T( k / Nb ) + T( 0.5 ), b = T( k % Nb ) + T( 0.5 );
         return Vector<TF,2>::with_func( [&]( PI d ) { return d == 0 ? ox + h * a : oy + h * b; } );
     }
     TF   weight( SI k ) const { return h * h * psi[ k ]; }
@@ -142,20 +151,19 @@ inline bool zone_prev_default = false;
 /// the zone tolerance counts eps |psi_i| per cell ( the former scale, for the rounding of |k|^2 + psi_i before - psi_j ). Off ( the
 /// default ): the plane offsets are |k|^2 + ( psi_i - psi_j ), and the scale is the distance from the seed to its cell ( `seed_reach` )
 inline bool zone_psi_tol = false;
-/// ( experiment ) the bound of a cell in the zone tolerance: 0 ( dm + reach + s ) s, the former form ( s the zone side ); 1 ( the
-/// default ) ( dm + reach + 1 ) ( w + h + 1 ), the rounding of the edges ( moved by ~ eps ( dm + reach ) ) along its perimeter ( w, h its
-/// box ); `zone_tol_c` the factor of the tolerance, eps times a margin
-inline int zone_tol_form = 1;
-inline double zone_tol_c = 2e-15;                 // ( sharp 1024: 5e-16 flags exact zones ( rounding ), 2e-15 does not )
+/// THE ZONE TOLERANCE ( `ZoneCertificate.h`, the rings' ): a piece of a cell carries `zone_piece_tol( dm + reach, w + h, 1 )`, the
+/// rounding of its edges ( moved by ~ eps ( dm + reach ), dm from the centre of the zone, reach from the seed ) along its perimeter
+/// ( w, h its box ), and a zone is bad past `zone_tolerance< 2 >` of the squares of those of its pieces
 
 /// ( diagnostic, null by default ) called at the end of each `run_zones` with the level of each cell and the time of the call: the
 /// experiments on what the previous calls tell ( `exp_rings_lvlseq_n14.py` )
-inline void ( *lvl_hook )( void *ctx, int N, const unsigned char *lvl, const double *psi, double ms ) = nullptr;
+inline void ( *lvl_hook )( void *ctx, int nb, const unsigned char *lvl, const double *psi, double ms ) = nullptr;
 inline void *lvl_hook_ctx = nullptr;
 
 template<class Integ>
 struct Evaluator {
-    int N, P1;                                           // P1 = N + 2: padded planes of the hessian weights
+    Dims g;                                              // the level: na x nb seeds, its box ( `GridDims.h` )
+    int Na, Nb, P1, PP1;                                 // P1 = Nb + 2: the rows of the padded planes of the hessian weights, PP1 = ( Na + 2 ) P1 their size
     Par par;
     std::vector<Integ> integ;                            // one per thread
     ExactKernel<T> ek{ 24 };
@@ -170,13 +178,17 @@ struct Evaluator {
     std::vector<int> fine;                               // ( those of the first tier, for the second )
     std::vector<std::vector<int>> fine_th;
     // outputs
-    std::vector<T> mass;                                 // N * N, index units
-    NoInitVector<T> W;                                   // 8 planes of P1 * P1: weight toward the ring-1 neighbour in direction k
+    std::vector<T> mass;                                 // Na * Nb, index units
+    NoInitVector<T> W;                                   // 8 planes of PP1: weight toward the ring-1 neighbour in direction k
     struct Extra { int i, j; T w; unsigned char l = 0; };   // ( l: the fused zones, the level of the cell that wrote it )
     std::vector<Extra> extras;                           // faces toward the seeds out of ring 1
     std::vector<std::vector<Extra>> ex_th;               // ( the same, per thread, before they are gathered )
     // stats of the last call
     int n_flag1 = 0, n_exact = 0;
+    /// ( diagnostic, the trace: summed over the calls of the zone certificate ) the bad zones of the first tables, the cells rebuilt
+    /// past ring 1, those made exactly, the rounds
+    long long tot_bad0 = 0, tot_flag1 = 0, tot_exact = 0, tot_rounds = 0, tot_calls = 0;
+    void count_zone_call() { tot_bad0 += round_bad.empty() ? 0 : round_bad[ 0 ]; tot_flag1 += n_flag1; tot_exact += n_exact; tot_rounds += n_rounds; ++tot_calls; }
     T pmax = 0;                                          // the largest psi, for the exact path ( `pe`: psi padded for it )
     bool exhausted = false;                              // the exact path ran out of its list ( a cell wider than all the rings ), or
                                                          // a cell that sdot could not build ( `DistCells::failed` )
@@ -230,40 +242,42 @@ struct Evaluator {
     struct Maj { T gx, gy, c; };                         // psi_j - |x_j|^2 <= gx a_j + gy b_j + c on a block ( index coordinates )
     std::vector<std::vector<Maj>> pmip;                  // affine majorants of psi over blocks of side mip_ls << l ( l = 0: leaves )
     int mip_ls = 4;
+    std::vector<int> mip_ma, mip_mb;                     // the blocks of each level of the mipmap: ceil( Na / side ) x ceil( Nb / side ), up to one block ( clipped to the grid )
     struct Poly { int n = 0, nm = 0; bool exh = false, fin = false, glob = false; T R = 0; std::vector<T> x, y; std::vector<int> pl; };   // ( pl: offsets of `ek`, -1: box -- or the neighbours themselves if `glob`; the offsets [ 0, nm ) cut it, those within R; fin: exact )
-    std::vector<int> slot;                               // N * N: the polygon of a rebuilt cell in `polys` ( -1: the ring-1 planes )
+    std::vector<int> slot;                               // Na * Nb: the polygon of a rebuilt cell in `polys` ( -1: the ring-1 planes )
     std::vector<Poly> polys;                             // ( the first `nb_polys` are in use )
     int nb_polys = 0;
-    std::vector<T> area1, area2;                         // N * N: the areas of the ring-1 cells, of the ring-2 cells rebuilt
+    std::vector<T> area1, area2;                         // Na * Nb: the areas of the ring-1 cells, of the ring-2 cells rebuilt
     std::vector<int> round_cells, round_bad;             // per round ( 0: ring 1 ): the cells built, the bad zones of its table
     int n_rounds = 0;
     double t_zone[ 4 ] = {};                             // ( ms, cumulated: ring 1, its table, rebuilds, tables )
 
-    Evaluator( int N, const Integ &integ, Par par ) : N( N ), P1( N + 2 ), par( par ), integ( par.nt, integ ),
-        flag1( N * N ), flag2( N * N ), mark( N * N ), pl1( 1, false, false ), pl2( 1, false, false ), row_th( par.nt ),
-        fine_th( par.nt ), mass( N * N ), W( 8 * ( N + 2 ) * ( N + 2 ) ), ex_th( par.nt ) {
+    Evaluator( Dims g, const Integ &integ, Par par ) : g( g ), Na( g.na ), Nb( g.nb ), P1( g.nb + 2 ), PP1( ( g.na + 2 ) * ( g.nb + 2 ) ), par( par ), integ( par.nt, integ ),
+        flag1( g.size() ), flag2( g.size() ), mark( g.size() ), pl1( 1, false, false ), pl2( 1, false, false ), row_th( par.nt ),
+        fine_th( par.nt ), mass( g.size() ), W( 8 * size_t( PP1 ) ), ex_th( par.nt ) {
     }
     /// the planes of every cell, for the paths that keep them ( `geometry_zones`, `geometry_cert`: not the fused zones )
     void ensure_planes() {
-        if( pl1.N == N ) return;
-        pl1 = typename K1::Planes( N, false, false );
-        pl2 = typename K2::Planes( N, false, false );
+        if( pl1.g == g ) return;
+        pl1 = typename K1::Planes( g, false, false );
+        pl2 = typename K2::Planes( g, false, false );
         // ( the padding of the ring-1 planes is read: their initial values, in parallel; the interior of `W` is written by each `run` )
         par.slices( pl1.slots, SI( pl1.slots ) * pl1.P * K1::D * 17, [&]( int s0, int s1, int ) { pl1.fill( s0, s1 ); } );
     }
 
     void pad( int R, const std::vector<T> &psi, std::vector<T> &p ) const {
-        const int P = N + 2 * R;
+        const int Pa = Na + 2 * R, P = Nb + 2 * R;       // ( Pa rows of P )
         const T inf = -std::numeric_limits<T>::infinity();
-        p.resize( size_t( P ) * P );
-        par.slices( P, SI( P ) * P, [&]( int r0, int r1, int ) {
+        p.resize( size_t( Pa ) * P + B );                // ( + B: the SIMD reads of a tail block, any size )
+        std::fill( p.end() - B, p.end(), inf );
+        par.slices( Pa, SI( Pa ) * P, [&]( int r0, int r1, int ) {
             for( int r = r0; r < r1; ++r ) {
                 T *row = &p[ size_t( r ) * P ];
                 const int a = r - R;
-                if( a < 0 || a >= N ) { std::fill( row, row + P, inf ); continue; }
+                if( a < 0 || a >= Na ) { std::fill( row, row + P, inf ); continue; }
                 std::fill( row, row + R, inf );
-                std::memcpy( row + R, &psi[ size_t( a ) * N ], N * sizeof( T ) );
-                std::fill( row + R + N, row + P, inf );
+                std::memcpy( row + R, &psi[ size_t( a ) * Nb ], Nb * sizeof( T ) );
+                std::fill( row + R + Nb, row + P, inf );
             }
         } );
     }
@@ -287,13 +301,13 @@ struct Evaluator {
         const int D = l2 ? K2::D : K1::D;
         const T *vx = l2 ? pl2.vx.data() : pl1.vx.data(), *vy = l2 ? pl2.vy.data() : pl1.vy.data();
         const signed char *ow = l2 ? pl2.ow.data() : pl1.ow.data();
-        const int PP = l2 ? pl2.plane() : pl1.plane(), ii = l2 ? pl2.row( i / N ) + i % N + 2 : pl1.row( i / N ) + i % N + 1;
+        const int PP = l2 ? pl2.plane() : pl1.plane(), ii = l2 ? pl2.row( i / Nb ) + i % Nb + 2 : pl1.row( i / Nb ) + i % Nb + 1;
         for( int k = 0; k < D; ++k ) {
             const int km = ( k + D - 1 ) % D, o = ow[ k * PP + ii ];
             const T ex = vx[ k * PP + ii ] - vx[ km * PP + ii ], ey = vy[ k * PP + ii ] - vy[ km * PP + ii ];
             if( o < 0 || std::abs( ex ) + std::abs( ey ) <= tol ) continue;
             const int dx = l2 ? T2::off_x[ o ] : T1::off_x[ o ], dy = l2 ? T2::off_y[ o ] : T1::off_y[ o ];
-            const int j = i + dx * N + dy;
+            const int j = i + dx * Nb + dy;
             const bool m2 = flag1[ j ];
             const int ndx = -int( l2 ? T2::dir_x[ k ] : T1::dir_x[ k ] ), ndy = -int( l2 ? T2::dir_y[ k ] : T1::dir_y[ k ] );
             const int q = dirs[ ( m2 ? 25 : 0 ) + ( ndx + 2 ) * 5 + ndy + 2 ];
@@ -301,7 +315,7 @@ struct Evaluator {
             const int Dj = m2 ? K2::D : K1::D, qm = ( q + Dj - 1 ) % Dj;
             const T *wx = m2 ? pl2.vx.data() : pl1.vx.data(), *wy = m2 ? pl2.vy.data() : pl1.vy.data();
             const signed char *wo = m2 ? pl2.ow.data() : pl1.ow.data();
-            const int PQ = m2 ? pl2.plane() : pl1.plane(), jj = m2 ? pl2.row( j / N ) + j % N + 2 : pl1.row( j / N ) + j % N + 1;
+            const int PQ = m2 ? pl2.plane() : pl1.plane(), jj = m2 ? pl2.row( j / Nb ) + j % Nb + 2 : pl1.row( j / Nb ) + j % Nb + 1;
             const int o2 = wo[ q * PQ + jj ];
             if( o2 < 0 ) return false;
             if( ( m2 ? T2::off_x[ o2 ] : T1::off_x[ o2 ] ) != -dx || ( m2 ? T2::off_y[ o2 ] : T1::off_y[ o2 ] ) != -dy ) return false;
@@ -314,12 +328,12 @@ struct Evaluator {
     // the weight of the face toward `j` ( index units ): in the planes for a ring-1 neighbour, in `ex` otherwise ( the row of
     // `i` only: the threads write disjoint rows )
     void put_face( int i, int j, T w, std::vector<Extra> &ex ) {
-        const int k = dir1( j / N - i / N, j % N - i % N );
-        if( k >= 0 ) W[ k * P1 * P1 + ( i / N + 1 ) * P1 + i % N + 1 ] = w;
+        const int k = dir1( j / Nb - i / Nb, j % Nb - i % Nb );
+        if( k >= 0 ) W[ k * PP1 + ( i / Nb + 1 ) * P1 + i % Nb + 1 ] = w;
         else ex.push_back( { i, j, w } );
     }
     void clear_faces( int i ) {
-        for( int k = 0; k < 8; ++k ) W[ k * P1 * P1 + ( i / N + 1 ) * P1 + i % N + 1 ] = 0;
+        for( int k = 0; k < 8; ++k ) W[ k * PP1 + ( i / Nb + 1 ) * P1 + i % Nb + 1 ] = 0;
     }
     // the faces of the threads, in thread order
     void gather_extras() {
@@ -330,15 +344,15 @@ struct Evaluator {
     // THE SAME WEIGHT SEEN FROM BOTH SIDES: a face on a discontinuity of the density ( the edge of a pixel ) is integrated by each
     // cell with its own side's value, and CG needs a symmetric H -- the mean of the two
     void symmetrize() {
-        const int PP = P1 * P1;
+        const int PP = PP1;
         // ( for a direction k, each pair ( i, i + sh ) is visited once: the rows of the threads touch disjoint entries )
-        par.slices( N, SI( N ) * N * 8, [&]( int a0, int a1, int ) {
+        par.slices( Na, SI( Na ) * Nb * 8, [&]( int a0, int a1, int ) {
             for( int k = 0; k < 4; ++k ) {               // ( direction k + 4 is the opposite of k: T1::off )
                 const int ko = k + 4, sh = T1::off_x[ k ] * P1 + T1::off_y[ k ];
                 for( int a = a0; a < a1; ++a )
-                    for( int b = 0; b < N; ++b ) {
+                    for( int b = 0; b < Nb; ++b ) {
                         const int a2 = a + T1::off_x[ k ], b2 = b + T1::off_y[ k ];
-                        if( a2 < 0 || a2 >= N || b2 < 0 || b2 >= N ) continue;
+                        if( a2 < 0 || a2 >= Na || b2 < 0 || b2 >= Nb ) continue;
                         const int i = ( a + 1 ) * P1 + b + 1;
                         T &wi = W[ k * PP + i ], &wj = W[ ko * PP + i + sh ];
                         wi = wj = ( wi + wj ) / 2;
@@ -368,22 +382,22 @@ struct Evaluator {
         if( fused_last ) return level_polygon( i, lvl[ i ], px, py, nbr, exh );
         if( use_zones && flag1[ i ] ) {
             const Poly &q = polys[ slot[ i ] ];
-            for( int e = 0; e < q.n; ++e ) { px[ e ] = q.x[ e ]; py[ e ] = q.y[ e ]; nbr[ e ] = q.glob || q.pl[ e ] < 0 ? q.pl[ e ] : i + ek.ox[ q.pl[ e ] ] * N + ek.oy[ q.pl[ e ] ]; }
+            for( int e = 0; e < q.n; ++e ) { px[ e ] = q.x[ e ]; py[ e ] = q.y[ e ]; nbr[ e ] = q.glob || q.pl[ e ] < 0 ? q.pl[ e ] : i + ek.ox[ q.pl[ e ] ] * Nb + ek.oy[ q.pl[ e ] ]; }
             exh = exh || q.exh;
             return q.n;
         }
         if( flag1[ i ] && flag2[ i ] ) {
             int pl[ ExactKernel<T>::C ], n;
             T qx[ ExactKernel<T>::C ], qy[ ExactKernel<T>::C ];
-            if( ! ek.clip( N, pe.data(), pmax, i / N, i % N, qx, qy, pl, n ) ) exh = true;
+            if( ! ek.clip( g, pe.data(), pmax, i / Nb, i % Nb, qx, qy, pl, n ) ) exh = true;
             for( int e = 0; e < n; ++e ) {
                 px[ e ] = qx[ e ]; py[ e ] = qy[ e ];
-                nbr[ e ] = pl[ e ] < 0 ? -1 : i + ek.ox[ pl[ e ] ] * N + ek.oy[ pl[ e ] ];
+                nbr[ e ] = pl[ e ] < 0 ? -1 : i + ek.ox[ pl[ e ] ] * Nb + ek.oy[ pl[ e ] ];
             }
             return n;
         }
         const bool l2 = flag1[ i ];
-        const int D = l2 ? K2::D : K1::D, PQ = l2 ? pl2.plane() : pl1.plane(), ii = l2 ? pl2.row( i / N ) + i % N + 2 : pl1.row( i / N ) + i % N + 1;
+        const int D = l2 ? K2::D : K1::D, PQ = l2 ? pl2.plane() : pl1.plane(), ii = l2 ? pl2.row( i / Nb ) + i % Nb + 2 : pl1.row( i / Nb ) + i % Nb + 1;
         const T *vx = l2 ? pl2.vx.data() : pl1.vx.data(), *vy = l2 ? pl2.vy.data() : pl1.vy.data();
         const signed char *ow = l2 ? pl2.ow.data() : pl1.ow.data();
         // vertex e = plane vertex ( e - 1 ), so that edge e ( vertex e -> e+1 ) is direction e
@@ -391,7 +405,7 @@ struct Evaluator {
             px[ e ] = vx[ ( ( e + D - 1 ) % D ) * PQ + ii ];
             py[ e ] = vy[ ( ( e + D - 1 ) % D ) * PQ + ii ];
             const int o = ow[ e * PQ + ii ];
-            nbr[ e ] = o < 0 ? -1 : i + ( l2 ? T2::off_x[ o ] * N + T2::off_y[ o ] : T1::off_x[ o ] * N + T1::off_y[ o ] );
+            nbr[ e ] = o < 0 ? -1 : i + ( l2 ? T2::off_x[ o ] * Nb + T2::off_y[ o ] : T1::off_x[ o ] * Nb + T1::off_y[ o ] );
         }
         return D;
     }
@@ -402,11 +416,11 @@ struct Evaluator {
         if constexpr ( Integ::simd ) {
             constexpr int C = ExactKernel<T>::C;
             T px[ C ], py[ C ], qx[ C ], qy[ C ], face[ C ];
-            const T a = T( i / N ), b = T( i % N ), lx = T( -0.5 ) - a, hx = T( N ) - T( 0.5 ) - a, ly = T( -0.5 ) - b, hy = T( N ) - T( 0.5 ) - b;
+            const T a = T( i / Nb ), b = T( i % Nb ), lx = T( -0.5 ) - a, hx = T( g.ha ) - T( 0.5 ) - a, ly = T( -0.5 ) - b, hy = T( g.hb ) - T( 0.5 ) - b;
             px[ 0 ] = lx; py[ 0 ] = ly; px[ 1 ] = hx; py[ 1 ] = ly; px[ 2 ] = hx; py[ 2 ] = hy; px[ 3 ] = lx; py[ 3 ] = hy;
             int n = 4;
             for( int e = 0; e < nb && n; ++e ) {
-                const T dx = T( ranks[ e ] / N ) - a, dy = T( ranks[ e ] % N ) - b, c = ( dx * dx + dy * dy + p[ i ] - p[ ranks[ e ] ] ) / 2;
+                const T dx = T( ranks[ e ] / Nb ) - a, dy = T( ranks[ e ] % Nb ) - b, c = ( dx * dx + dy * dy + p[ i ] - p[ ranks[ e ] ] ) / 2;
                 int q = 0;
                 for( int v = 0; v < n && q + 2 < C; ++v ) {
                     const int w = v + 1 == n ? 0 : v + 1;
@@ -440,51 +454,61 @@ struct Evaluator {
     // that puts the plane above every seed; on a group of 2 x 2 blocks, the mean slope of the children and an offset above
     // their planes on their boxes ( a corner of each )
     void build_mip( const std::vector<T> &psi ) {
-        mip_ls = std::min( 4, N );
-        pmip.clear();
-        for( int side = mip_ls; side <= N; side *= 2 ) {
-            const int m = N / side;
-            std::vector<Maj> v( size_t( m ) * m );
+        mip_ls = std::min( 4, std::max( Na, Nb ) );
+        pmip.clear(); mip_ma.clear(); mip_mb.clear();
+        constexpr T ninf = -std::numeric_limits<T>::infinity();
+        for( int side = mip_ls; ; side *= 2 ) {
+            const int ma = ( Na + side - 1 ) / side, mb = ( Nb + side - 1 ) / side;
+            std::vector<Maj> v( size_t( ma ) * mb );
             if( side == mip_ls ) {
-                T su2 = 0;
-                for( int c = 0; c < side; ++c ) su2 += ( c - T( side - 1 ) / 2 ) * ( c - T( side - 1 ) / 2 );
-                su2 *= side;
-                for( int u = 0; u < m; ++u )
-                    for( int w = 0; w < m; ++w ) {
-                        T sx = 0, sy = 0;
-                        for( int c = 0; c < side; ++c ) for( int d = 0; d < side; ++d ) {
-                            const T ja = T( u * side + c ), jb = T( w * side + d ), f = psi[ size_t( u * side + c ) * N + w * side + d ] - ja * ja - jb * jb;
-                            sx += f * ( c - T( side - 1 ) / 2 ); sy += f * ( d - T( side - 1 ) / 2 );
+                for( int u = 0; u < ma; ++u )
+                    for( int w = 0; w < mb; ++w ) {
+                        Maj &q = v[ size_t( u ) * mb + w ];
+                        // ( the block clipped to the grid; the slopes by least squares about its own mean )
+                        const int ca = std::min( side, Na - u * side ), cb = std::min( side, Nb - w * side );
+                        if( ca <= 0 || cb <= 0 ) { q.gx = q.gy = 0; q.c = ninf; continue; }
+                        const T ma = T( ca - 1 ) / 2, mb = T( cb - 1 ) / 2;
+                        T sx = 0, sy = 0, sua = 0, sub = 0;
+                        for( int c = 0; c < ca; ++c ) for( int d = 0; d < cb; ++d ) {
+                            const T ja = T( u * side + c ), jb = T( w * side + d ), f = psi[ size_t( u * side + c ) * Nb + w * side + d ] - ja * ja - jb * jb;
+                            sx += f * ( c - ma ); sy += f * ( d - mb ); sua += ( c - ma ) * ( c - ma ); sub += ( d - mb ) * ( d - mb );
                         }
-                        Maj &q = v[ size_t( u ) * m + w ];
-                        q.gx = side > 1 ? sx / su2 : 0; q.gy = side > 1 ? sy / su2 : 0;
-                        q.c = -std::numeric_limits<T>::infinity();
-                        for( int c = 0; c < side; ++c ) for( int d = 0; d < side; ++d ) {
+                        q.gx = sua > 0 ? sx / sua : 0; q.gy = sub > 0 ? sy / sub : 0;
+                        q.c = ninf;
+                        for( int c = 0; c < ca; ++c ) for( int d = 0; d < cb; ++d ) {
                             const int ja = u * side + c, jb = w * side + d;
-                            q.c = std::max( q.c, psi[ size_t( ja ) * N + jb ] - T( ja ) * ja - T( jb ) * jb - q.gx * ja - q.gy * jb );
+                            q.c = std::max( q.c, psi[ size_t( ja ) * Nb + jb ] - T( ja ) * ja - T( jb ) * jb - q.gx * ja - q.gy * jb );
                         }
                     }
             } else {
                 const auto &q = pmip.back();
-                const int mq = 2 * m, hs = side / 2;
-                for( int u = 0; u < m; ++u )
-                    for( int w = 0; w < m; ++w ) {
-                        Maj &r = v[ size_t( u ) * m + w ];
+                const int mqa = mip_ma.back(), mqb = mip_mb.back(), hs = side / 2;
+                auto child = [&]( int cu, int cw ) -> const Maj * { return cu < mqa && cw < mqb ? &q[ size_t( cu ) * mqb + cw ] : nullptr; };   // ( past the grid: none )
+                for( int u = 0; u < ma; ++u )
+                    for( int w = 0; w < mb; ++w ) {
+                        Maj &r = v[ size_t( u ) * mb + w ];
                         r.gx = r.gy = 0;
-                        for( int c = 0; c < 4; ++c ) { const Maj &k = q[ size_t( 2 * u + c / 2 ) * mq + 2 * w + c % 2 ]; r.gx += k.gx / 4; r.gy += k.gy / 4; }
-                        r.c = -std::numeric_limits<T>::infinity();
+                        int nk = 0;
+                        for( int c = 0; c < 4; ++c ) { const Maj *k = child( 2 * u + c / 2, 2 * w + c % 2 ); if( ! k || k->c == ninf ) continue; r.gx += k->gx; r.gy += k->gy; ++nk; }
+                        r.c = ninf;
+                        if( ! nk ) continue;
+                        r.gx /= nk; r.gy /= nk;
                         for( int c = 0; c < 4; ++c ) {
                             const int cu = 2 * u + c / 2, cw = 2 * w + c % 2;
-                            const Maj &k = q[ size_t( cu ) * mq + cw ];
-                            // max over the child's box of ( g_k - g_r ) . x + c_k: at a corner
+                            const Maj *kp = child( cu, cw );
+                            if( ! kp || kp->c == ninf ) continue;
+                            const Maj &k = *kp;
+                            // max over the child's box ( clipped to the grid ) of ( g_k - g_r ) . x + c_k: at a corner
                             const T dgx = k.gx - r.gx, dgy = k.gy - r.gy;
-                            const T xa = dgx > 0 ? T( cu * hs + hs - 1 ) : T( cu * hs ), xb = dgy > 0 ? T( cw * hs + hs - 1 ) : T( cw * hs );
+                            const T xa = dgx > 0 ? T( std::min( cu * hs + hs, Na ) - 1 ) : T( cu * hs ), xb = dgy > 0 ? T( std::min( cw * hs + hs, Nb ) - 1 ) : T( cw * hs );
                             r.c = std::max( r.c, dgx * xa + dgy * xb + k.c );
                         }
                         r.c += T( 1e-12 ) * ( T( 1 ) + std::abs( r.c ) );
                     }
             }
             pmip.push_back( std::move( v ) );
+            mip_ma.push_back( ma ); mip_mb.push_back( mb );
+            if( ma == 1 && mb == 1 ) break;
         }
     }
 
@@ -493,7 +517,7 @@ struct Evaluator {
     /// False if the polygon outgrows the arrays.
     bool tree_clip( int i, const std::vector<T> &psi, T *px, T *py, int *nbr, int &n, int skip ) const {
         constexpr int C = ExactKernel<T>::C;
-        const int a = i / N, b = i % N, L = int( pmip.size() );
+        const int a = i / Nb, b = i % Nb, L = int( pmip.size() );
         const T pi = psi[ i ];
         T qx[ C ], qy[ C ], sv[ C ]; int qn[ C ];
         struct It { int l, u, v; };
@@ -502,11 +526,13 @@ struct Evaluator {
         st[ sp++ ] = { L - 1, 0, 0 };
         while( sp && n ) {
             const It it = st[ --sp ];
-            const int side = mip_ls << it.l, m = N / side;
-            const Maj &M = pmip[ it.l ][ size_t( it.u ) * m + it.v ];
+            const int side = mip_ls << it.l;
+            if( it.u >= mip_ma[ it.l ] || it.v >= mip_mb[ it.l ] ) continue;                // ( a child past the grid )
+            const Maj &M = pmip[ it.l ][ size_t( it.u ) * mip_mb[ it.l ] + it.v ];
+            if( M.c == -std::numeric_limits<T>::infinity() ) continue;                  // ( a block out of the grid )
             // seed j cuts vertex P ( absolute ) off when psi_j - |x_j - P|^2 > psi_i - |P - x_i|^2; with f_j <= g . x_j + c,
             // psi_j - |x_j - P|^2 <= ( g + 2 P ) . x_j + c - |P|^2: affine in x_j, its maximum over the box is at a corner
-            const T X0 = T( it.u * side ), X1 = T( it.u * side + side - 1 ), Y0 = T( it.v * side ), Y1 = T( it.v * side + side - 1 );
+            const T X0 = T( it.u * side ), X1 = T( std::min( it.u * side + side, Na ) - 1 ), Y0 = T( it.v * side ), Y1 = T( std::min( it.v * side + side, Nb ) - 1 );
             bool keep = false;
             for( int e = 0; e < n && ! keep; ++e ) {
                 const T Px = px[ e ] + a, Py = py[ e ] + b, hx = M.gx + 2 * Px, hy = M.gy + 2 * Py;
@@ -522,7 +548,8 @@ struct Evaluator {
                 for( int c = 0; c < 4; ++c ) {
                     ch[ c ] = { it.l - 1, 2 * it.u + c / 2, 2 * it.v + c % 2 };
                     const T cx0 = T( ch[ c ].u * hs - a ), cy0 = T( ch[ c ].v * hs - b );
-                    const T dx = std::clamp( T( 0 ), cx0, cx0 + hs - 1 ), dy = std::clamp( T( 0 ), cy0, cy0 + hs - 1 );
+                    const T cx1 = std::max( cx0, T( std::min( ch[ c ].u * hs + hs, Na ) - 1 - a ) ), cy1 = std::max( cy0, T( std::min( ch[ c ].v * hs + hs, Nb ) - 1 - b ) );
+                    const T dx = std::clamp( T( 0 ), cx0, cx1 ), dy = std::clamp( T( 0 ), cy0, cy1 );
                     dd[ c ] = dx * dx + dy * dy;
                 }
                 int ord[ 4 ] = { 0, 1, 2, 3 };
@@ -530,11 +557,12 @@ struct Evaluator {
                 for( int c = 0; c < 4; ++c ) st[ sp++ ] = ch[ ord[ c ] ];
                 continue;
             }
-            for( int c = 0; c < side && n; ++c )
-                for( int d = 0; d < side && n; ++d ) {
+            const int ca = std::min( side, Na - it.u * side ), cb = std::min( side, Nb - it.v * side );
+            for( int c = 0; c < ca && n; ++c )
+                for( int d = 0; d < cb && n; ++d ) {
                     const int ja = it.u * side + c, jb = it.v * side + d, kx = ja - a, ky = jb - b;
                     if( std::abs( kx ) <= skip && std::abs( ky ) <= skip ) continue;
-                    const T fx = T( kx ), fy = T( ky ), cc = ( fx * fx + fy * fy + ( pi - psi[ size_t( ja ) * N + jb ] ) ) / 2;
+                    const T fx = T( kx ), fy = T( ky ), cc = ( fx * fx + fy * fy + ( pi - psi[ size_t( ja ) * Nb + jb ] ) ) / 2;
                     bool out = false;
                     for( int e = 0; e < n; ++e ) { sv[ e ] = fx * px[ e ] + fy * py[ e ] - cc; out |= sv[ e ] > 0; }
                     if( ! out ) continue;
@@ -544,7 +572,7 @@ struct Evaluator {
                         const int f = e + 1 == n ? 0 : e + 1;
                         if( sv[ e ] <= 0 ) {
                             qx[ q ] = px[ e ]; qy[ q ] = py[ e ]; qn[ q++ ] = nbr[ e ];
-                            if( sv[ f ] > 0 ) { const T t = sv[ e ] / ( sv[ e ] - sv[ f ] ); qx[ q ] = px[ e ] + t * ( px[ f ] - px[ e ] ); qy[ q ] = py[ e ] + t * ( py[ f ] - py[ e ] ); qn[ q++ ] = ja * N + jb; }
+                            if( sv[ f ] > 0 ) { const T t = sv[ e ] / ( sv[ e ] - sv[ f ] ); qx[ q ] = px[ e ] + t * ( px[ f ] - px[ e ] ); qy[ q ] = py[ e ] + t * ( py[ f ] - py[ e ] ); qn[ q++ ] = ja * Nb + jb; }
                         } else if( sv[ f ] <= 0 ) { const T t = sv[ e ] / ( sv[ e ] - sv[ f ] ); qx[ q ] = px[ e ] + t * ( px[ f ] - px[ e ] ); qy[ q ] = py[ e ] + t * ( py[ f ] - py[ e ] ); qn[ q++ ] = nbr[ e ]; }
                     }
                     n = q;
@@ -556,12 +584,12 @@ struct Evaluator {
 
     // THE SEEDS [ o, o1 ) OF `ek` as cuts for the register kernel of the cells ( `cell/Engine2Reg.h` ): no radius of security
     struct RingProvider {
-        const T *pi; int P, N, a, b; const int *ox, *oy; int o, o1;
+        const T *pi; int P, Na, Nb, a, b; const int *ox, *oy; int o, o1;
         template<class S>
         bool next( const S &, NothingLocal &, Plane<T,2> &p ) {
             while( o < o1 ) {
                 const int q = o++, na = a + ox[ q ], nb = b + oy[ q ];
-                if( na < 0 || na >= N || nb < 0 || nb >= N ) continue;
+                if( na < 0 || na >= Na || nb < 0 || nb >= Nb ) continue;
                 const T kx = T( ox[ q ] ), ky = T( oy[ q ] );
                 p.dir[ 0 ] = kx; p.dir[ 1 ] = ky; p.off = ( kx * kx + ky * ky + ( pi[ 0 ] - pi[ ox[ q ] * P + oy[ q ] ] ) ) / 2; p.id = q;
                 return true;
@@ -581,8 +609,8 @@ struct Evaluator {
         for( int e = 0; e < n; ++e ) { c.vx[ e ] = px[ e ]; c.vy[ e ] = py[ e ]; c.cid[ e ] = pl[ e ]; }
         c.nb = n;
         if( n == 0 ) return true;
-        const int a = i / N, b = i % N, P = N + 2 * ek.RB;
-        RingProvider f{ pe.data() + size_t( a + ek.RB ) * P + ( b + ek.RB ), P, N, a, b, ek.ox.data(), ek.oy.data(), o0, o1 };
+        const int a = i / Nb, b = i % Nb, P = Nb + 2 * ek.RB;
+        RingProvider f{ pe.data() + size_t( a + ek.RB ) * P + ( b + ek.RB ), P, Na, Nb, a, b, ek.ox.data(), ek.oy.data(), o0, o1 };
         NothingLocal loc;
         if( run_2d_registers( c, f, loc ) ) return false;
         n = c.nb;
@@ -591,8 +619,9 @@ struct Evaluator {
     }
 
     // the areas of the polygon ( px, py, n ) in x <= X ( AL, when `cx` ), y <= Y ( AB, when `cy` ) and both ( ALB, when both ), in a
-    // frame centred on ( X, Y ): the pieces of a cell over 2 x 2 zones at most by differences, 3 cuts instead of 4 per piece ( the
-    // card's `quad_area` )
+    // frame centred on ( X, Y ): the pieces of a cell over 2 x 2 zones at most by differences, 3 cuts instead of 4 per piece. Not
+    // `ZoneCertificate.h::quad_area` ( the card's and the rings' one pass ): three passes of it made the CPU grid solves 4 % slower
+    // ( 2026-12-02, contrast / fail / warm cases ), this one shares the cut along x
     static void quad_areas( const T *px, const T *py, int n, T X, T Y, bool cx, bool cy, T &AL, T &AB, T &ALB ) {
         constexpr int C = ExactKernel<T>::C + 8;
         T ax[ C ], ay[ C ], bx[ C ], by[ C ], dx[ C ], dy[ C ];
@@ -660,9 +689,11 @@ struct Evaluator {
     // the halves of the bad zones ( every cell touching such a zone was rebuilt: it touches the bad parent ); and so on until no
     // zone is bad. Past the list of `ek`, the exact path ( psi_max ). A cell rebuilt but out of the bad zones is exact: the zones
     // it touches are clean, at this round or at an earlier one ( where its larger cell was exact already ).
+    struct Zg { int a, b; };                             // a grid of zones: a x b
+    Zg zone_grid( T s ) const { return { std::max( 1, int( std::ceil( T( g.ha ) / s ) ) ), std::max( 1, int( std::ceil( T( g.hb ) / s ) ) ) }; }
     void geometry_zones( const std::vector<T> &psi ) {
         ensure_planes();
-        const SI nn = SI( N ) * N;
+        const SI nn = SI( Na ) * Nb;
         constexpr int C = ExactKernel<T>::C;
         const T inf = std::numeric_limits<T>::infinity();
         double tz = now_ms();
@@ -671,14 +702,14 @@ struct Evaluator {
         // ---- ring 1 on every cell, with its areas
         pad( 1, psi, p1 );
         area1.resize( nn );
-        par.slices( N, nn * 16, [&]( int a0, int a1, int t ) {
+        par.slices( Na, nn * 16, [&]( int a0, int a1, int t ) {
             auto &rb = row_th[ t ];
-            rb.resize( size_t( N ) * ( 1 + 2 * K1::D ) );
-            T *hess = rb.data() + N;
-            signed char *own = reinterpret_cast<signed char *>( hess + N * K1::D );
+            rb.resize( size_t( Nb ) * ( 1 + 2 * K1::D ) );
+            T *hess = rb.data() + Nb;
+            signed char *own = reinterpret_cast<signed char *>( hess + Nb * K1::D );
             for( int a = a0; a < a1; ++a )
-                for( int b0 = 0; b0 < N; b0 += B )
-                    K1::row_block( N, p1.data(), a, b0, B, area1.data() + size_t( a ) * N, hess, own, nullptr, &pl1 );
+                for( int b0 = 0; b0 < Nb; b0 += B )
+                    K1::row_block( g, p1.data(), a, b0, std::min( B, Nb - b0 ), area1.data() + size_t( a ) * Nb, hess, own, nullptr, &pl1 );
         } );
         std::fill( flag1.begin(), flag1.end(), 0 );
         std::fill( flag2.begin(), flag2.end(), 0 );
@@ -688,16 +719,23 @@ struct Evaluator {
         lap( 0 );
 
         // ---- tools
-        const T lo = T( -0.5 ), hi = T( N ) - T( 0.5 );
+        const T lo = T( -0.5 ), hia = T( g.ha ) - T( 0.5 ), hib = T( g.hb ) - T( 0.5 );
         auto bbox = [&]( const T *px, const T *py, int n, int i, T *bb ) {
             bb[ 0 ] = bb[ 2 ] = inf; bb[ 1 ] = bb[ 3 ] = -inf;
             for( int e = 0; e < n; ++e ) { bb[ 0 ] = std::min( bb[ 0 ], px[ e ] ); bb[ 1 ] = std::max( bb[ 1 ], px[ e ] ); bb[ 2 ] = std::min( bb[ 2 ], py[ e ] ); bb[ 3 ] = std::max( bb[ 3 ], py[ e ] ); }
-            bb[ 0 ] += i / N; bb[ 1 ] += i / N; bb[ 2 ] += i % N; bb[ 3 ] += i % N;
+            bb[ 0 ] += i / Nb; bb[ 1 ] += i / Nb; bb[ 2 ] += i % Nb; bb[ 3 ] += i % Nb;
         };
         // the rounding of the pieces of a zone ( side s, area az ): each cell loses ~eps |v| s, |v| its reach from the centre of the
         // zone; the rest of the tolerance is what no mass cares about
         auto reach = [&]( const T *bb, T cx, T cy ) { return std::max( std::max( std::abs( bb[ 0 ] - cx ), std::abs( bb[ 1 ] - cx ) ), std::max( std::abs( bb[ 2 ] - cy ), std::abs( bb[ 3 ] - cy ) ) ); };
-        auto ztol = [&]( T az, T sr ) { return T( 1e-14 ) * ( az + sr ); };   // ( 1e-12 let a cell 5e-9 too large pass in a zone of long cells )
+        // ( the square of the tolerance of the piece of cell i, box bb, in the zone of centre ( cx, cy ): as `run_zones` )
+        auto ptol2 = [&]( int i, const T *bb, T cx, T cy ) {
+            const T a = T( i / Nb ), b = T( i % Nb );
+            const T pa = std::max( std::max( std::abs( bb[ 0 ] - a ), std::abs( bb[ 1 ] - a ) ), std::max( std::abs( bb[ 2 ] - b ), std::abs( bb[ 3 ] - b ) ) );
+            const T t = zone_piece_tol<T>( reach( bb, cx, cy ) + pa, ( bb[ 1 ] - bb[ 0 ] ) + ( bb[ 3 ] - bb[ 2 ] ), T( 1 ) );
+            return t * t;
+        };
+        auto ztol = [&]( T az, T st2 ) { return T( zone_tolerance<2>( st2, az, zone_area_c( true ) ) ); };
         // a stencil cell given inverted by the planes ( an edge of negative length ) is empty: its seeds leave it no room
         auto inverted = [&]( const T *px, const T *py, int n, const double *dx, const double *dy ) {
             T sc = 1;
@@ -723,11 +761,12 @@ struct Evaluator {
         // the cells of `cells` whose box meets one of them
         std::vector<T> bxs( 4 * size_t( nn ) );          // ( the boxes of the cells, absolute; +inf: empty )
         struct Table { std::vector<char> bad; std::vector<int> next; int nb_bad = 0; };
-        auto table = [&]( T s, int nzs, const std::vector<int> &cells, int nzones, auto &&zid, auto &&zuv, auto &&get ) {
+        auto table = [&]( T s, Zg nzs, const std::vector<int> &cells, int nzones, auto &&zid, auto &&zuv, auto &&get ) {
             Table tb;
             std::vector<std::vector<T>> Et( par.nt );
-            auto zr = [&]( int u, int v, T *r ) { r[ 0 ] = lo + u * s; r[ 1 ] = std::min( hi, lo + ( u + 1 ) * s ); r[ 2 ] = lo + v * s; r[ 3 ] = std::min( hi, lo + ( v + 1 ) * s ); };
-            auto zof = [&]( T x ) { return std::clamp( int( std::floor( ( x - lo ) / s ) ), 0, nzs - 1 ); };
+            auto zr = [&]( int u, int v, T *r ) { r[ 0 ] = lo + u * s; r[ 1 ] = std::min( hia, lo + ( u + 1 ) * s ); r[ 2 ] = lo + v * s; r[ 3 ] = std::min( hib, lo + ( v + 1 ) * s ); };
+            auto zofa = [&]( T x ) { return std::clamp( int( std::floor( ( x - lo ) / s ) ), 0, nzs.a - 1 ); };
+            auto zofb = [&]( T x ) { return std::clamp( int( std::floor( ( x - lo ) / s ) ), 0, nzs.b - 1 ); };
             par.slices( int( cells.size() ), SI( cells.size() ) * 64, [&]( int q0, int q1, int t ) {
                 auto &E = Et[ t ];
                 E.assign( 2 * size_t( nzones ), T( 0 ) );
@@ -737,15 +776,15 @@ struct Evaluator {
                     if( n < 3 ) { bxs[ 4 * size_t( i ) ] = inf; continue; }
                     bbox( px, py, n, i, bb );
                     std::copy( bb, bb + 4, &bxs[ 4 * size_t( i ) ] );
-                    const int u0 = zof( bb[ 0 ] ), u1 = zof( bb[ 1 ] ), v0 = zof( bb[ 2 ] ), v1 = zof( bb[ 3 ] );
+                    const int u0 = zofa( bb[ 0 ] ), u1 = zofa( bb[ 1 ] ), v0 = zofb( bb[ 2 ] ), v1 = zofb( bb[ 3 ] );
                     for( int u = u0; u <= u1; ++u )
                         for( int v = v0; v <= v1; ++v ) {
                             const int z = zid( u, v );
                             if( z < 0 ) continue;
                             zr( u, v, r );
-                            const T pc = u0 == u1 && v0 == v1 ? ar : rect_area( px, py, n, r[ 0 ] - i / N, r[ 1 ] - i / N, r[ 2 ] - i % N, r[ 3 ] - i % N );
+                            const T pc = u0 == u1 && v0 == v1 ? ar : rect_area( px, py, n, r[ 0 ] - i / Nb, r[ 1 ] - i / Nb, r[ 2 ] - i % Nb, r[ 3 ] - i % Nb );
                             E[ 2 * z ] += pc;
-                            E[ 2 * z + 1 ] += ( reach( bb, ( r[ 0 ] + r[ 1 ] ) / 2, ( r[ 2 ] + r[ 3 ] ) / 2 ) + s ) * s;
+                            E[ 2 * z + 1 ] += ptol2( i, bb, ( r[ 0 ] + r[ 1 ] ) / 2, ( r[ 2 ] + r[ 3 ] ) / 2 );
                         }
                 }
             } );
@@ -766,8 +805,8 @@ struct Evaluator {
                     const T *bb = &bxs[ 4 * size_t( i ) ];
                     if( bb[ 0 ] == inf ) continue;
                     bool hit = false;
-                    for( int u = zof( bb[ 0 ] ); u <= zof( bb[ 1 ] ) && ! hit; ++u )
-                        for( int v = zof( bb[ 2 ] ); v <= zof( bb[ 3 ] ) && ! hit; ++v ) { const int z = zid( u, v ); hit = z >= 0 && tb.bad[ z ]; }
+                    for( int u = zofa( bb[ 0 ] ); u <= zofa( bb[ 1 ] ) && ! hit; ++u )
+                        for( int v = zofb( bb[ 2 ] ); v <= zofb( bb[ 3 ] ) && ! hit; ++v ) { const int z = zid( u, v ); hit = z >= 0 && tb.bad[ z ]; }
                     if( hit ) nx[ t ].push_back( i );
                 }
             } );
@@ -787,7 +826,7 @@ struct Evaluator {
                 T px[ C ], py[ C ], qx[ C ], qy[ C ], sv[ C ]; int pl[ C ], ql[ C ];
                 const int S = 2 * ek.RB + 1;
                 for( int q = q0; q < q1; ++q ) {
-                    const int i = xc[ q ], ii = pl1.row( i / N ) + i % N + 1;
+                    const int i = xc[ q ], ii = pl1.row( i / Nb ) + i % Nb + 1;
                     int n = K1::D;
                     for( int e = 0; e < K1::D; ++e ) {
                         px[ e ] = pl1.vx[ ( ( e + K1::D - 1 ) % K1::D ) * PP + ii ];
@@ -799,7 +838,7 @@ struct Evaluator {
                     p.exh = p.fin = p.glob = false; p.nm = nm1; p.R = std::sqrt( T( 2 ) );
                     if( inverted( px, py, K1::D, T1::dir_x, T1::dir_y ) ) { put( p, px, py, pl, 0 ); continue; }
                     for( int r = prev_off[ i ]; r < prev_off[ i + 1 ] && n; ++r ) {
-                        const int j = prev_nb[ r ], dx = j / N - i / N, dy = j % N - i % N;
+                        const int j = prev_nb[ r ], dx = j / Nb - i / Nb, dy = j % Nb - i % Nb;
                         if( std::abs( dx ) > ek.RB || std::abs( dy ) > ek.RB ) continue;
                         const int o = ek_idx[ size_t( dx + ek.RB ) * S + dy + ek.RB ];
                         const T fx = T( dx ), fy = T( dy ), cc = ( fx * fx + fy * fy + ( psi[ i ] - psi[ j ] ) ) / 2;
@@ -838,10 +877,10 @@ struct Evaluator {
                 T px[ K2::D ], py[ K2::D ]; int pl[ K2::D ];
                 for( int c = c0; c < c1; ++c ) {
                     const int *cl = cl2.data() + size_t( c ) * B, n = int( std::min<size_t>( B, cl2.size() - size_t( c ) * B ) );
-                    K2::cells_block( N, p2.data(), cl, n, area2.data(), nullptr, nullptr, &pl2 );
+                    K2::cells_block( g, p2.data(), cl, n, area2.data(), nullptr, nullptr, &pl2 );
                     const int PQ = pl2.plane();
                     for( int x = 0; x < n; ++x ) {
-                        const int i = cl[ x ], ii = pl2.row( i / N ) + i % N + 2;
+                        const int i = cl[ x ], ii = pl2.row( i / Nb ) + i % Nb + 2;
                         for( int e = 0; e < K2::D; ++e ) {
                             px[ e ] = pl2.vx[ ( ( e + K2::D - 1 ) % K2::D ) * PQ + ii ];
                             py[ e ] = pl2.vy[ ( ( e + K2::D - 1 ) % K2::D ) * PQ + ii ];
@@ -867,11 +906,11 @@ struct Evaluator {
         // certificate ); the tables check everything anyway
         if( zone_predict ) {
             std::vector<std::vector<int>> pt( par.nt );
-            par.slices( N, nn * 8, [&]( int a0, int a1, int t ) {
+            par.slices( Na, nn * 8, [&]( int a0, int a1, int t ) {
                 typename K1::CertTables ct;
                 for( int a = a0; a < a1; ++a ) {
                     K1::certify_row( pl1, ct, a, flag2.data(), T( 1e-9 ) );
-                    for( int b = 0; b < N; ++b ) if( flag2[ a * N + b ] ) pt[ t ].push_back( a * N + b );
+                    for( int b = 0; b < Nb; ++b ) if( flag2[ a * Nb + b ] ) pt[ t ].push_back( a * Nb + b );
                 }
             } );
             std::fill( flag2.begin(), flag2.end(), 0 );
@@ -886,19 +925,20 @@ struct Evaluator {
         // ---- round 0: the table of ring 1, by blocks of B cells of a row read from the planes ( contiguous ): their boxes, the
         // inverted ones ( empty for good: a polygon of 0 vertices ); a cell inside one zone adds its area, the others their pieces
         T s = T( zone0 );
-        int nzs = int( std::ceil( T( N ) / s ) );
+        Zg nzs = zone_grid( s );
         std::vector<char> emp( nn, 0 );
         Table tb;
         {
-            const int PP = pl1.plane(), nz2 = nzs * nzs;
+            const int PP = pl1.plane(), nz2 = nzs.a * nzs.b;
             std::vector<std::vector<T>> Et( par.nt );
-            auto zof = [&]( T x ) { return std::clamp( int( std::floor( ( x - lo ) / s ) ), 0, nzs - 1 ); };
-            par.slices( N, nn * 16, [&]( int a0, int a1, int t ) {
+            auto zofa = [&]( T x ) { return std::clamp( int( std::floor( ( x - lo ) / s ) ), 0, nzs.a - 1 ); };
+            auto zofb = [&]( T x ) { return std::clamp( int( std::floor( ( x - lo ) / s ) ), 0, nzs.b - 1 ); };
+            par.slices( Na, nn * 16, [&]( int a0, int a1, int t ) {
                 auto &E = Et[ t ];
                 E.assign( 2 * size_t( nz2 ), T( 0 ) );
                 for( int a = a0; a < a1; ++a )
-                    for( int b0 = 0; b0 < N; b0 += B ) {
-                        const int i0 = pl1.row( a ) + b0 + 1, n = std::min( B, N - b0 );
+                    for( int b0 = 0; b0 < Nb; b0 += B ) {
+                        const int i0 = pl1.row( a ) + b0 + 1, n = std::min( B, Nb - b0 );
                         alignas( 64 ) T x0[ B ], x1[ B ], y0[ B ], y1[ B ], sc[ B ];
                         alignas( 64 ) unsigned char inv[ B ];
                         #pragma omp simd
@@ -922,39 +962,39 @@ struct Evaluator {
                             for( int x = 0; x < B; ++x ) inv[ x ] |= tx * ( vx[ x ] - wx[ x ] ) + ty * ( vy[ x ] - wy[ x ] ) < -T( 1e-9 ) * sc[ x ];
                         }
                         for( int x = 0; x < n; ++x ) {
-                            const int b = b0 + x, i = a * N + b;
+                            const int b = b0 + x, i = a * Nb + b;
                             T *bb = &bxs[ 4 * size_t( i ) ];
                             if( slot[ i ] >= 0 ) {               // ( rebuilt in ring 2 )
                                 const Poly &p = polys[ slot[ i ] ];
                                 if( p.n < 3 ) { bb[ 0 ] = inf; continue; }
                                 bbox( p.x.data(), p.y.data(), p.n, i, bb );
-                                const int u0 = zof( bb[ 0 ] ), u1 = zof( bb[ 1 ] ), v0 = zof( bb[ 2 ] ), v1 = zof( bb[ 3 ] );
+                                const int u0 = zofa( bb[ 0 ] ), u1 = zofa( bb[ 1 ] ), v0 = zofb( bb[ 2 ] ), v1 = zofb( bb[ 3 ] );
                                 for( int u = u0; u <= u1; ++u )
                                     for( int v = v0; v <= v1; ++v ) {
-                                        const T r0 = lo + u * s, r1 = std::min( hi, lo + ( u + 1 ) * s ), r2 = lo + v * s, r3 = std::min( hi, lo + ( v + 1 ) * s );
-                                        const int z = u * nzs + v;
+                                        const T r0 = lo + u * s, r1 = std::min( hia, lo + ( u + 1 ) * s ), r2 = lo + v * s, r3 = std::min( hib, lo + ( v + 1 ) * s );
+                                        const int z = u * nzs.b + v;
                                         E[ 2 * z ] += u0 == u1 && v0 == v1 ? shoelace( p.x.data(), p.y.data(), p.n ) : rect_area( p.x.data(), p.y.data(), p.n, r0 - a, r1 - a, r2 - b, r3 - b );
-                                        E[ 2 * z + 1 ] += ( reach( bb, ( r0 + r1 ) / 2, ( r2 + r3 ) / 2 ) + s ) * s;
+                                        E[ 2 * z + 1 ] += ptol2( i, bb, ( r0 + r1 ) / 2, ( r2 + r3 ) / 2 );
                                     }
                                 continue;
                             }
                             bb[ 0 ] = x0[ x ] + a; bb[ 1 ] = x1[ x ] + a; bb[ 2 ] = y0[ x ] + b; bb[ 3 ] = y1[ x ] + b;
                             if( inv[ x ] ) { emp[ i ] = 1; continue; }
-                            const int u0 = zof( bb[ 0 ] ), u1 = zof( bb[ 1 ] ), v0 = zof( bb[ 2 ] ), v1 = zof( bb[ 3 ] );
+                            const int u0 = zofa( bb[ 0 ] ), u1 = zofa( bb[ 1 ] ), v0 = zofb( bb[ 2 ] ), v1 = zofb( bb[ 3 ] );
                             if( u0 == u1 && v0 == v1 ) {
-                                const int z = u0 * nzs + v0;
+                                const int z = u0 * nzs.b + v0;
                                 E[ 2 * z ] += area1[ i ];
-                                E[ 2 * z + 1 ] += ( reach( bb, lo + ( u0 + T( 0.5 ) ) * s, lo + ( v0 + T( 0.5 ) ) * s ) + s ) * s;
+                                E[ 2 * z + 1 ] += ptol2( i, bb, lo + ( u0 + T( 0.5 ) ) * s, lo + ( v0 + T( 0.5 ) ) * s );
                                 continue;
                             }
                             T px[ K1::D ], py[ K1::D ];
                             for( int e = 0; e < K1::D; ++e ) { px[ e ] = pl1.vx[ ( ( e + K1::D - 1 ) % K1::D ) * PP + i0 + x ]; py[ e ] = pl1.vy[ ( ( e + K1::D - 1 ) % K1::D ) * PP + i0 + x ]; }
                             for( int u = u0; u <= u1; ++u )
                                 for( int v = v0; v <= v1; ++v ) {
-                                    const T r0 = lo + u * s, r1 = std::min( hi, lo + ( u + 1 ) * s ), r2 = lo + v * s, r3 = std::min( hi, lo + ( v + 1 ) * s );
-                                    const int z = u * nzs + v;
+                                    const T r0 = lo + u * s, r1 = std::min( hia, lo + ( u + 1 ) * s ), r2 = lo + v * s, r3 = std::min( hib, lo + ( v + 1 ) * s );
+                                    const int z = u * nzs.b + v;
                                     E[ 2 * z ] += rect_area( px, py, K1::D, r0 - a, r1 - a, r2 - b, r3 - b );
-                                    E[ 2 * z + 1 ] += ( reach( bb, ( r0 + r1 ) / 2, ( r2 + r3 ) / 2 ) + s ) * s;
+                                    E[ 2 * z + 1 ] += ptol2( i, bb, ( r0 + r1 ) / 2, ( r2 + r3 ) / 2 );
                                 }
                         }
                     }
@@ -963,25 +1003,25 @@ struct Evaluator {
             for( auto &e : Et ) if( e.size() ) for( size_t z = 0; z < E.size(); ++z ) E[ z ] += e[ z ];
             tb.bad.assign( nz2, 0 );
             // ( a prefix sum of the bad zones: does a box meet one, in O( 1 ) )
-            std::vector<int> ps( size_t( nzs + 1 ) * ( nzs + 1 ), 0 );
-            for( int u = 0; u < nzs; ++u )
-                for( int v = 0; v < nzs; ++v ) {
-                    const int z = u * nzs + v;
-                    const T r0 = lo + u * s, r1 = std::min( hi, lo + ( u + 1 ) * s ), r2 = lo + v * s, r3 = std::min( hi, lo + ( v + 1 ) * s ), az = ( r1 - r0 ) * ( r3 - r2 );
+            std::vector<int> ps( size_t( nzs.a + 1 ) * ( nzs.b + 1 ), 0 );
+            for( int u = 0; u < nzs.a; ++u )
+                for( int v = 0; v < nzs.b; ++v ) {
+                    const int z = u * nzs.b + v;
+                    const T r0 = lo + u * s, r1 = std::min( hia, lo + ( u + 1 ) * s ), r2 = lo + v * s, r3 = std::min( hib, lo + ( v + 1 ) * s ), az = ( r1 - r0 ) * ( r3 - r2 );
                     tb.bad[ z ] = E[ 2 * z ] - az > ztol( az, E[ 2 * z + 1 ] );
                     tb.nb_bad += tb.bad[ z ];
-                    ps[ size_t( u + 1 ) * ( nzs + 1 ) + v + 1 ] = tb.bad[ z ] + ps[ size_t( u ) * ( nzs + 1 ) + v + 1 ] + ps[ size_t( u + 1 ) * ( nzs + 1 ) + v ] - ps[ size_t( u ) * ( nzs + 1 ) + v ];
+                    ps[ size_t( u + 1 ) * ( nzs.b + 1 ) + v + 1 ] = tb.bad[ z ] + ps[ size_t( u ) * ( nzs.b + 1 ) + v + 1 ] + ps[ size_t( u + 1 ) * ( nzs.b + 1 ) + v ] - ps[ size_t( u ) * ( nzs.b + 1 ) + v ];
                 }
             for( int i = 0; i < nn; ++i ) if( emp[ i ] ) { take( i ).n = 0; polys[ slot[ i ] ].exh = false; }
             if( tb.nb_bad ) {
                 std::vector<std::vector<int>> nx( par.nt );
-                par.slices( N, nn * 4, [&]( int a0, int a1, int t ) {
-                    for( int i = a0 * N; i < a1 * N; ++i ) {
+                par.slices( Na, nn * 4, [&]( int a0, int a1, int t ) {
+                    for( int i = a0 * Nb; i < a1 * Nb; ++i ) {
                         if( emp[ i ] ) continue;
                         const T *bb = &bxs[ 4 * size_t( i ) ];
                         if( bb[ 0 ] == inf ) continue;
-                        const int u0 = zof( bb[ 0 ] ), u1 = zof( bb[ 1 ] ) + 1, v0 = zof( bb[ 2 ] ), v1 = zof( bb[ 3 ] ) + 1;
-                        if( ps[ size_t( u1 ) * ( nzs + 1 ) + v1 ] - ps[ size_t( u0 ) * ( nzs + 1 ) + v1 ] - ps[ size_t( u1 ) * ( nzs + 1 ) + v0 ] + ps[ size_t( u0 ) * ( nzs + 1 ) + v0 ] ) nx[ t ].push_back( i );
+                        const int u0 = zofa( bb[ 0 ] ), u1 = zofa( bb[ 1 ] ) + 1, v0 = zofb( bb[ 2 ] ), v1 = zofb( bb[ 3 ] ) + 1;
+                        if( ps[ size_t( u1 ) * ( nzs.b + 1 ) + v1 ] - ps[ size_t( u0 ) * ( nzs.b + 1 ) + v1 ] - ps[ size_t( u1 ) * ( nzs.b + 1 ) + v0 ] + ps[ size_t( u0 ) * ( nzs.b + 1 ) + v0 ] ) nx[ t ].push_back( i );
                     }
                 } );
                 for( auto &x : nx ) tb.next.insert( tb.next.end(), x.begin(), x.end() );
@@ -993,7 +1033,7 @@ struct Evaluator {
 
         // ---- the next rounds
         std::vector<std::pair<int,int>> bad_uv;          // the bad zones of the last table, at side s
-        for( int z = 0; z < int( tb.bad.size() ); ++z ) if( tb.bad[ z ] ) bad_uv.push_back( { z / nzs, z % nzs } );
+        for( int z = 0; z < int( tb.bad.size() ); ++z ) if( tb.bad[ z ] ) bad_uv.push_back( { z / nzs.b, z % nzs.b } );
         bool padded = false;
         if( rebuild_tree && tb.nb_bad ) {
             // every cell of the bad zones to its exact cell, by the mipmap: the bad zones then hold exact cells only, no more table
@@ -1009,15 +1049,15 @@ struct Evaluator {
                     Poly &p = polys[ slot[ i ] ];
                     if( had[ q ] ) {
                         n = p.n; std::copy( p.x.begin(), p.x.end(), px ); std::copy( p.y.begin(), p.y.end(), py );
-                        for( int e = 0; e < n; ++e ) nb[ e ] = p.glob || p.pl[ e ] < 0 ? p.pl[ e ] : i + ek.ox[ p.pl[ e ] ] * N + ek.oy[ p.pl[ e ] ];
+                        for( int e = 0; e < n; ++e ) nb[ e ] = p.glob || p.pl[ e ] < 0 ? p.pl[ e ] : i + ek.ox[ p.pl[ e ] ] * Nb + ek.oy[ p.pl[ e ] ];
                     } else {
-                        const int ii = pl1.row( i / N ) + i % N + 1;
+                        const int ii = pl1.row( i / Nb ) + i % Nb + 1;
                         n = K1::D;
                         for( int e = 0; e < K1::D; ++e ) {
                             px[ e ] = pl1.vx[ ( ( e + K1::D - 1 ) % K1::D ) * PP + ii ];
                             py[ e ] = pl1.vy[ ( ( e + K1::D - 1 ) % K1::D ) * PP + ii ];
                             const int o = pl1.ow[ e * PP + ii ];
-                            nb[ e ] = o < 0 ? -1 : i + T1::off_x[ o ] * N + T1::off_y[ o ];
+                            nb[ e ] = o < 0 ? -1 : i + T1::off_x[ o ] * Nb + T1::off_y[ o ];
                         }
                     }
                     p.exh = n && ! tree_clip( i, psi, px, py, nb, n, 1 );   // ( every seed of the 3 x 3 stencil cut it already )
@@ -1049,7 +1089,7 @@ struct Evaluator {
                     if( use_tree && ! p.glob ) {             // ( from the ring-2 polygon, its neighbours made global )
                         n = p.n; std::copy( p.x.begin(), p.x.end(), px ); std::copy( p.y.begin(), p.y.end(), py );
                         int nb[ C ];
-                        for( int e = 0; e < n; ++e ) nb[ e ] = p.pl[ e ] < 0 ? -1 : i + ek.ox[ p.pl[ e ] ] * N + ek.oy[ p.pl[ e ] ];
+                        for( int e = 0; e < n; ++e ) nb[ e ] = p.pl[ e ] < 0 ? -1 : i + ek.ox[ p.pl[ e ] ] * Nb + ek.oy[ p.pl[ e ] ];
                         const int skip = p.R <= R2s * T( 1.0001 ) ? 2 : -1;
                         if( tree_clip( i, psi, px, py, nb, n, skip ) ) {
                             put( p, px, py, nb, n );
@@ -1064,7 +1104,7 @@ struct Evaluator {
                     if( ! last && use_reg && reg_clip( i, px, py, pl, n, p.nm, nm ) ) p.exh = false;
                     else {
                         n = p.n; std::copy( p.x.begin(), p.x.end(), px ); std::copy( p.y.begin(), p.y.end(), py ); std::copy( p.pl.begin(), p.pl.end(), pl );
-                        p.exh = ! ek.clip_range( N, pe.data(), last ? pmax : inf, i / N, i % N, px, py, pl, n, p.nm, nm );
+                        p.exh = ! ek.clip_range( g, pe.data(), last ? pmax : inf, i / Nb, i % Nb, px, py, pl, n, p.nm, nm );
                     }
                     put( p, px, py, pl, n );
                     p.nm = last ? int( ek.ox.size() ) : nm; p.R = R; p.fin = last;
@@ -1082,12 +1122,12 @@ struct Evaluator {
                 for( int cu = 0; cu <= int( split ); ++cu )
                     for( int cv = 0; cv <= int( split ); ++cv ) {
                         const int uu = split ? 2 * u + cu : u, vv = split ? 2 * v + cv : v;
-                        if( lo + uu * ( split ? s / 2 : s ) >= hi || lo + vv * ( split ? s / 2 : s ) >= hi ) continue;
+                        if( lo + uu * ( split ? s / 2 : s ) >= hia || lo + vv * ( split ? s / 2 : s ) >= hib ) continue;
                         zs.push_back( { uu, vv } );
                     }
-            if( split ) { s /= 2; nzs = int( std::ceil( T( N ) / s ) ); }
-            zgrid.assign( size_t( nzs ) * nzs, -1 );     // ( the zones of the table, by their place in the grid of side s )
-            for( int z = 0; z < int( zs.size() ); ++z ) zgrid[ size_t( zs[ z ].first ) * nzs + zs[ z ].second ] = z;
+            if( split ) { s /= 2; nzs = zone_grid( s ); }
+            zgrid.assign( size_t( nzs.a ) * nzs.b, -1 );     // ( the zones of the table, by their place in the grid of side s )
+            for( int z = 0; z < int( zs.size() ); ++z ) zgrid[ size_t( zs[ z ].first ) * nzs.b + zs[ z ].second ] = z;
             auto rebuilt = [&]( int i, T *px, T *py, T &ar ) {
                 const Poly &p = polys[ slot[ i ] ];
                 std::copy( p.x.begin(), p.x.end(), px ); std::copy( p.y.begin(), p.y.end(), py );
@@ -1095,7 +1135,7 @@ struct Evaluator {
                 return p.n;
             };
             tb = table( s, nzs, cells, int( zs.size() ),
-                        [&]( int u, int v ) { return zgrid[ size_t( u ) * nzs + v ]; },
+                        [&]( int u, int v ) { return zgrid[ size_t( u ) * nzs.b + v ]; },
                         [&]( int z, int &u, int &v ) { u = zs[ z ].first; v = zs[ z ].second; }, rebuilt );
             round_cells.push_back( int( cells.size() ) ); round_bad.push_back( tb.nb_bad );
             bad_uv.clear();
@@ -1104,6 +1144,7 @@ struct Evaluator {
         }
         n_flag1 = nb_polys;
         for( int q = 0; q < nb_polys; ++q ) n_exact += polys[ q ].fin;
+        count_zone_call();
 
         // the cuts past ring 1, for the next call ( the cells of ring 1 have none )
         if( use_prev ) {
@@ -1114,8 +1155,8 @@ struct Evaluator {
                 const Poly &p = polys[ slot[ i ] ];
                 for( int e = 0; e < p.n; ++e ) {
                     if( p.pl[ e ] < 0 ) continue;
-                    const int j = p.glob ? p.pl[ e ] : i + ek.ox[ p.pl[ e ] ] * N + ek.oy[ p.pl[ e ] ];
-                    if( std::abs( j / N - i / N ) > 1 || std::abs( j % N - i % N ) > 1 ) pj.push_back( { i, j } );
+                    const int j = p.glob ? p.pl[ e ] : i + ek.ox[ p.pl[ e ] ] * Nb + ek.oy[ p.pl[ e ] ];
+                    if( std::abs( j / Nb - i / Nb ) > 1 || std::abs( j % Nb - i % Nb ) > 1 ) pj.push_back( { i, j } );
                 }
             }
             std::sort( pj.begin(), pj.end() );
@@ -1129,19 +1170,19 @@ struct Evaluator {
     void geometry_cert( const std::vector<T> &psi ) {
         ensure_planes();
         const T tol = 1e-9;
-        const SI nn = SI( N ) * N;
+        const SI nn = SI( Na ) * Nb;
         // ring 1 on every cell, then its certificate ( a row needs the rows a - 1 .. a + 1: two launches )
         pad( 1, psi, p1 );
-        par.slices( N, nn * 16, [&]( int a0, int a1, int t ) {
+        par.slices( Na, nn * 16, [&]( int a0, int a1, int t ) {
             auto &rb = row_th[ t ];
-            rb.resize( size_t( N ) * ( 1 + 2 * K1::D ) );
-            T *area = rb.data(), *hess = area + N;
-            signed char *own = reinterpret_cast<signed char *>( hess + N * K1::D );
+            rb.resize( size_t( Nb ) * ( 1 + 2 * K1::D ) );
+            T *area = rb.data(), *hess = area + Nb;
+            signed char *own = reinterpret_cast<signed char *>( hess + Nb * K1::D );
             for( int a = a0; a < a1; ++a )
-                for( int b0 = 0; b0 < N; b0 += B )
-                    K1::row_block( N, p1.data(), a, b0, B, area, hess, own, nullptr, &pl1 );
+                for( int b0 = 0; b0 < Nb; b0 += B )
+                    K1::row_block( g, p1.data(), a, b0, std::min( B, Nb - b0 ), area, hess, own, nullptr, &pl1 );
         } );
-        n_flag1 = par.template sum<int>( N, nn * 8, [&]( int a0, int a1 ) {
+        n_flag1 = par.template sum<int>( Na, nn * 8, [&]( int a0, int a1 ) {
             typename K1::CertTables ct;
             int c = 0;
             for( int a = a0; a < a1; ++a ) c += K1::certify_row( pl1, ct, a, flag1.data(), tol );
@@ -1153,19 +1194,19 @@ struct Evaluator {
         if( n_flag1 ) {
             pad( 2, psi, p2 );
             list1.clear();
-            for( int i = 0; i < N * N; ++i ) if( flag1[ i ] ) list1.push_back( i );
+            for( int i = 0; i < Na * Nb; ++i ) if( flag1[ i ] ) list1.push_back( i );
             const int nc = int( ( list1.size() + B - 1 ) / B );
             par.slices( nc, SI( list1.size() ) * 64, [&]( int c0, int c1, int ) {
                 for( int c = c0; c < c1; ++c )
-                    K2::cells_block( N, p2.data(), list1.data() + c * B, int( std::min<size_t>( B, list1.size() - c * B ) ), nullptr, nullptr, nullptr, &pl2 );
+                    K2::cells_block( g, p2.data(), list1.data() + c * B, int( std::min<size_t>( B, list1.size() - c * B ) ), nullptr, nullptr, nullptr, &pl2 );
             } );
             for( int i : list1 )
                 for( int da = -1; da <= 1; ++da )
                     for( int db = -1; db <= 1; ++db ) {
-                        const int a = i / N + da, b = i % N + db;
-                        if( a < 0 || a >= N || b < 0 || b >= N || mark[ a * N + b ] ) continue;
-                        mark[ a * N + b ] = 1;
-                        check.push_back( a * N + b );
+                        const int a = i / Nb + da, b = i % Nb + db;
+                        if( a < 0 || a >= Na || b < 0 || b >= Nb || mark[ a * Nb + b ] ) continue;
+                        mark[ a * Nb + b ] = 1;
+                        check.push_back( a * Nb + b );
                     }
             n_exact = par.template sum<int>( int( check.size() ), SI( check.size() ) * 32, [&]( int q0, int q1 ) {
                 int c = 0;
@@ -1185,18 +1226,18 @@ struct Evaluator {
     /// ( `p1` ), 2.. the seeds within sqrt( 2 ) 2^( lv - 1 ), 255 the exact clipping with psi_max ( `pe`, `pmax` )
     int level_polygon( int i, int lv, T *px, T *py, int *nbr, bool &exh ) const {
         int pl[ ExactKernel<T>::C ], n;
-        const int a = i / N, b = i % N;
+        const int a = i / Nb, b = i % Nb;
         if( lv <= 1 ) {
-            ek1.clip( N, p1.data(), std::numeric_limits<T>::infinity(), a, b, px, py, pl, n, 8 );
-            for( int e = 0; e < n; ++e ) nbr[ e ] = pl[ e ] < 0 ? -1 : i + ek1.ox[ pl[ e ] ] * N + ek1.oy[ pl[ e ] ];
+            ek1.clip( g, p1.data(), std::numeric_limits<T>::infinity(), a, b, px, py, pl, n, 8 );
+            for( int e = 0; e < n; ++e ) nbr[ e ] = pl[ e ] < 0 ? -1 : i + ek1.ox[ pl[ e ] ] * Nb + ek1.oy[ pl[ e ] ];
             return n;
         }
         const bool last = lv == 255;
         const int nm = last ? -1 : ek.nb_within( std::sqrt( T( 2 ) ) * T( 1 << std::min( lv - 1, 20 ) ) );
         // ( from the ring-1 cell: its 8 cuts are the first 8 offsets of `ek` too, both sorted by distance the same way )
-        ek1.clip( N, p1.data(), std::numeric_limits<T>::infinity(), a, b, px, py, pl, n, 8 );
-        if( ! ek.clip_range( N, pe.data(), last ? pmax : std::numeric_limits<T>::infinity(), a, b, px, py, pl, n, 8, nm ) ) exh = true;
-        for( int e = 0; e < n; ++e ) nbr[ e ] = pl[ e ] < 0 ? -1 : i + ek.ox[ pl[ e ] ] * N + ek.oy[ pl[ e ] ];
+        ek1.clip( g, p1.data(), std::numeric_limits<T>::infinity(), a, b, px, py, pl, n, 8 );
+        if( ! ek.clip_range( g, pe.data(), last ? pmax : std::numeric_limits<T>::infinity(), a, b, px, py, pl, n, 8, nm ) ) exh = true;
+        for( int e = 0; e < n; ++e ) nbr[ e ] = pl[ e ] < 0 ? -1 : i + ek.ox[ pl[ e ] ] * Nb + ek.oy[ pl[ e ] ];
         return n;
     }
     int next_level( int lv ) const {
@@ -1211,9 +1252,9 @@ struct Evaluator {
     /// until no zone is bad. What a cell keeps: its level and its box.
     void run_zones( const std::vector<T> &psi ) {
         const double t0 = now_ms();
-        const SI nn = SI( N ) * N;
+        const SI nn = SI( Na ) * Nb;
         constexpr int C = ExactKernel<T>::C;
-        const T inf = std::numeric_limits<T>::infinity(), lo = T( -0.5 ), hi = T( N ) - T( 0.5 );
+        const T inf = std::numeric_limits<T>::infinity(), lo = T( -0.5 ), hia = T( g.ha ) - T( 0.5 ), hib = T( g.hb ) - T( 0.5 );
         pad( 1, psi, p1 );
         if( zone_predict || zone_all2 || k1_reg ) pad( 2, psi, p2 );
         // ( the previous call's levels, the prediction of this one )
@@ -1232,9 +1273,9 @@ struct Evaluator {
         double tz = now_ms();
         auto lap = [&]( int k ) { const double t = now_ms(); t_zone[ k ] += t - tz; tz = t; };
         const T sn = T( 1e-13 );                         // ( a cell past a zone line by rounding only is in one zone, see the card's )
-        auto ztol = [&]( T az, T sr ) { return T( zone_tol_c ) * ( az + sr ); };
-        const int tform = zone_tol_form;
-        auto cbound = [&]( T dm, T pa, T w, T h, T s ) { return tform == 0 ? ( dm + pa + s ) * s : ( dm + pa + 1 ) * ( w + h + 1 ); };
+        // ( the tolerance of a zone from the squares of those of its pieces, `ZoneCertificate.h` )
+        auto ztol = [&]( T az, T st2 ) { return T( zone_tolerance<2>( st2, az, zone_area_c( true ) ) ); };
+        auto ptol2 = [&]( T dm, T pa, T w, T h ) { const T t = zone_piece_tol<T>( dm + pa, w + h, T( 1 ) ); return t * t; };
         auto put_box = [&]( int i, const T *bb ) {
             // ( rounded outward by more than one float ulp, no libm call; the same in the SIMD scatter of ring 1 )
             float *z = &zbx[ 4 * size_t( i ) ];
@@ -1248,15 +1289,16 @@ struct Evaluator {
         // ( absolute box bb ); `zone_psi_tol`: |psi_i| instead, the former scale
         auto seed_reach = [&]( int i, const T *bb ) -> T {
             if( zone_psi_tol ) return std::abs( psi[ i ] );
-            const T a = T( i / N ), b = T( i % N );
+            const T a = T( i / Nb ), b = T( i % Nb );
             return std::max( std::max( std::abs( bb[ 0 ] - a ), std::abs( bb[ 1 ] - a ) ), std::max( std::abs( bb[ 2 ] - b ), std::abs( bb[ 3 ] - b ) ) );
         };
         // the pieces of a polygon cell ( absolute box bb ) in the zones of side s that `in( u, v )` counts
-        auto pieces = [&]( int i, const T *px, const T *py, int n, T ar, const T *bb, T s, int nzs, auto &&in, std::vector<T> &E ) {
-            auto zof = [&]( T x ) { return std::clamp( int( std::floor( ( x - lo ) / s ) ), 0, nzs - 1 ); };
-            const int a = i / N, b = i % N;
+        auto pieces = [&]( int i, const T *px, const T *py, int n, T ar, const T *bb, T s, Zg nzs, auto &&in, std::vector<T> &E ) {
+            auto zofa = [&]( T x ) { return std::clamp( int( std::floor( ( x - lo ) / s ) ), 0, nzs.a - 1 ); };
+            auto zofb = [&]( T x ) { return std::clamp( int( std::floor( ( x - lo ) / s ) ), 0, nzs.b - 1 ); };
+            const int a = i / Nb, b = i % Nb;
             const T pa = seed_reach( i, bb );            // ( see `zone_psi_tol` )
-            const int u0 = zof( bb[ 0 ] + sn ), u1 = zof( bb[ 1 ] - sn ), v0 = zof( bb[ 2 ] + sn ), v1 = zof( bb[ 3 ] - sn );
+            const int u0 = zofa( bb[ 0 ] + sn ), u1 = zofa( bb[ 1 ] - sn ), v0 = zofb( bb[ 2 ] + sn ), v1 = zofb( bb[ 3 ] - sn );
             // ( over 2 x 2 zones at most: the pieces by differences of the parts in x <= X, y <= Y, X and Y the lines between them )
             const bool one = u0 == u1 && v0 == v1, small = ! one && u1 - u0 <= 1 && v1 - v0 <= 1;
             T AL = 0, AB = 0, ALB = 0;
@@ -1264,8 +1306,8 @@ struct Evaluator {
             for( int u = u0; u <= u1; ++u )
                 for( int v = v0; v <= v1; ++v ) {
                     if( ! in( u, v ) ) continue;
-                    const T r0 = lo + u * s, r1 = std::min( hi, lo + ( u + 1 ) * s ), r2 = lo + v * s, r3 = std::min( hi, lo + ( v + 1 ) * s );
-                    const size_t z = size_t( u ) * nzs + v;
+                    const T r0 = lo + u * s, r1 = std::min( hia, lo + ( u + 1 ) * s ), r2 = lo + v * s, r3 = std::min( hib, lo + ( v + 1 ) * s );
+                    const size_t z = size_t( u ) * nzs.b + v;
                     T pc;
                     if( one ) pc = ar;
                     else if( small ) {
@@ -1277,7 +1319,7 @@ struct Evaluator {
                         pc = rect_area( px, py, n, r0 - a, r1 - a, r2 - b, r3 - b );
                     E[ 2 * z ] += pc;
                     const T cx = ( r0 + r1 ) / 2, cy = ( r2 + r3 ) / 2;
-                    E[ 2 * z + 1 ] += cbound( std::max( std::max( std::abs( bb[ 0 ] - cx ), std::abs( bb[ 1 ] - cx ) ), std::max( std::abs( bb[ 2 ] - cy ), std::abs( bb[ 3 ] - cy ) ) ), pa, bb[ 1 ] - bb[ 0 ], bb[ 3 ] - bb[ 2 ], s );
+                    E[ 2 * z + 1 ] += ptol2( std::max( std::max( std::abs( bb[ 0 ] - cx ), std::abs( bb[ 1 ] - cx ) ), std::max( std::abs( bb[ 2 ] - cy ), std::abs( bb[ 3 ] - cy ) ) ), pa, bb[ 1 ] - bb[ 0 ], bb[ 3 ] - bb[ 2 ] );
                 }
         };
         // a polygon cell integrated ( its faces out of ring 1 tagged with its level ) and added to a table
@@ -1285,13 +1327,13 @@ struct Evaluator {
             T face[ C ];
             clear_faces( i );
             if( n < 3 ) { mass[ i ] = 0; return; }
-            integ[ t ].polygon( n, px, py, T( i / N ), T( i % N ), mass[ i ], face );
+            integ[ t ].polygon( n, px, py, T( i / Nb ), T( i % Nb ), mass[ i ], face );
             for( int e = 0; e < n; ++e ) {
                 const int j = nbr[ e ];
                 if( j < 0 || face[ e ] == 0 ) continue;
-                const T w = face[ e ] / ( 2 * std::hypot( T( j / N - i / N ), T( j % N - i % N ) ) );
-                const int k = dir1( j / N - i / N, j % N - i % N );
-                if( k >= 0 ) W[ k * P1 * P1 + ( i / N + 1 ) * P1 + i % N + 1 ] = w;
+                const T w = face[ e ] / ( 2 * std::hypot( T( j / Nb - i / Nb ), T( j % Nb - i % Nb ) ) );
+                const int k = dir1( j / Nb - i / Nb, j % Nb - i % Nb );
+                if( k >= 0 ) W[ k * PP1 + ( i / Nb + 1 ) * P1 + i % Nb + 1 ] = w;
                 else ex_th[ t ].push_back( { i, j, w, ( unsigned char ) lv } );
             }
         };
@@ -1303,14 +1345,14 @@ struct Evaluator {
                 ar += px[ e ] * py[ f ] - py[ e ] * px[ f ];
             }
             ar /= 2;
-            bb[ 0 ] += i / N; bb[ 1 ] += i / N; bb[ 2 ] += i % N; bb[ 3 ] += i % N;
+            bb[ 0 ] += i / Nb; bb[ 1 ] += i / Nb; bb[ 2 ] += i % Nb; bb[ 3 ] += i % Nb;
         };
 
         // THE SCATTER OF A RING-2 BLOCK ( cells anywhere in the grid, B at a time ), in asimd per vector of W cells: the inverted
         // cells, the box, the faces that are not 0 ( bit masks ); then one by one, without the polygon: the mass, the faces ( ring-1
         // neighbours into W, the others into the extras ), the float box, the sums into the table when the box is in one zone ( the
         // polygon only for the bad cells and the boxes over several zones )
-        auto ring2_scatter = [&]( int t, const int *cl, int n, T s, int nzs, std::vector<T> &E, const T ( &vx )[ K2::D ][ B ], const T ( &vy )[ K2::D ][ B ],
+        auto ring2_scatter = [&]( int t, const int *cl, int n, T s, Zg nzs, std::vector<T> &E, const T ( &vx )[ K2::D ][ B ], const T ( &vy )[ K2::D ][ B ],
                                   const signed char ( &own )[ K2::D ][ B ], const T ( &face )[ K2::D ][ B ], const T *ms, const T *ar, const unsigned char *bad,
                                   const T *sa, const T *sb, unsigned long long emp ) {
             constexpr int D2 = K2::D;
@@ -1345,7 +1387,8 @@ struct Evaluator {
                 ( x0 + a ).store_aligned( bx[ 0 ] + o ); ( x1 + a ).store_aligned( bx[ 1 ] + o );
                 ( y0 + b ).store_aligned( bx[ 2 ] + o ); ( y1 + b ).store_aligned( bx[ 3 ] + o );
             }
-            auto zof = [&]( T x ) { return std::clamp( int( std::floor( ( x - lo ) / s ) ), 0, nzs - 1 ); };
+            auto zofa = [&]( T x ) { return std::clamp( int( std::floor( ( x - lo ) / s ) ), 0, nzs.a - 1 ); };
+            auto zofb = [&]( T x ) { return std::clamp( int( std::floor( ( x - lo ) / s ) ), 0, nzs.b - 1 ); };
             for( int x = 0; x < n; ++x ) {
                 const int i = cl[ x ];
                 lvl[ i ] = 2;
@@ -1356,30 +1399,30 @@ struct Evaluator {
                 if( bad[ x ] ) {
                     int nbr[ D2 ];
                     poly();
-                    for( int e = 0; e < D2; ++e ) { const int o = own[ e ][ x ]; nbr[ e ] = o < 0 ? -1 : i + T2::off_x[ o ] * N + T2::off_y[ o ]; }
+                    for( int e = 0; e < D2; ++e ) { const int o = own[ e ][ x ]; nbr[ e ] = o < 0 ? -1 : i + T2::off_x[ o ] * Nb + T2::off_y[ o ]; }
                     integrate_poly( t, i, px, py, nbr, D2, 2 );
                 } else {
                     mass[ i ] = ms[ x ];
-                    T *wi = W.data() + ( i / N + 1 ) * P1 + i % N + 1;
-                    for( int k = 0; k < 8; ++k ) wi[ k * P1 * P1 ] = 0;
+                    T *wi = W.data() + ( i / Nb + 1 ) * P1 + i % Nb + 1;
+                    for( int k = 0; k < 8; ++k ) wi[ k * PP1 ] = 0;
                     for( unsigned m = fm[ x ]; m; m &= m - 1 ) {
                         const int e = std::countr_zero( m ), o = own[ e ][ x ];
                         if( o < 0 ) continue;
                         const T w = face[ e ][ x ] * T( 0.5 ) * T( T2::dir_inv_norm[ e ] ) / T( T2::off_m[ o ] );
-                        if( k1o[ o ] >= 0 ) wi[ k1o[ o ] * P1 * P1 ] = w;
-                        else ex_th[ t ].push_back( { i, i + T2::off_x[ o ] * N + T2::off_y[ o ], w, ( unsigned char ) 2 } );
+                        if( k1o[ o ] >= 0 ) wi[ k1o[ o ] * PP1 ] = w;
+                        else ex_th[ t ].push_back( { i, i + T2::off_x[ o ] * Nb + T2::off_y[ o ], w, ( unsigned char ) 2 } );
                     }
                 }
                 const T bb[ 4 ] = { bx[ 0 ][ x ], bx[ 1 ][ x ], bx[ 2 ][ x ], bx[ 3 ][ x ] };
                 put_box( i, bb );
                 // the table: one zone at once ( as `pieces` ), else the pieces
-                const int u0 = zof( bb[ 0 ] + sn ), u1 = zof( bb[ 1 ] - sn ), v0 = zof( bb[ 2 ] + sn ), v1 = zof( bb[ 3 ] - sn );
+                const int u0 = zofa( bb[ 0 ] + sn ), u1 = zofa( bb[ 1 ] - sn ), v0 = zofb( bb[ 2 ] + sn ), v1 = zofb( bb[ 3 ] - sn );
                 if( u0 == u1 && v0 == v1 ) {
-                    const T r0 = lo + u0 * s, r1 = std::min( hi, lo + ( u0 + 1 ) * s ), r2 = lo + v0 * s, r3 = std::min( hi, lo + ( v0 + 1 ) * s );
-                    const size_t z = size_t( u0 ) * nzs + v0;
+                    const T r0 = lo + u0 * s, r1 = std::min( hia, lo + ( u0 + 1 ) * s ), r2 = lo + v0 * s, r3 = std::min( hib, lo + ( v0 + 1 ) * s );
+                    const size_t z = size_t( u0 ) * nzs.b + v0;
                     const T cx = ( r0 + r1 ) / 2, cy = ( r2 + r3 ) / 2;
                     E[ 2 * z ] += ar[ x ];
-                    E[ 2 * z + 1 ] += cbound( std::max( std::max( std::abs( bb[ 0 ] - cx ), std::abs( bb[ 1 ] - cx ) ), std::max( std::abs( bb[ 2 ] - cy ), std::abs( bb[ 3 ] - cy ) ) ), seed_reach( i, bb ), bb[ 1 ] - bb[ 0 ], bb[ 3 ] - bb[ 2 ], s );
+                    E[ 2 * z + 1 ] += ptol2( std::max( std::max( std::abs( bb[ 0 ] - cx ), std::abs( bb[ 1 ] - cx ) ), std::max( std::abs( bb[ 2 ] - cy ), std::abs( bb[ 3 ] - cy ) ) ), seed_reach( i, bb ), bb[ 1 ] - bb[ 0 ], bb[ 3 ] - bb[ 2 ] );
                 } else {
                     poly();
                     pieces( i, px, py, D2, ar[ x ], bb, s, nzs, []( int, int ) { return true; }, E );
@@ -1389,21 +1432,21 @@ struct Evaluator {
 
         // the predicted cells, B at a time: ring 2 in SIMD ( `K2::cells_verts`, nothing stored ), integrated in SIMD, into a table
         // ( `pd`: the cells with their ring-1 polygon, ring 2 by clipping, `Ring2Clip` )
-        auto ring2_block = [&]( int t, const int *cl, int n, T s, int nzs, std::vector<T> &E, const typename C2::Pending *pd = nullptr ) {
+        auto ring2_block = [&]( int t, const int *cl, int n, T s, Zg nzs, std::vector<T> &E, const typename C2::Pending *pd = nullptr ) {
             constexpr int D2 = K2::D;
             alignas( 64 ) T vx[ D2 ][ B ], vy[ D2 ][ B ], face[ D2 ][ B ], ms[ B ], ar[ B ], sa[ B ], sb[ B ];
             alignas( 64 ) signed char own[ D2 ][ B ];
             alignas( 64 ) unsigned char bad[ B ] = {};
             double tc = kern_timing ? now_ms() : 0;
             unsigned long long emp = 0;
-            if( pd ) { cl = pd->cl; n = pd->n; C2::cells_verts( N, p2.data(), *pd, vx, vy, own, ar, emp ); }
-            else if( k2_reg && k2_span == 4 ) R2::cells_verts( N, p2.data(), cl, n, vx, vy, own, ar );
-            else if( k2_reg && k2_span == 5 ) R2s5::cells_verts( N, p2.data(), cl, n, vx, vy, own, ar );
-            else if( k2_reg && k2_span == 6 ) R2s6::cells_verts( N, p2.data(), cl, n, vx, vy, own, ar );
-            else if( k2_reg ) R2f::cells_verts( N, p2.data(), cl, n, vx, vy, own, ar );
-            else K2::cells_verts( N, p2.data(), cl, n, vx, vy, own, ar );
+            if( pd ) { cl = pd->cl; n = pd->n; C2::cells_verts( g, p2.data(), *pd, vx, vy, own, ar, emp ); }
+            else if( k2_reg && k2_span == 4 ) R2::cells_verts( g, p2.data(), cl, n, vx, vy, own, ar );
+            else if( k2_reg && k2_span == 5 ) R2s5::cells_verts( g, p2.data(), cl, n, vx, vy, own, ar );
+            else if( k2_reg && k2_span == 6 ) R2s6::cells_verts( g, p2.data(), cl, n, vx, vy, own, ar );
+            else if( k2_reg ) R2f::cells_verts( g, p2.data(), cl, n, vx, vy, own, ar );
+            else K2::cells_verts( g, p2.data(), cl, n, vx, vy, own, ar );
             tk( 4, tc );
-            for( int x = 0; x < B; ++x ) { const int i = cl[ x < n ? x : n - 1 ]; sa[ x ] = i / N; sb[ x ] = i % N; }
+            for( int x = 0; x < B; ++x ) { const int i = cl[ x < n ? x : n - 1 ]; sa[ x ] = i / Nb; sb[ x ] = i % Nb; }
             if constexpr ( Integ::has_simd ) integ[ t ].template cells<D2,B>( vx, vy, sa, sb, ms, face, bad );
             else for( int x = 0; x < B; ++x ) bad[ x ] = 1;
             tk( 5, tc );
@@ -1422,7 +1465,7 @@ struct Evaluator {
                     px[ e ] = vx[ ( e + D2 - 1 ) % D2 ][ x ]; py[ e ] = vy[ ( e + D2 - 1 ) % D2 ][ x ];
                     sc = std::max( sc, std::abs( px[ e ] ) + std::abs( py[ e ] ) );
                     const int o = own[ e ][ x ];
-                    nbr[ e ] = o < 0 ? -1 : i + T2::off_x[ o ] * N + T2::off_y[ o ];
+                    nbr[ e ] = o < 0 ? -1 : i + T2::off_x[ o ] * Nb + T2::off_y[ o ];
                 }
                 bool inv = false;
                 for( int e = 0; e < D2; ++e ) { const int f = e + 1 == D2 ? 0 : e + 1; inv |= -T( T2::dir_y[ e ] ) * ( px[ f ] - px[ e ] ) + T( T2::dir_x[ e ] ) * ( py[ f ] - py[ e ] ) < -T( 1e-9 ) * sc; }
@@ -1436,7 +1479,7 @@ struct Evaluator {
                         if( o < 0 || face[ e ][ x ] == 0 ) continue;
                         const T w = face[ e ][ x ] * T( 0.5 ) * T( T2::dir_inv_norm[ e ] ) / T( T2::off_m[ o ] );
                         const int k = dir1( T2::off_x[ o ], T2::off_y[ o ] );
-                        if( k >= 0 ) W[ k * P1 * P1 + ( i / N + 1 ) * P1 + i % N + 1 ] = w;
+                        if( k >= 0 ) W[ k * PP1 + ( i / Nb + 1 ) * P1 + i % Nb + 1 ] = w;
                         else ex_th[ t ].push_back( { i, nbr[ e ], w, ( unsigned char ) 2 } );
                     }
                 }
@@ -1456,28 +1499,28 @@ struct Evaluator {
         // several zones
         auto scatter_reg = [&]( int t, int a, int b0, const typename R1::Ext &rex, const T ( &vx )[ 8 ][ B ], const T ( &vy )[ 8 ][ B ],
                                 const unsigned long long ( &fok )[ 8 ], const T *ra, const T *ms, const T ( &face )[ 8 ][ B ], const unsigned char *bad,
-                                T s, int nzs, std::vector<T> &E, std::vector<int> &fl, int *pr, int &npr, typename C2::Pending &pd ) {
+                                T s, Zg nzs, std::vector<T> &E, std::vector<int> &fl, int *pr, int &npr, typename C2::Pending &pd ) {
             using V = typename R1::V;
             using U = unsigned long long;
             constexpr int VW = R1::W;
             constexpr U lanes = VW == 64 ? ~0ull : ( 1ull << VW ) - 1;
-            const V zero( T( 0 ) ), vs( s ), vsn( sn );
+            const V zero( T( 0 ) ), vsn( sn );
             auto vabs = [&]( const V &x ) { return asimd::max( x, zero - x ); };
             // the zone of the row: [ xlo, xhi ) for the box, its centre cx ( `pieces`' bound )
             const int u = a / zone0;
-            const T r0 = lo + u * s, r1 = std::min( hi, lo + ( u + 1 ) * s );
-            const V xlo( u > 0 ? r0 - sn : -inf ), xhi( u + 1 < nzs ? lo + ( u + 1 ) * s + sn : inf ), cx( ( r0 + r1 ) / 2 );
-            const T *ps = psi.data() + size_t( a ) * N + b0;
+            const T r0 = lo + u * s, r1 = std::min( hia, lo + ( u + 1 ) * s );
+            const V xlo( u > 0 ? r0 - sn : -inf ), xhi( u + 1 < nzs.a ? lo + ( u + 1 ) * s + sn : inf ), cx( ( r0 + r1 ) / 2 );
+            const T *ps = psi.data() + size_t( a ) * Nb + b0;
             T *wr = W.data() + ( a + 1 ) * P1 + b0 + 1;
-            T *mr = mass.data() + size_t( a ) * N + b0;
-            float *zr = zbx.data() + 4 * ( size_t( a ) * N + b0 );
+            T *mr = mass.data() + size_t( a ) * Nb + b0;
+            float *zr = zbx.data() + 4 * ( size_t( a ) * Nb + b0 );
             const U thrown = rex.inv | rex.cut2;
             U one = 0;
             alignas( 64 ) T ze[ B ];
             for( int j = 0; j < B / VW; ++j ) {
                 const int o = j * VW, v = ( b0 + o ) / zone0;
-                const T q0 = lo + v * s, q1 = std::min( hi, lo + ( v + 1 ) * s );
-                const V ylo( v > 0 ? q0 - sn : -inf ), yhi( v + 1 < nzs ? lo + ( v + 1 ) * s + sn : inf ), cy( ( q0 + q1 ) / 2 );
+                const T q0 = lo + v * s, q1 = std::min( hib, lo + ( v + 1 ) * s );
+                const V ylo( v > 0 ? q0 - sn : -inf ), yhi( v + 1 < nzs.b ? lo + ( v + 1 ) * s + sn : inf ), cy( ( q0 + q1 ) / 2 );
                 const V z0 = V::load_aligned( rex.zb[ 0 ] + o ), z1 = V::load_aligned( rex.zb[ 1 ] + o );
                 const V z2 = V::load_aligned( rex.zb[ 2 ] + o ), z3 = V::load_aligned( rex.zb[ 3 ] + o );
                 // in the zone of the seed ( `pieces`: floor( ( lo_box + sn - lo ) / s ) == u, ... )
@@ -1487,10 +1530,10 @@ struct Evaluator {
                 const V dm = asimd::max( asimd::max( vabs( z0 - cx ), vabs( z1 - cx ) ), asimd::max( vabs( z2 - cy ), vabs( z3 - cy ) ) );
                 const V sb = V::iota( T( b0 + o ) ), sa = V( T( a ) );
                 const V pv = zone_psi_tol ? vabs( V::load_unaligned( ps + o ) ) : asimd::max( asimd::max( vabs( z0 - sa ), vabs( z1 - sa ) ), asimd::max( vabs( z2 - sb ), vabs( z3 - sb ) ) );
-                const V zv = tform == 0 ? ( dm + pv + vs ) * vs : ( dm + pv + V( T( 1 ) ) ) * ( ( z1 - z0 ) + ( z3 - z2 ) + V( T( 1 ) ) );
+                const V tv = zone_piece_tol<V>( dm + pv, ( z1 - z0 ) + ( z3 - z2 ), V( T( 1 ) ) ), zv = tv * tv;
                 const V rv = V::load_aligned( ra + o );
                 const U g = on & ~( thrown >> o ) & lanes;
-                const size_t zz = size_t( u ) * nzs + v;
+                const size_t zz = size_t( u ) * nzs.b + v;
                 if( g == lanes ) { E[ 2 * zz ] += rv.sum(); E[ 2 * zz + 1 ] += zv.sum(); }
                 else if( g ) {
                     zv.store_aligned( ze + o );
@@ -1510,8 +1553,8 @@ struct Evaluator {
                     ( ( [&] {
                         const U fk = ( fok[ k ] >> o ) & lanes;
                         constexpr T c = T( 0.5 ) * T( T1::dir_inv_norm[ k ] );
-                        if( fk == lanes ) ( V::load_aligned( face[ k ] + o ) * V( c ) ).store_unaligned( wr + k * P1 * P1 + o );
-                        else for( int x = 0; x < VW; ++x ) wr[ k * P1 * P1 + o + x ] = ( fk >> x ) & 1 ? face[ k ][ o + x ] * c : T( 0 );
+                        if( fk == lanes ) ( V::load_aligned( face[ k ] + o ) * V( c ) ).store_unaligned( wr + k * PP1 + o );
+                        else for( int x = 0; x < VW; ++x ) wr[ k * PP1 + o + x ] = ( fk >> x ) & 1 ? face[ k ][ o + x ] * c : T( 0 );
                     }() ), ... );
                 }( std::make_integer_sequence<int,8>() );
             }
@@ -1521,7 +1564,7 @@ struct Evaluator {
             auto all = []( int, int ) { return true; };
             constexpr U blk = B == 64 ? ~0ull : ( 1ull << B ) - 1;
             for( U m = ( thrown | badb | ~one ) & blk; m; m &= m - 1 ) {
-                const int x = std::countr_zero( m ), i = a * N + b0 + x;
+                const int x = std::countr_zero( m ), i = a * Nb + b0 + x;
                 const U bx = 1ull << x;
                 if( ( rex.cut2 & bx ) && ! ( rex.inv & bx ) ) {
                     ++n_pred[ t ];
@@ -1550,40 +1593,40 @@ struct Evaluator {
 
         // ---- ring 1, every cell: built, integrated, into the first table
         T s = T( zone0 );
-        int nzs = int( std::ceil( T( N ) / s ) );
+        Zg nzs = zone_grid( s );
         std::vector<std::vector<T>> Et( par.nt );
         std::vector<std::vector<int>> fine_l( par.nt );
 
-        par.slices( N, nn * 64, [&]( int a0, int a1, int t ) {
+        par.slices( Na, nn * 64, [&]( int a0, int a1, int t ) {
             auto &E = Et[ t ];
-            E.assign( 2 * size_t( nzs ) * nzs, T( 0 ) );
+            E.assign( 2 * size_t( nzs.a ) * nzs.b, T( 0 ) );
             auto &fl = fine_l[ t ];
             fl.clear();
             alignas( 64 ) int pr[ B ];                   // ( the predicted cells waiting for a block of ring 2 )
             int npr = 0;
             typename C2::Pending pd;                     // ( the same, with their ring-1 polygon: ring 2 by clipping )
             n_pred[ t ] = 0;
-            typename K1::Planes rp( N, true, false );    // ( the rows of this thread only, in a ring )
+            typename K1::Planes rp( g, true, false );    // ( the rows of this thread only, in a ring )
             rp.fill( 0, rp.slots );
             const int PP = rp.plane();
             auto &rb = row_th[ t ];
-            rb.resize( size_t( N ) * ( 1 + 2 * K1::D ) );
-            T *area = rb.data(), *hess = area + N;
-            signed char *own = reinterpret_cast<signed char *>( hess + N * K1::D );
+            rb.resize( size_t( Nb ) * ( 1 + 2 * K1::D ) );
+            T *area = rb.data(), *hess = area + Nb;
+            signed char *own = reinterpret_cast<signed char *>( hess + Nb * K1::D );
             auto all = []( int, int ) { return true; };
             if( zone_all2 ) {                            // ( every cell through ring 2, B of a row at a time )
                 for( int a = a0; a < a1; ++a )
-                    for( int b0 = 0; b0 < N; b0 += B ) {
-                        const int n = std::min( B, N - b0 );
-                        for( int x = 0; x < n; ++x ) pr[ x ] = a * N + b0 + x;
+                    for( int b0 = 0; b0 < Nb; b0 += B ) {
+                        const int n = std::min( B, Nb - b0 );
+                        for( int x = 0; x < n; ++x ) pr[ x ] = a * Nb + b0 + x;
                         n_pred[ t ] += n;
                         ring2_block( t, pr, n, s, nzs, E );
                     }
                 return;
             }
             for( int a = a0; a < a1; ++a )
-                for( int b0 = 0; b0 < N; b0 += B ) {
-                    const int n = std::min( B, N - b0 );
+                for( int b0 = 0; b0 < Nb; b0 += B ) {
+                    const int n = std::min( B, Nb - b0 );
                     double tc = kern_timing ? now_ms() : 0;
                     alignas( 64 ) T vx[ 8 ][ B ], vy[ 8 ][ B ], face[ 8 ][ B ], ms[ B ], sa[ B ], sb[ B ];
                     alignas( 64 ) unsigned char bad[ B ] = {};
@@ -1592,12 +1635,12 @@ struct Evaluator {
                     // ( a full block in registers: the box, the inversion test and the prediction there too, the scatter in asimd below )
                     const bool reg = k1_reg && n == B && zone0 % R1::W == 0;
                     typename R1::Ext rex;
-                    if( reg ) { rex.p2 = p2.data(); rex.predict = ! prv; R1::block( N, p1.data(), a, b0, vx, vy, fok, ra, &rex ); }
+                    if( reg ) { rex.p2 = p2.data(); rex.predict = ! prv; R1::block( g, p1.data(), a, b0, vx, vy, fok, ra, &rex ); }
                     else if( k1_reg ) {                          // ring 1 in registers ( `Ring1Reg` ), straight into vx, vy
-                        if( n == B ) R1::block( N, p1.data(), a, b0, vx, vy, fok, ra );
-                        else R1::block_tail( N, p1.data(), a, b0, n, vx, vy, fok, ra );
+                        if( n == B ) R1::block( g, p1.data(), a, b0, vx, vy, fok, ra );
+                        else R1::block_tail( g, p1.data(), a, b0, n, vx, vy, fok, ra );
                     } else {
-                        K1::row_block( N, p1.data(), a, b0, B, area, hess, own, nullptr, &rp );
+                        K1::row_block( g, p1.data(), a, b0, n, area, hess, own, nullptr, &rp );
                         const int i0 = rp.row( a ) + b0 + 1;
                         for( int x = 0; x < n; ++x ) ra[ x ] = area[ b0 + x ];
                         for( int k = 0; k < 8; ++k ) {
@@ -1605,7 +1648,8 @@ struct Evaluator {
                             for( int x = 0; x < B; ++x ) { vx[ k ][ x ] = rp.vx[ k * PP + i0 + x ]; vy[ k ][ x ] = rp.vy[ k * PP + i0 + x ]; fok[ k ] |= ( unsigned long long )( rp.ow[ k * PP + i0 + x ] >= 0 ) << x; }
                         }
                     }
-                    for( int x = 0; x < B; ++x ) { sa[ x ] = a; sb[ x ] = b0 + x; }
+                    for( int x = 0; x < B; ++x ) { sa[ x ] = a; sb[ x ] = b0 + ( x < n ? x : n - 1 ); }
+                    for( int x = n; x < B; ++x ) for( int k = 0; k < 8; ++k ) { vx[ k ][ x ] = vx[ k ][ n - 1 ]; vy[ k ][ x ] = vy[ k ][ n - 1 ]; }   // ( a tail: its last cell again )
                     tk( 0, tc );
                     if constexpr ( Integ::has_simd ) integ[ t ].template cells<8,B>( vx, vy, sa, sb, ms, face, bad );
                     else for( int x = 0; x < B; ++x ) bad[ x ] = 1;
@@ -1614,7 +1658,7 @@ struct Evaluator {
                         if( ! zone_predict ) rex.cut2 = 0;
                         else if( prv ) {                 // ( the cells at ring 2 or more in the previous call )
                             using U = unsigned long long;
-                            const unsigned char *lp = lvl_prev.data() + size_t( a ) * N + b0;
+                            const unsigned char *lp = lvl_prev.data() + size_t( a ) * Nb + b0;
                             U c = 0;
                             for( int x = 0; x < B; ++x ) c |= U( lp[ x ] >= 2 ) << x;
                             rex.cut2 = c;
@@ -1629,9 +1673,9 @@ struct Evaluator {
                     // THE PREDICTION, in SIMD over the block: a seed of ring 2 cuts the cell iff 2 h( k ) > |k|^2 + psi_i - psi_j, h( k ) =
                     // max_v k . v its support ( `p2`: psi padded by -inf, a seed out of the grid cuts nothing ); level 2 at once ( below )
                     alignas( 64 ) unsigned char cut2[ B ] = {};
-                    if( prv ) for( int x = 0; x < n; ++x ) cut2[ x ] = lvl_prev[ size_t( a ) * N + b0 + x ] >= 2;
+                    if( prv ) for( int x = 0; x < n; ++x ) cut2[ x ] = lvl_prev[ size_t( a ) * Nb + b0 + x ] >= 2;
                     else if( zone_predict ) {
-                        const int P2 = N + 4;
+                        const int P2 = Nb + 4;
                         const T *pi = p2.data() + size_t( a + 2 ) * P2 + b0 + 2;
                         for( int dx = -2; dx <= 2; ++dx )
                             for( int dy = -2; dy <= 2; ++dy ) {
@@ -1653,9 +1697,9 @@ struct Evaluator {
                     alignas( 64 ) int zz[ B ];
                     alignas( 64 ) unsigned char inv[ B ], one[ B ];
                     {
-                        const T *ps = psi.data() + size_t( a ) * N + b0;
+                        const T *ps = psi.data() + size_t( a ) * Nb + b0;
                         T *wr = W.data() + ( a + 1 ) * P1 + b0 + 1;
-                        T *mr = mass.data() + size_t( a ) * N + b0;
+                        T *mr = mass.data() + size_t( a ) * Nb + b0;
                         #pragma omp simd
                         for( int x = 0; x < B; ++x ) {
                             T sc = 1, x0 = vx[ 0 ][ x ], x1 = x0, y0 = vy[ 0 ][ x ], y1 = y0;
@@ -1676,22 +1720,22 @@ struct Evaluator {
                             zb[ 0 ][ x ] = x0 + aa; zb[ 1 ][ x ] = x1 + aa; zb[ 2 ][ x ] = y0 + b; zb[ 3 ][ x ] = y1 + b;
                             int u0 = int( std::floor( ( zb[ 0 ][ x ] + sn - lo ) / s ) ), u1 = int( std::floor( ( zb[ 1 ][ x ] - sn - lo ) / s ) );
                             int v0 = int( std::floor( ( zb[ 2 ][ x ] + sn - lo ) / s ) ), v1 = int( std::floor( ( zb[ 3 ][ x ] - sn - lo ) / s ) );
-                            u0 = u0 < 0 ? 0 : ( u0 > nzs - 1 ? nzs - 1 : u0 ); u1 = u1 < 0 ? 0 : ( u1 > nzs - 1 ? nzs - 1 : u1 );
-                            v0 = v0 < 0 ? 0 : ( v0 > nzs - 1 ? nzs - 1 : v0 ); v1 = v1 < 0 ? 0 : ( v1 > nzs - 1 ? nzs - 1 : v1 );
+                            u0 = u0 < 0 ? 0 : ( u0 > nzs.a - 1 ? nzs.a - 1 : u0 ); u1 = u1 < 0 ? 0 : ( u1 > nzs.a - 1 ? nzs.a - 1 : u1 );
+                            v0 = v0 < 0 ? 0 : ( v0 > nzs.b - 1 ? nzs.b - 1 : v0 ); v1 = v1 < 0 ? 0 : ( v1 > nzs.b - 1 ? nzs.b - 1 : v1 );
                             one[ x ] = u0 == u1 && v0 == v1;
-                            zz[ x ] = u0 * nzs + v0;
+                            zz[ x ] = u0 * nzs.b + v0;
                             // ( the bound of the single zone, as `pieces` )
-                            const T r0 = lo + u0 * s, r1u = lo + ( u0 + 1 ) * s, r1 = r1u < hi ? r1u : hi;
-                            const T r2 = lo + v0 * s, r3v = lo + ( v0 + 1 ) * s, r3 = r3v < hi ? r3v : hi;
+                            const T r0 = lo + u0 * s, r1u = lo + ( u0 + 1 ) * s, r1 = r1u < hia ? r1u : hia;
+                            const T r2 = lo + v0 * s, r3v = lo + ( v0 + 1 ) * s, r3 = r3v < hib ? r3v : hib;
                             const T cx = ( r0 + r1 ) / 2, cy = ( r2 + r3 ) / 2;
                             T d0 = zb[ 0 ][ x ] - cx, d1 = zb[ 1 ][ x ] - cx, d2 = zb[ 2 ][ x ] - cy, d3 = zb[ 3 ][ x ] - cy;
                             d0 = d0 < 0 ? -d0 : d0; d1 = d1 < 0 ? -d1 : d1; d2 = d2 < 0 ? -d2 : d2; d3 = d3 < 0 ? -d3 : d3;
                             const T dm = std::max( std::max( d0, d1 ), std::max( d2, d3 ) ), pa = zone_psi_tol ? ( ps[ x ] < 0 ? -ps[ x ] : ps[ x ] ) : std::max( std::max( std::abs( zb[ 0 ][ x ] - T( a ) ), std::abs( zb[ 1 ][ x ] - T( a ) ) ), std::max( std::abs( zb[ 2 ][ x ] - T( b0 + x ) ), std::abs( zb[ 3 ][ x ] - T( b0 + x ) ) ) );
-                            ze[ x ] = tform == 0 ? ( dm + pa + s ) * s : ( dm + pa + 1 ) * ( ( zb[ 1 ][ x ] - zb[ 0 ][ x ] ) + ( zb[ 3 ][ x ] - zb[ 2 ][ x ] ) + 1 );
+                            ze[ x ] = ptol2( dm, pa, zb[ 1 ][ x ] - zb[ 0 ][ x ], zb[ 3 ][ x ] - zb[ 2 ][ x ] );
                             // the box in floats, rounded outward by more than one float ulp ( `put_box` steps one; an inverted cell
                             // gets its empty box below, a predicted one its ring-2 box )
                             if( x < n ) {
-                                float *zf = zbx.data() + 4 * ( size_t( a ) * N + b0 + x );
+                                float *zf = zbx.data() + 4 * ( size_t( a ) * Nb + b0 + x );
                                 const T c0 = zb[ 0 ][ x ] + sn, c1 = zb[ 1 ][ x ] - sn, c2 = zb[ 2 ][ x ] + sn, c3 = zb[ 3 ][ x ] - sn;
                                 zf[ 0 ] = float( c0 - ( c0 < 0 ? -c0 : c0 ) * T( 0x1p-22 ) - T( 1e-30 ) );
                                 zf[ 1 ] = float( c1 + ( c1 < 0 ? -c1 : c1 ) * T( 0x1p-22 ) + T( 1e-30 ) );
@@ -1702,12 +1746,12 @@ struct Evaluator {
                             if( x < n && ! iv && ! cut2[ x ] && ! bad[ x ] ) {
                                 mr[ x ] = ms[ x ];
                                 for( int k = 0; k < 8; ++k )
-                                    wr[ k * P1 * P1 + x ] = ( fok[ k ] >> x ) & 1 ? face[ k ][ x ] * T( 0.5 ) * T( T1::dir_inv_norm[ k ] ) : T( 0 );
+                                    wr[ k * PP1 + x ] = ( fok[ k ] >> x ) & 1 ? face[ k ][ x ] * T( 0.5 ) * T( T1::dir_inv_norm[ k ] ) : T( 0 );
                             }
                         }
                     }
                     for( int x = 0; x < n; ++x ) {
-                        const int i = a * N + b0 + x;
+                        const int i = a * Nb + b0 + x;
                         // THE PREDICTION: a seed of ring 2 cuts the cell iff 2 h( k ) > |k|^2 + psi_i - psi_j, h( k ) = max_v k . v ( its
                         // support ): level 2 at once, into this table ( below )
                         if( ! inv[ x ] && cut2[ x ] ) {
@@ -1741,18 +1785,18 @@ struct Evaluator {
                     integrate_poly( t, i, px, py, nbr, n, 1 );
                 }
         } );
-        std::vector<T> E( 2 * size_t( nzs ) * nzs, T( 0 ) );
+        std::vector<T> E( 2 * size_t( nzs.a ) * nzs.b, T( 0 ) );
         for( auto &e : Et ) if( e.size() ) for( size_t z = 0; z < E.size(); ++z ) E[ z ] += e[ z ];
-        std::vector<char> bad( size_t( nzs ) * nzs, 0 ), prev;
+        std::vector<char> bad( size_t( nzs.a ) * nzs.b, 0 ), prev;
         int nbad = 0;
-        auto judge = [&]( T s, int nzs, auto &&in ) {
+        auto judge = [&]( T s, Zg nzs, auto &&in ) {
             nbad = 0;
-            bad.assign( size_t( nzs ) * nzs, 0 );
-            for( int u = 0; u < nzs; ++u )
-                for( int v = 0; v < nzs; ++v ) {
+            bad.assign( size_t( nzs.a ) * nzs.b, 0 );
+            for( int u = 0; u < nzs.a; ++u )
+                for( int v = 0; v < nzs.b; ++v ) {
                     if( ! in( u, v ) ) continue;
-                    const size_t z = size_t( u ) * nzs + v;
-                    const T r0 = lo + u * s, r1 = std::min( hi, lo + ( u + 1 ) * s ), r2 = lo + v * s, r3 = std::min( hi, lo + ( v + 1 ) * s ), az = ( r1 - r0 ) * ( r3 - r2 );
+                    const size_t z = size_t( u ) * nzs.b + v;
+                    const T r0 = lo + u * s, r1 = std::min( hia, lo + ( u + 1 ) * s ), r2 = lo + v * s, r3 = std::min( hib, lo + ( v + 1 ) * s ), az = ( r1 - r0 ) * ( r3 - r2 );
                     bad[ z ] = E[ 2 * z ] - az > ztol( az, E[ 2 * z + 1 ] );
                     nbad += bad[ z ];
                 }
@@ -1764,13 +1808,14 @@ struct Evaluator {
         // ---- the early rejection ( `pre_rounds` ): the cells whose box meets a bad zone, as the first round finds them
         if( pre_rounds && nbad ) {
             std::vector<int> cells;
-            auto zof = [&]( float x ) { return std::clamp( int( std::floor( ( T( x ) - lo ) / s ) ), 0, nzs - 1 ); };
+            auto zofa = [&]( float x ) { return std::clamp( int( std::floor( ( T( x ) - lo ) / s ) ), 0, nzs.a - 1 ); };
+            auto zofb = [&]( float x ) { return std::clamp( int( std::floor( ( T( x ) - lo ) / s ) ), 0, nzs.b - 1 ); };
             for( int i = 0; i < nn; ++i ) {
                 const float *z = &zbx[ 4 * size_t( i ) ];
                 if( z[ 0 ] > z[ 1 ] ) continue;
                 bool hit = false;
-                for( int u = zof( z[ 0 ] ); u <= zof( z[ 1 ] ) && ! hit; ++u )
-                    for( int v = zof( z[ 2 ] ); v <= zof( z[ 3 ] ) && ! hit; ++v ) hit = bad[ size_t( u ) * nzs + v ];
+                for( int u = zofa( z[ 0 ] ); u <= zofa( z[ 1 ] ) && ! hit; ++u )
+                    for( int v = zofb( z[ 2 ] ); v <= zofb( z[ 3 ] ) && ! hit; ++v ) hit = bad[ size_t( u ) * nzs.b + v ];
                 if( hit ) cells.push_back( i );
             }
             if( ! pre_rounds( mass, cells ) ) { aborted = true; t_geom += now_ms() - t0; return; }
@@ -1780,16 +1825,17 @@ struct Evaluator {
         std::vector<std::vector<int>> rl_th( par.nt );
         for( int k = 1; nbad && k < 64; ++k ) {
             // the cells whose box meets a bad zone
-            par.slices( N, nn, [&]( int a0, int a1, int t ) {
+            par.slices( Na, nn, [&]( int a0, int a1, int t ) {
                 auto &rl = rl_th[ t ];
                 rl.clear();
-                auto zof = [&]( float x ) { return std::clamp( int( std::floor( ( T( x ) - lo ) / s ) ), 0, nzs - 1 ); };
-                for( int i = a0 * N; i < a1 * N; ++i ) {
+                auto zofa = [&]( float x ) { return std::clamp( int( std::floor( ( T( x ) - lo ) / s ) ), 0, nzs.a - 1 ); };
+            auto zofb = [&]( float x ) { return std::clamp( int( std::floor( ( T( x ) - lo ) / s ) ), 0, nzs.b - 1 ); };
+                for( int i = a0 * Nb; i < a1 * Nb; ++i ) {
                     const float *z = &zbx[ 4 * size_t( i ) ];
                     if( z[ 0 ] > z[ 1 ] ) continue;
                     bool hit = false;
-                    for( int u = zof( z[ 0 ] ); u <= zof( z[ 1 ] ) && ! hit; ++u )
-                        for( int v = zof( z[ 2 ] ); v <= zof( z[ 3 ] ) && ! hit; ++v ) hit = bad[ size_t( u ) * nzs + v ];
+                    for( int u = zofa( z[ 0 ] ); u <= zofa( z[ 1 ] ) && ! hit; ++u )
+                        for( int v = zofb( z[ 2 ] ); v <= zofb( z[ 3 ] ) && ! hit; ++v ) hit = bad[ size_t( u ) * nzs.b + v ];
                     if( hit ) rl.push_back( i );
                 }
             } );
@@ -1800,14 +1846,15 @@ struct Evaluator {
             // the next table: the halves of the bad zones
             const bool split = s / 2 >= zone_min;
             const T s2 = split ? s / 2 : s;
-            const int nz2 = int( std::ceil( T( N ) / s2 ) ), ratio = split ? 2 : 1;
+            const Zg nz2 = zone_grid( s2 );
+            const int ratio = split ? 2 : 1;
             prev.swap( bad );
-            const int pnzs = nzs;
-            auto in2 = [&]( int u, int v ) { return bool( prev[ size_t( u / ratio ) * pnzs + v / ratio ] ); };
+            const Zg pnzs = nzs;
+            auto in2 = [&]( int u, int v ) { return bool( prev[ size_t( u / ratio ) * pnzs.b + v / ratio ] ); };
             std::vector<int> live( par.nt, 0 ), exh( par.nt, 0 );
             par.slices( int( rl.size() ), SI( rl.size() ) * 4096, [&]( int q0, int q1, int t ) {
                 auto &E = Et[ t ];
-                E.assign( 2 * size_t( nz2 ) * nz2, T( 0 ) );
+                E.assign( 2 * size_t( nz2.a ) * nz2.b, T( 0 ) );
                 T px[ C ], py[ C ]; int nbr[ C ];
                 for( int q = q0; q < q1; ++q ) {
                     const int i = rl[ q ], nl = next_level( lvl[ i ] );
@@ -1824,7 +1871,7 @@ struct Evaluator {
                     pieces( i, px, py, n, ar, bb, s2, nz2, in2, E );
                 }
             } );
-            E.assign( 2 * size_t( nz2 ) * nz2, T( 0 ) );
+            E.assign( 2 * size_t( nz2.a ) * nz2.b, T( 0 ) );
             for( auto &e : Et ) if( e.size() == E.size() ) for( size_t z = 0; z < E.size(); ++z ) E[ z ] += e[ z ];
             s = s2; nzs = nz2;
             judge( s, nzs, in2 );
@@ -1837,15 +1884,16 @@ struct Evaluator {
         }
         lap( 2 );
         for( int i = 0; i < nn; ++i ) { n_flag1 += lvl[ i ] > 1; n_exact += lvl[ i ] == 255; }
+        count_zone_call();
         // the faces out of ring 1: those of the last level of each cell
         for( auto &x : ex_th ) x.erase( std::remove_if( x.begin(), x.end(), [&]( const Extra &e ) { return e.l != std::max<unsigned char>( lvl[ e.i ], 1 ); } ), x.end() );
         gather_extras();
         if constexpr ( ! Integ::exact )
             symmetrize();
         t_geom += now_ms() - t0;
-        if( lvl_hook ) lvl_hook( lvl_hook_ctx, N, lvl.data(), psi.data(), now_ms() - t0 );
-        if( exhausted && ek.RB < N ) {                   // ( a cell past the rings: twice as many )
-            ek = ExactKernel<T>( std::min( 2 * ek.RB, N ) );
+        if( lvl_hook ) lvl_hook( lvl_hook_ctx, Nb, lvl.data(), psi.data(), now_ms() - t0 );
+        if( exhausted && ek.RB < std::max( Na, Nb ) ) {   // ( a cell past the rings: twice as many )
+            ek = ExactKernel<T>( std::min( 2 * ek.RB, std::max( Na, Nb ) ) );
             exhausted = false;
             run_zones( psi );
         }
@@ -1857,7 +1905,7 @@ struct Evaluator {
         exhausted = false;
         geometry( psi );
         double t1 = now_ms();
-        const SI nn = SI( N ) * N;
+        const SI nn = SI( Na ) * Nb;
         std::vector<char> exh( par.nt, 0 );
         if constexpr ( Integ::simd ) {
             // ---- the ring-1 cells in SIMD ( two tiers ), the others and those the SIMD rules could not take by the scalar path
@@ -1865,32 +1913,33 @@ struct Evaluator {
             dbad.resize( nn );
             auto store = [&]( int i, const T *face, int x, T ms ) {
                 mass[ i ] = ms;
-                const int ii = pl1.row( i / N ) + i % N + 1;
+                const int ii = pl1.row( i / Nb ) + i % Nb + 1;
                 for( int k = 0; k < 8; ++k )
-                    W[ k * P1 * P1 + ( i / N + 1 ) * P1 + i % N + 1 ] = pl1.ow[ k * PP + ii ] >= 0 ? face[ k * B + x ] * T( 0.5 ) * T( T1::dir_inv_norm[ k ] ) : T( 0 );
+                    W[ k * PP1 + ( i / Nb + 1 ) * P1 + i % Nb + 1 ] = pl1.ow[ k * PP + ii ] >= 0 ? face[ k * B + x ] * T( 0.5 ) * T( T1::dir_inv_norm[ k ] ) : T( 0 );
             };
             if constexpr ( Integ::has_simd ) {
-                par.slices( N, nn * 64, [&]( int a0, int a1, int t ) {
+                par.slices( Na, nn * 64, [&]( int a0, int a1, int t ) {
                     auto &fl = fine_th[ t ];
                     fl.clear();
                     for( int a = a0; a < a1; ++a ) {
-                        for( int b0 = 0; b0 < N; b0 += B ) {
+                        for( int b0 = 0; b0 < Nb; b0 += B ) {
+                            const int n = std::min( B, Nb - b0 );         // ( any size: a tail block, its lanes past n copies of its last cell )
                             alignas( 64 ) T vx[ 8 ][ B ], vy[ 8 ][ B ], face[ 8 ][ B ], ms[ B ], sa[ B ], sb[ B ];
                             alignas( 64 ) unsigned char bad[ B ] = {};
                             const int i0 = pl1.row( a ) + b0 + 1;
                             for( int k = 0; k < 8; ++k )
-                                for( int x = 0; x < B; ++x ) { vx[ k ][ x ] = pl1.vx[ k * PP + i0 + x ]; vy[ k ][ x ] = pl1.vy[ k * PP + i0 + x ]; }
-                            for( int x = 0; x < B; ++x ) { sa[ x ] = a; sb[ x ] = b0 + x; }
+                                for( int x = 0; x < B; ++x ) { const int xx = x < n ? x : n - 1; vx[ k ][ x ] = pl1.vx[ k * PP + i0 + xx ]; vy[ k ][ x ] = pl1.vy[ k * PP + i0 + xx ]; }
+                            for( int x = 0; x < B; ++x ) { sa[ x ] = a; sb[ x ] = b0 + ( x < n ? x : n - 1 ); }
                             integ[ t ].template cells<8,B>( vx, vy, sa, sb, ms, face, bad );
-                            for( int x = 0; x < B; ++x ) mass[ a * N + b0 + x ] = ms[ x ];
+                            for( int x = 0; x < n; ++x ) mass[ a * Nb + b0 + x ] = ms[ x ];
                             for( int k = 0; k < 8; ++k ) {
                                 const T inv = T( 0.5 ) * T( T1::dir_inv_norm[ k ] );
                                 const signed char *ow = pl1.ow.data() + k * PP + i0;
-                                T *w = W.data() + k * P1 * P1 + ( a + 1 ) * P1 + b0 + 1;
-                                for( int x = 0; x < B; ++x ) w[ x ] = ow[ x ] >= 0 ? face[ k ][ x ] * inv : T( 0 );
+                                T *w = W.data() + k * PP1 + ( a + 1 ) * P1 + b0 + 1;
+                                for( int x = 0; x < n; ++x ) w[ x ] = ow[ x ] >= 0 ? face[ k ][ x ] * inv : T( 0 );
                             }
-                            for( int x = 0; x < B; ++x ) {
-                                const int i = a * N + b0 + x;
+                            for( int x = 0; x < n; ++x ) {
+                                const int i = a * Nb + b0 + x;
                                 dbad[ i ] = 0;
                                 if( bad[ x ] && ! flag1[ i ] ) fl.push_back( i );
                             }
@@ -1907,8 +1956,8 @@ struct Evaluator {
                         alignas( 64 ) T vx[ 8 ][ B ], vy[ 8 ][ B ], face[ 8 ][ B ], ms[ B ], sa[ B ], sb[ B ];
                         alignas( 64 ) unsigned char bad[ B ] = {};
                         for( int x = 0; x < B; ++x ) {
-                            const int i = fine[ size_t( c ) * B + ( x < n ? x : n - 1 ) ], ii = pl1.row( i / N ) + i % N + 1;
-                            sa[ x ] = i / N; sb[ x ] = i % N;
+                            const int i = fine[ size_t( c ) * B + ( x < n ? x : n - 1 ) ], ii = pl1.row( i / Nb ) + i % Nb + 1;
+                            sa[ x ] = i / Nb; sb[ x ] = i % Nb;
                             for( int k = 0; k < 8; ++k ) { vx[ k ][ x ] = pl1.vx[ k * PP + ii ]; vy[ k ][ x ] = pl1.vy[ k * PP + ii ]; }
                         }
                         integ[ t ].template cells_fine<8,B>( vx, vy, sa, sb, ms, face, bad );
@@ -1922,19 +1971,19 @@ struct Evaluator {
             } else
                 std::fill( dbad.begin(), dbad.end(), 1 );
             // the scalar path
-            par.slices( N * N, Integ::has_simd ? nn : nn * 256, [&]( int i0, int i1, int t ) {
+            par.slices( Na * Nb, Integ::has_simd ? nn : nn * 256, [&]( int i0, int i1, int t ) {
                 bool ex = false;
                 for( int i = i0; i < i1; ++i ) {
                     if( ! flag1[ i ] && ! dbad[ i ] ) continue;
                     T px[ ExactKernel<T>::C ], py[ ExactKernel<T>::C ], face[ ExactKernel<T>::C ];
                     int nbr[ ExactKernel<T>::C ];
                     const int n = polygon( i, px, py, nbr, ex );
-                    integ[ t ].polygon( n, px, py, T( i / N ), T( i % N ), mass[ i ], face );
+                    integ[ t ].polygon( n, px, py, T( i / Nb ), T( i % Nb ), mass[ i ], face );
                     clear_faces( i );
                     for( int e = 0; e < n; ++e ) {
                         const int j = nbr[ e ];
                         if( j < 0 || face[ e ] == 0 ) continue;
-                        put_face( i, j, face[ e ] / ( 2 * std::hypot( T( j / N - i / N ), T( j % N - i % N ) ) ), ex_th[ t ] );
+                        put_face( i, j, face[ e ] / ( 2 * std::hypot( T( j / Nb - i / Nb ), T( j % Nb - i % Nb ) ) ), ex_th[ t ] );
                     }
                 }
                 exh[ t ] = ex;
@@ -1945,7 +1994,7 @@ struct Evaluator {
         } else {
             // ---- every cell through sdot's cells, rebuilt from its neighbours
             for( auto &ig : integ ) ig.bind( psi );
-            par.slices( N * N, nn * 1024, [&]( int i0, int i1, int t ) {
+            par.slices( Na * Nb, nn * 1024, [&]( int i0, int i1, int t ) {
                 T px[ ExactKernel<T>::C ], py[ ExactKernel<T>::C ];
                 int nbr[ ExactKernel<T>::C ], ranks[ ExactKernel<T>::C ];
                 bool ex = false;
@@ -1974,17 +2023,17 @@ struct Evaluator {
         t_geom += t1 - t0;
         t_int += t2 - t1;
         // ( sharp masses: a cell may reach far beyond its rings, over seeds of almost no mass )
-        if( out_of_rings && ek.RB < N ) {
-            ek = ExactKernel<T>( std::min( 2 * ek.RB, N ) );
+        if( out_of_rings && ek.RB < std::max( Na, Nb ) ) {
+            ek = ExactKernel<T>( std::min( 2 * ek.RB, std::max( Na, Nb ) ) );
             run( psi );
         }
     }
 
     // barycenters ( index units, relative to the seed ) and the second moments about the seed, at the last `run`
     void moments( const std::vector<T> &psi, std::vector<T> &bx, std::vector<T> &by, std::vector<T> &m2 ) {
-        bx.assign( N * N, 0 ); by.assign( N * N, 0 ); m2.assign( N * N, 0 );
+        bx.assign( Na * Nb, 0 ); by.assign( Na * Nb, 0 ); m2.assign( Na * Nb, 0 );
         if constexpr ( ! Integ::simd ) for( auto &ig : integ ) ig.bind( psi );
-        par.slices( N * N, SI( N ) * N * 1024, [&]( int i0, int i1, int t ) {
+        par.slices( Na * Nb, SI( Na ) * Nb * 1024, [&]( int i0, int i1, int t ) {
             T px[ ExactKernel<T>::C ], py[ ExactKernel<T>::C ];
             int nbr[ ExactKernel<T>::C ], ranks[ ExactKernel<T>::C ];
             bool ex = false;
@@ -1993,7 +2042,7 @@ struct Evaluator {
                 if( n == 0 ) continue;
                 if constexpr ( Integ::simd ) {
                     T m, mx, my, s2;
-                    integ[ t ].moments( n, px, py, T( i / N ), T( i % N ), m, mx, my, s2 );
+                    integ[ t ].moments( n, px, py, T( i / Nb ), T( i % Nb ), m, mx, my, s2 );
                     bx[ i ] = m > 0 ? mx / m : 0; by[ i ] = m > 0 ? my / m : 0; m2[ i ] = s2;
                 } else {
                     int nb = 0;
@@ -2006,24 +2055,33 @@ struct Evaluator {
 };
 
 /// ANY DENSITY: the cell of `i` rebuilt by sdot from its neighbours ( the certified stencil gave them ), integrated by
-/// `measure_and_facets` / `integrate_moments_into`. Index units out: masses times `S = N^2 / mass of the domain`.
+/// `measure_and_facets` / `integrate_moments_into`. Index units out: masses times `S = area / h^2` ( the box in index units: the masses sum to 1 ).
+/// `blur` > 0: the density convolved by a gaussian of that width ( physical ), `sdotplan::Convolved` -- the width continuation of
+/// `solve`, for the densities that know how to convolve themselves ( images of any degree, gaussians, codim meshes )
 template<class Dom,class Dist,class TK>
 struct DistCells {
     static constexpr bool simd = false;
     using Local = typename Dom::template Local<TK>;
     static constexpr int nbc = diagram::nb_work_cells<Dist>();
+    using Conv = sdotplan::Convolved<Dist>;
+    static constexpr bool blurrable = Conv::possible;
 
     const Dom &dom;
+    std::shared_ptr<Conv> conv;                          ///< ( blurred: the convolution, which holds the density at that width )
     const Dist &dist;
     GridListPd pd;
-    double S;                                            ///< index units per unit of mass ( `N^2`: the masses sum to 1 )
+    double S;                                            ///< index units per unit of mass ( the area of the box in index units: the masses sum to 1 )
     SI cap = 32, words = 0;
     std::vector<std::int32_t> scratch;
     bool failed = false;                                 ///< a cell that sdot could not build or integrate
 
-    DistCells( const Dom &dom, const Dist &dist, int N, double ox, double oy, double h ) : dom( dom ), dist( dist ), pd{ N, ox, oy, h, nullptr }, S( double( N ) * N ) {
+    DistCells( const Dom &dom, const Dist &dist, int na, int nb, double ox, double oy, double h, double area, double blur = 0 ) :
+            dom( dom ), conv( blurrable && blur > 0 ? std::make_shared<Conv>( dist ) : nullptr ), dist( conv ? conv->at( blur ) : dist ),
+            pd{ na, nb, ox, oy, h, nullptr }, S( area / ( h * h ) ) {
         resize();
     }
+    /// ( blurrable ) the width under which a blur changes nothing, physical
+    double blur_min() const { return conv ? conv->min_scale( 0 ) : Conv( dist ).min_scale( 0 ); }
     void resize() {
         words = diagram::words_for<Local,double>( cap, nbc, false );
         scratch.assign( size_t( words ) + 16, 0 );
@@ -2081,10 +2139,10 @@ struct DistCells {
 };
 
 // ================================================================================================
-// matrix-free operator ( vectors padded to ( N + 2 )^2, zero border ) and the tensor blur preconditioner
+// matrix-free operator ( vectors padded to ( Na + 2 ) x ( Nb + 2 ), zero border ) and the tensor blur preconditioner
 // ================================================================================================
 struct Operator {
-    int N, P;
+    int Na, Nb, P, PP;                                   ///< P = Nb + 2: the rows of the padded vectors, PP = ( Na + 2 ) P their size
     const NoInitVector<T> *W;
     std::vector<std::pair<int,int>> ex_ij;
     std::vector<T> ex_w;
@@ -2093,53 +2151,66 @@ struct Operator {
 
     template<class Ev>
     void bind( const Ev &ev ) {
-        N = ev.N; P = N + 2; W = &ev.W;
+        Na = ev.Na; Nb = ev.Nb; P = Nb + 2; PP = ( Na + 2 ) * P; W = &ev.W;
         ex_ij.clear(); ex_w.clear();
         // ( by row of i, stably: the slices of rows of the matvec take their own faces )
-        ex_row.assign( N + 1, 0 );
-        for( auto &e : ev.extras ) ++ex_row[ e.i / N + 1 ];
-        for( int a = 0; a < N; ++a ) ex_row[ a + 1 ] += ex_row[ a ];
+        ex_row.assign( Na + 1, 0 );
+        for( auto &e : ev.extras ) ++ex_row[ e.i / Nb + 1 ];
+        for( int a = 0; a < Na; ++a ) ex_row[ a + 1 ] += ex_row[ a ];
         ex_ij.resize( ev.extras.size() ); ex_w.resize( ev.extras.size() );
         std::vector<int> fill( ex_row.begin(), ex_row.end() - 1 );
         for( auto &e : ev.extras ) {
-            const int q = fill[ e.i / N ]++;
-            ex_ij[ q ] = { ( e.i / N + 1 ) * P + e.i % N + 1, ( e.j / N + 1 ) * P + e.j % N + 1 };
+            const int q = fill[ e.i / Nb ]++;
+            ex_ij[ q ] = { ( e.i / Nb + 1 ) * P + e.i % Nb + 1, ( e.j / Nb + 1 ) * P + e.j % Nb + 1 };
             ex_w[ q ] = e.w;
         }
         for( int k = 0; k < 8; ++k ) off[ k ] = T1::off_x[ k ] * P + T1::off_y[ k ];
     }
 };
 
-/// the 1D tents along a row
+/// the 1D tents along a row, any length: the m = ( nf + 1 ) / 2 coarse cells take the fine cells 2C and 2C + 1 ( the last one
+/// alone when nf is odd ); a fine cell gives 3/4 to its coarse cell and 1/4 to the coarse neighbour on its side, all to its
+/// own when there is none. For nf even, the tents of the powers of 2.
 struct Tents {
-    // t ( m ) = R fr ( 2 m )
-    static void restrict_row( const T *fr, int m, T *t ) {
-        t[ 0 ] = fr[ 0 ] + T( 0.75 ) * fr[ 1 ] + ( m > 1 ? T( 0.25 ) * fr[ 2 ] : T( 0 ) );
+    static int coarse( int nf ) { return ( nf + 1 ) / 2; }
+    // t ( m ) = R fr ( nf )
+    static void restrict_row( const T *fr, int nf, T *t ) {
+        const int m = coarse( nf );
+        if( nf == 1 ) { t[ 0 ] = fr[ 0 ]; return; }
+        // C = 0: fr[ 0 ] alone on its left
+        t[ 0 ] = fr[ 0 ] + ( m > 1 ? T( 0.75 ) : T( 1 ) ) * fr[ 1 ] + ( nf > 2 ? T( 0.25 ) * fr[ 2 ] : T( 0 ) );
         #pragma omp simd
         for( int B = 1; B < m - 1; ++B ) t[ B ] = T( 0.75 ) * ( fr[ 2 * B ] + fr[ 2 * B + 1 ] ) + T( 0.25 ) * ( fr[ 2 * B - 1 ] + fr[ 2 * B + 2 ] );
-        if( m > 1 ) t[ m - 1 ] = T( 0.75 ) * fr[ 2 * m - 2 ] + fr[ 2 * m - 1 ] + T( 0.25 ) * fr[ 2 * m - 3 ];
+        if( m > 1 ) {
+            const int C = m - 1;
+            T s = T( 0.75 ) * fr[ 2 * C ] + T( 0.25 ) * fr[ 2 * C - 1 ];
+            if( 2 * C + 1 < nf ) s += fr[ 2 * C + 1 ];           // ( nf even: the last fine cell, all to its own )
+            t[ C ] = s;
+        }
     }
-    // fr ( 2 m ) += P t ( m )
-    static void prolong_row_add( const T *t, int m, T *fr ) {
-        const int n = 2 * m;
+    // fr ( nf ) += P t ( m )
+    static void prolong_row_add( const T *t, int nf, T *fr ) {
+        const int m = coarse( nf );
+        if( nf == 1 ) { fr[ 0 ] += t[ 0 ]; return; }
         fr[ 0 ] += t[ 0 ];
-        fr[ n - 1 ] += t[ m - 1 ];
         #pragma omp simd
         for( int B = 1; B < m; ++B ) fr[ 2 * B ] += T( 0.75 ) * t[ B ] + T( 0.25 ) * t[ B - 1 ];
         #pragma omp simd
         for( int B = 0; B < m - 1; ++B ) fr[ 2 * B + 1 ] += T( 0.75 ) * t[ B ] + T( 0.25 ) * t[ B + 1 ];
+        if( 2 * ( m - 1 ) + 1 < nf ) fr[ 2 * ( m - 1 ) + 1 ] += t[ m - 1 ];   // ( nf even: the last fine cell )
     }
 };
 
 /// THE WEIGHTED SEMI-COARSENED TENT BLURS: z = r / diag + sum over the subspaces ( la, lb ) of P D R r, D from the
 /// conductances of the faces, each subspace weighted by the balance of its two tent energies ( newton.cpp, `tensor` )
 struct TensorPrecond {
-    int N = 0, P = 0, L = 0, band = 1 << 20;
+    int Na = 0, Nb = 0, P = 0, La = 0, Lb = 0, band = 1 << 20;
+    std::vector<int> sa, sb;                             // the sizes along a and b: sa[ 0 ] = Na, sa[ l + 1 ] = ( sa[ l ] + 1 ) / 2 ( any size ), the same for b
     bool axes = true;
-    T c = T( 2 ) / 3, pw = T( 0.5 );
+    T c = T( 2 ) / 3, pw = T( 0.75 );                 // ( pw: 0.75 since 2026-11-29, -10 % on anisotropies across the axes, level elsewhere )
     Par par;
     std::vector<T> d0, id0;
-    std::vector<std::vector<T>> g, Di;                   // ( L + 1 )^2 grids, index la * ( L + 1 ) + lb
+    std::vector<std::vector<T>> g, Di;                   // ( La + 1 ) x ( Lb + 1 ) grids, index la * ( Lb + 1 ) + lb
     std::vector<T> Da, Db;
 
     static T balance( T ea, T eb, T pw ) {
@@ -2149,63 +2220,66 @@ struct TensorPrecond {
         return pw == 1 ? lo / hi : pw == T( 0.5 ) ? std::sqrt( lo / hi ) : std::pow( lo / hi, pw );
     }
     bool kept( int la, int lb ) const { return ( la || lb ) && ( std::abs( la - lb ) <= band || ( axes && ( la == 0 || lb == 0 ) ) ); }
-    int gi( int la, int lb ) const { return la * ( L + 1 ) + lb; }
+    int gi( int la, int lb ) const { return la * ( Lb + 1 ) + lb; }
 
-    void alloc( int n ) {
-        N = n;
-        L = 0;
-        while( ( N >> ( L + 1 ) ) >= 2 ) ++L;
-        g.assign( ( L + 1 ) * ( L + 1 ), {} ); Di.assign( ( L + 1 ) * ( L + 1 ), {} );
-        for( int la = 0; la <= L; ++la )
-            for( int lb = 0; lb <= L; ++lb ) {
-                g[ gi( la, lb ) ].resize( ( N >> la ) * ( N >> lb ) );
-                if( kept( la, lb ) ) Di[ gi( la, lb ) ].resize( ( N >> la ) * ( N >> lb ) );
+    void alloc( int na, int nb ) {
+        Na = na; Nb = nb;
+        auto sizes = []( int n, std::vector<int> &sz, int &L ) {
+            sz.assign( 1, n ); L = 0;
+            while( Tents::coarse( sz[ L ] ) >= 2 ) { sz.push_back( Tents::coarse( sz[ L ] ) ); ++L; }
+        };
+        sizes( Na, sa, La ); sizes( Nb, sb, Lb );
+        g.assign( ( La + 1 ) * ( Lb + 1 ), {} ); Di.assign( ( La + 1 ) * ( Lb + 1 ), {} );
+        for( int la = 0; la <= La; ++la )
+            for( int lb = 0; lb <= Lb; ++lb ) {
+                g[ gi( la, lb ) ].resize( size_t( sa[ la ] ) * sb[ lb ] );
+                if( kept( la, lb ) ) Di[ gi( la, lb ) ].resize( size_t( sa[ la ] ) * sb[ lb ] );
             }
     }
     void restrict_tree( int from_la = 1 ) {
-        for( int la = from_la; la <= L; ++la ) restrict_a( g[ gi( la - 1, 0 ) ].data(), N >> ( la - 1 ), N, g[ gi( la, 0 ) ].data() );
-        for( int la = 0; la <= L; ++la )
-            for( int lb = la == 0 && from_la == 2 ? 2 : 1; lb <= L; ++lb ) restrict_b( g[ gi( la, lb - 1 ) ].data(), N >> la, N >> ( lb - 1 ), g[ gi( la, lb ) ].data() );
+        for( int la = from_la; la <= La; ++la ) restrict_a( g[ gi( la - 1, 0 ) ].data(), sa[ la - 1 ], Nb, g[ gi( la, 0 ) ].data() );
+        for( int la = 0; la <= La; ++la )
+            for( int lb = la == 0 && from_la == 2 ? 2 : 1; lb <= Lb; ++lb ) restrict_b( g[ gi( la, lb - 1 ) ].data(), sa[ la ], sb[ lb - 1 ], g[ gi( la, lb ) ].data() );
     }
 
     // scaling from conductances: ka( i ) = sum_k w_k | oa_k |, kb( i ) = sum_k w_k | ob_k |, Ea = c R ka / ha^2, Eb = c R kb / hb^2
     void build( const Operator &op ) {
-        if( N != op.N || g.empty() ) alloc( op.N );
+        if( Na != op.Na || Nb != op.Nb || g.empty() ) alloc( op.Na, op.Nb );
         P = op.P;
-        const int PP = P * P;
-        d0.assign( P * P, 0 );
-        Da.assign( N * N, 0 ); Db.assign( N * N, 0 );
-        par.slices( N, SI( N ) * N * 8, [&]( int a0, int a1, int ) {
+        const int PP = op.PP;
+        d0.assign( PP, 0 );
+        Da.assign( size_t( Na ) * Nb, 0 ); Db.assign( size_t( Na ) * Nb, 0 );
+        par.slices( Na, SI( Na ) * Nb * 8, [&]( int a0, int a1, int ) {
             for( int a = a0; a < a1; ++a ) {
-                T *dr = &d0[ ( a + 1 ) * P + 1 ], *ra = &Da[ a * N ], *rb = &Db[ a * N ];
+                T *dr = &d0[ ( a + 1 ) * P + 1 ], *ra = &Da[ a * Nb ], *rb = &Db[ a * Nb ];
                 for( int k = 0; k < 8; ++k ) {
                     const T *wr = &( *op.W )[ k * PP + ( a + 1 ) * P + 1 ];
                     const bool fa = T1::off_x[ k ], fb = T1::off_y[ k ];
                     #pragma omp simd
-                    for( int b = 0; b < N; ++b ) { dr[ b ] += wr[ b ]; ra[ b ] += fa ? wr[ b ] : T( 0 ); rb[ b ] += fb ? wr[ b ] : T( 0 ); }
+                    for( int b = 0; b < Nb; ++b ) { dr[ b ] += wr[ b ]; ra[ b ] += fa ? wr[ b ] : T( 0 ); rb[ b ] += fb ? wr[ b ] : T( 0 ); }
                 }
             }
         } );
         for( size_t e = 0; e < op.ex_w.size(); ++e ) {
-            const int i = op.ex_ij[ e ].first, j = op.ex_ij[ e ].second, f = ( i / P - 1 ) * N + i % P - 1;
+            const int i = op.ex_ij[ e ].first, j = op.ex_ij[ e ].second, f = ( i / P - 1 ) * Nb + i % P - 1;
             d0[ i ] += op.ex_w[ e ];
             Da[ f ] += std::abs( j / P - i / P ) * op.ex_w[ e ];
             Db[ f ] += std::abs( j % P - i % P ) * op.ex_w[ e ];
         }
         id0.resize( d0.size() );
-        par.slices( P, SI( P ) * P, [&]( int r0, int r1, int ) {
+        par.slices( Na + 2, SI( PP ), [&]( int r0, int r1, int ) {
             #pragma omp simd
             for( size_t i = size_t( r0 ) * P; i < size_t( r1 ) * P; ++i ) id0[ i ] = d0[ i ] > 0 ? 1 / d0[ i ] : 0;
         } );
         for( int pass = 0; pass < 2; ++pass ) {
             std::copy( ( pass ? Db : Da ).begin(), ( pass ? Db : Da ).end(), g[ 0 ].begin() );
             restrict_tree();
-            for( int la = 0; la <= L; ++la )
-                for( int lb = 0; lb <= L; ++lb ) {
+            for( int la = 0; la <= La; ++la )
+                for( int lb = 0; lb <= Lb; ++lb ) {
                     if( ! kept( la, lb ) ) continue;
                     T *D = Di[ gi( la, lb ) ].data();
                     const T *v = g[ gi( la, lb ) ].data();
-                    const int n = ( N >> la ) * ( N >> lb );
+                    const int n = sa[ la ] * sb[ lb ];
                     const T sa = c / T( 1 << la ) / T( 1 << la ), sb = c / T( 1 << lb ) / T( 1 << lb );
                     par.slices( n, n, [&]( int q0, int q1, int ) {
                         if( ! pass ) {
@@ -2224,11 +2298,13 @@ struct TensorPrecond {
 
     // ( the rows of the coarse grid in slices: each writes its own rows )
     void restrict_a( const T *f, int na, int nb, T *c ) const {
-        const int m = na / 2;
+        const int m = Tents::coarse( na );
         par.slices( m, SI( na ) * nb, [&]( int A0, int A1, int ) {
             for( int A = A0; A < A1; ++A ) {
-                const T w0 = A == 0 ? T( 1 ) : T( 0.75 ), w1 = A == m - 1 ? T( 1 ) : T( 0.75 ), wm = A >= 1 ? T( 0.25 ) : T( 0 ), wp = A <= m - 2 ? T( 0.25 ) : T( 0 );
-                const T *r0 = f + 2 * A * nb, *r1 = r0 + nb, *rm = A >= 1 ? r0 - nb : r0, *rp = A <= m - 2 ? r1 + nb : r1;
+                // ( the rows 2A, 2A + 1 ( absent when na is odd and A the last ), and 1/4 of the rows 2A - 1 and 2A + 2 )
+                const bool h1 = 2 * A + 1 < na, hm = A >= 1, hp = 2 * A + 2 < na;
+                const T w0 = A == 0 ? T( 1 ) : T( 0.75 ), w1 = ! h1 ? T( 0 ) : A + 1 < m ? T( 0.75 ) : T( 1 ), wm = hm ? T( 0.25 ) : T( 0 ), wp = hp ? T( 0.25 ) : T( 0 );
+                const T *r0 = f + SI( 2 * A ) * nb, *r1 = h1 ? r0 + nb : r0, *rm = hm ? r0 - nb : r0, *rp = hp ? r0 + 2 * nb : r0;
                 T *cr = c + A * nb;
                 #pragma omp simd
                 for( int b = 0; b < nb; ++b ) cr[ b ] = w0 * r0[ b ] + w1 * r1[ b ] + wm * rm[ b ] + wp * rp[ b ];
@@ -2237,45 +2313,54 @@ struct TensorPrecond {
     }
     void restrict_b( const T *f, int na, int nb, T *c ) const {
         par.slices( na, SI( na ) * nb, [&]( int a0, int a1, int ) {
-            for( int a = a0; a < a1; ++a ) Tents::restrict_row( f + a * nb, nb / 2, c + a * ( nb / 2 ) );
+            for( int a = a0; a < a1; ++a ) Tents::restrict_row( f + SI( a ) * nb, nb, c + SI( a ) * Tents::coarse( nb ) );
         } );
     }
-    void prolong_a_add( const T *c, int ma, int nb, T *f ) const {
+    // ( na: the fine rows; the coarse ones are Tents::coarse( na ) )
+    void prolong_a_add( const T *c, int na, int nb, T *f ) const {
+        const int ma = Tents::coarse( na );
         par.slices( ma, SI( ma ) * nb * 2, [&]( int A0, int A1, int ) {
             for( int A = A0; A < A1; ++A ) {
-                const T *c0 = c + A * nb, *cm = A >= 1 ? c0 - nb : c0, *cp = A <= ma - 2 ? c0 + nb : c0;
+                const T *c0 = c + SI( A ) * nb, *cm = A >= 1 ? c0 - nb : c0, *cp = A <= ma - 2 ? c0 + nb : c0;
                 const T e0 = A == 0 ? T( 1 ) : T( 0.75 ), em = A == 0 ? T( 0 ) : T( 0.25 ), e1 = A == ma - 1 ? T( 1 ) : T( 0.75 ), ep = A == ma - 1 ? T( 0 ) : T( 0.25 );
-                T *t0 = f + 2 * A * nb, *t1 = t0 + nb;
-                #pragma omp simd
-                for( int b = 0; b < nb; ++b ) { t0[ b ] += e0 * c0[ b ] + em * cm[ b ]; t1[ b ] += e1 * c0[ b ] + ep * cp[ b ]; }
+                T *t0 = f + SI( 2 * A ) * nb, *t1 = t0 + nb;
+                if( 2 * A + 1 < na ) {
+                    #pragma omp simd
+                    for( int b = 0; b < nb; ++b ) { t0[ b ] += e0 * c0[ b ] + em * cm[ b ]; t1[ b ] += e1 * c0[ b ] + ep * cp[ b ]; }
+                } else {                                 // ( na odd, the last coarse row: one fine row )
+                    #pragma omp simd
+                    for( int b = 0; b < nb; ++b ) t0[ b ] += e0 * c0[ b ] + em * cm[ b ];
+                }
             }
         } );
     }
-    void prolong_b_add( const T *c, int na, int mb, T *f ) const {
-        par.slices( na, SI( na ) * mb * 2, [&]( int a0, int a1, int ) {
-            for( int a = a0; a < a1; ++a ) Tents::prolong_row_add( c + a * mb, mb, f + a * 2 * mb );
+    // ( nb: the fine columns )
+    void prolong_b_add( const T *c, int na, int nb, T *f ) const {
+        const int mb = Tents::coarse( nb );
+        par.slices( na, SI( na ) * nb, [&]( int a0, int a1, int ) {
+            for( int a = a0; a < a1; ++a ) Tents::prolong_row_add( c + SI( a ) * mb, nb, f + SI( a ) * nb );
         } );
     }
 
     // ---- hooks of pcg ----
     // row a of the new residual: copy, its b restriction ( 0, 1 ) -- rows independent
     void row_b( int a, const T *rv ) {
-        std::memcpy( g[ 0 ].data() + a * N, rv, N * sizeof( T ) );
-        Tents::restrict_row( rv, N / 2, g[ gi( 0, 1 ) ].data() + a * ( N / 2 ) );
+        std::memcpy( g[ 0 ].data() + SI( a ) * Nb, rv, Nb * sizeof( T ) );
+        if( Lb >= 1 ) Tents::restrict_row( rv, Nb, g[ gi( 0, 1 ) ].data() + SI( a ) * sb[ 1 ] );
     }
     // the rest of the tree from the ( 0, 0 ) and ( 0, 1 ) grids, scaling, prolongation down to ( 1, 0 ) and ( 0, 1 ) ( a fused
     // version, each level's chain along b row by row in one launch, was tried 2026-11-20: same CG, no faster )
     // ( the grids of a level la above the last kept one carry nothing back: not restricted, not prolonged )
-    int lb_top( int la ) const { for( int lb = L; lb >= 1; --lb ) if( kept( la, lb ) ) return lb; return la ? 0 : 1; }
+    int lb_top( int la ) const { for( int lb = Lb; lb >= 1; --lb ) if( kept( la, lb ) ) return lb; return la ? 0 : 1; }
     void coarse() {
-        restrict_a( g[ 0 ].data(), N, N, g[ gi( 1, 0 ) ].data() );
-        for( int la = 2; la <= L; ++la ) restrict_a( g[ gi( la - 1, 0 ) ].data(), N >> ( la - 1 ), N, g[ gi( la, 0 ) ].data() );
-        for( int la = 0; la <= L; ++la )
-            for( int lb = la ? 1 : 2, top = lb_top( la ); lb <= top; ++lb ) restrict_b( g[ gi( la, lb - 1 ) ].data(), N >> la, N >> ( lb - 1 ), g[ gi( la, lb ) ].data() );
-        for( int q = 1; q < ( L + 1 ) * ( L + 1 ); ++q ) {
+        if( La >= 1 ) restrict_a( g[ 0 ].data(), Na, Nb, g[ gi( 1, 0 ) ].data() );
+        for( int la = 2; la <= La; ++la ) restrict_a( g[ gi( la - 1, 0 ) ].data(), sa[ la - 1 ], Nb, g[ gi( la, 0 ) ].data() );
+        for( int la = 0; la <= La; ++la )
+            for( int lb = la ? 1 : 2, top = lb_top( la ); lb <= top; ++lb ) restrict_b( g[ gi( la, lb - 1 ) ].data(), sa[ la ], sb[ lb - 1 ], g[ gi( la, lb ) ].data() );
+        for( int q = 1; q < ( La + 1 ) * ( Lb + 1 ); ++q ) {
             T *v = g[ q ].data();
             const int n = int( g[ q ].size() );
-            if( q % ( L + 1 ) > lb_top( q / ( L + 1 ) ) ) continue;
+            if( q % ( Lb + 1 ) > lb_top( q / ( Lb + 1 ) ) ) continue;
             if( Di[ q ].empty() ) { std::fill( v, v + n, T( 0 ) ); continue; }
             const T *d = Di[ q ].data();
             par.slices( n, n, [&]( int c0, int c1, int ) {
@@ -2283,21 +2368,22 @@ struct TensorPrecond {
                 for( int c2 = c0; c2 < c1; ++c2 ) v[ c2 ] *= d[ c2 ];
             } );
         }
-        for( int la = 0; la <= L; ++la )
-            for( int lb = lb_top( la ); lb >= ( la ? 1 : 2 ); --lb ) prolong_b_add( g[ gi( la, lb ) ].data(), N >> la, N >> lb, g[ gi( la, lb - 1 ) ].data() );
-        for( int la = L; la >= 2; --la ) prolong_a_add( g[ gi( la, 0 ) ].data(), N >> la, N, g[ gi( la - 1, 0 ) ].data() );
+        for( int la = 0; la <= La; ++la )
+            for( int lb = lb_top( la ); lb >= ( la ? 1 : 2 ); --lb ) prolong_b_add( g[ gi( la, lb ) ].data(), sa[ la ], sb[ lb - 1 ], g[ gi( la, lb - 1 ) ].data() );
+        for( int la = La; la >= 2; --la ) prolong_a_add( g[ gi( la, 0 ) ].data(), sa[ la - 1 ], Nb, g[ gi( la - 1, 0 ) ].data() );
     }
     // row a of z ( already r / diag ): add the ( 0, 1 ) and ( 1, 0 ) parts
     void row_c( int a, T *zr ) const {
-        Tents::prolong_row_add( g[ gi( 0, 1 ) ].data() + a * ( N / 2 ), N / 2, zr );
-        const int m = N / 2, A = a / 2, W = N;
-        const T *c0 = g[ gi( 1, 0 ) ].data() + A * W;
+        if( Lb >= 1 ) Tents::prolong_row_add( g[ gi( 0, 1 ) ].data() + SI( a ) * sb[ 1 ], Nb, zr );
+        if( La < 1 ) return;
+        const int m = sa[ 1 ], A = a / 2, W = Nb;
+        const T *c0 = g[ gi( 1, 0 ) ].data() + SI( A ) * W;
         T e, en;
         const T *cn;
         if( a % 2 == 0 ) { e = A == 0 ? T( 1 ) : T( 0.75 ); en = A == 0 ? T( 0 ) : T( 0.25 ); cn = A >= 1 ? c0 - W : c0; }
         else { e = A == m - 1 ? T( 1 ) : T( 0.75 ); en = A == m - 1 ? T( 0 ) : T( 0.25 ); cn = A <= m - 2 ? c0 + W : c0; }
         #pragma omp simd
-        for( int b = 0; b < N; ++b ) zr[ b ] += e * c0[ b ] + en * cn[ b ];
+        for( int b = 0; b < Nb; ++b ) zr[ b ] += e * c0[ b ] + en * cn[ b ];
     }
 };
 
@@ -2308,8 +2394,8 @@ inline double pcg_t[ 6 ] = {};                          // ( TEMPORARY: SDOT_SOL
 inline int pcg_fused( const Operator &op, TensorPrecond &M, const std::vector<T> &b, std::vector<T> &x, T rtol, int maxit, const Par &par ) {
     double tq = now_ms();
     auto lapq = [&]( int k ) { const double t = now_ms(); pcg_t[ k ] += t - tq; tq = t; };
-    const int N = op.N, P = op.P, PP = P * P;
-    const SI nn = SI( N ) * N;
+    const int Na = op.Na, Nb = op.Nb, P = op.P, PP = op.PP;
+    const SI nn = SI( Na ) * Nb;
     std::vector<T> r = b, z( PP, 0 ), p( PP, 0 ), q( PP, 0 );
     std::fill( x.begin(), x.end(), 0 );
     const T *W = op.W->data(), *id0 = M.id0.data();
@@ -2319,7 +2405,7 @@ inline int pcg_fused( const Operator &op, TensorPrecond &M, const std::vector<T>
     auto add3 = []( T3 &a, const T3 &c ) { a[ 0 ] += c[ 0 ]; a[ 1 ] += c[ 1 ]; a[ 2 ] += c[ 2 ]; };
 
     auto pass_c = [ & ]( T &s, T &rz ) {
-        const T3 sums = par.reduce( N, nn * 4, T3{ 0, 0, 0 }, [&]( int a0, int a1 ) {
+        const T3 sums = par.reduce( Na, nn * 4, T3{ 0, 0, 0 }, [&]( int a0, int a1 ) {
             T sz = 0, rzr = 0, sr = 0;
             for( int a = a0; a < a1; ++a ) {
                 const int row = ( a + 1 ) * P + 1;
@@ -2327,26 +2413,26 @@ inline int pcg_fused( const Operator &op, TensorPrecond &M, const std::vector<T>
                 const T *rr = r.data() + row;
                 M.row_c( a, zr );
                 #pragma omp simd reduction( +: sz, rzr, sr )
-                for( int x = 0; x < N; ++x ) { sz += zr[ x ]; rzr += rr[ x ] * zr[ x ]; sr += rr[ x ]; }
+                for( int x = 0; x < Nb; ++x ) { sz += zr[ x ]; rzr += rr[ x ] * zr[ x ]; sr += rr[ x ]; }
             }
             return T3{ sz, rzr, sr };
         }, add3 );
-        s = sums[ 0 ] / ( T( N ) * N );
+        s = sums[ 0 ] / ( T( Na ) * Nb );
         rz = sums[ 1 ] - s * sums[ 2 ];
     };
 
-    T nb = par.template sum<T>( P, SI( PP ), [&]( int r0, int r1 ) {
+    T nb = par.template sum<T>( Na + 2, SI( PP ), [&]( int r0, int r1 ) {
         T s = 0;
         for( size_t i = size_t( r0 ) * P; i < size_t( r1 ) * P; ++i ) s += b[ i ] * b[ i ];
         return s;
     } );
     nb = std::sqrt( nb );
     if( nb == 0 ) return 0;
-    par.slices( N, nn * 3, [&]( int a0, int a1, int ) {
+    par.slices( Na, nn * 3, [&]( int a0, int a1, int ) {
         for( int a = a0; a < a1; ++a ) {
             const int row = ( a + 1 ) * P + 1;
             #pragma omp simd
-            for( int x = 0; x < N; ++x ) z[ row + x ] = r[ row + x ] * id0[ row + x ];
+            for( int x = 0; x < Nb; ++x ) z[ row + x ] = r[ row + x ] * id0[ row + x ];
             M.row_b( a, r.data() + row );
         }
     } );
@@ -2358,22 +2444,22 @@ inline int pcg_fused( const Operator &op, TensorPrecond &M, const std::vector<T>
     lapq( 5 );
     for( ; it < maxit; ++it ) {
         // pass A: the new direction, then the matvec ( a row reads the rows a - 1 .. a + 1 of p: two launches )
-        par.slices( N, nn * 3, [&]( int a0, int a1, int ) {
+        par.slices( Na, nn * 3, [&]( int a0, int a1, int ) {
             for( int a = a0; a < a1; ++a ) {
                 const int row = ( a + 1 ) * P + 1;
                 #pragma omp simd
-                for( int x = 0; x < N; ++x ) p[ row + x ] = z[ row + x ] - s + beta * p[ row + x ];
+                for( int x = 0; x < Nb; ++x ) p[ row + x ] = z[ row + x ] - s + beta * p[ row + x ];
             }
         } );
         lapq( 0 );
-        T pq = par.template sum<T>( N, nn * 18, [&]( int a0, int a1 ) {
+        T pq = par.template sum<T>( Na, nn * 18, [&]( int a0, int a1 ) {
             T pq = 0;
             const T *pv = p.data();
             T *qv = q.data();
             for( int a = a0; a < a1; ++a ) {
                 const int r0 = ( a + 1 ) * P + 1;
                 #pragma omp simd reduction( +: pq )
-                for( int x = 0; x < N; ++x ) {
+                for( int x = 0; x < Nb; ++x ) {
                     const int i = r0 + x;
                     const T vi = pv[ i ];
                     T acc = 0;
@@ -2395,14 +2481,14 @@ inline int pcg_fused( const Operator &op, TensorPrecond &M, const std::vector<T>
         if( ! ( pq > 0 ) ) break;                        // ( the rounding of a system solved as far as it can be )
         // pass B
         const T alpha = rz / pq;
-        const T rr = par.template sum<T>( N, nn * 7, [&]( int a0, int a1 ) {
+        const T rr = par.template sum<T>( Na, nn * 7, [&]( int a0, int a1 ) {
             T rr = 0;
             for( int a = a0; a < a1; ++a ) {
                 const int row = ( a + 1 ) * P + 1;
                 T *xr = x.data() + row, *rv = r.data() + row, *zr = z.data() + row;
                 const T *pr = p.data() + row, *qr = q.data() + row, *dr = id0 + row;
                 #pragma omp simd reduction( +: rr )
-                for( int i = 0; i < N; ++i ) {
+                for( int i = 0; i < Nb; ++i ) {
                     xr[ i ] += alpha * pr[ i ];
                     const T ri = rv[ i ] - alpha * qr[ i ];
                     rv[ i ] = ri;
@@ -2433,47 +2519,59 @@ inline int pcg_fused( const Operator &op, TensorPrecond &M, const std::vector<T>
 struct Options {
     double tol_abs = 0, tol_rel = 1e-9;                  ///< stop when max | m - t | <= tol_abs ( mass units ) or max | m - t | / t <= tol_rel
     double ctol = 1e-2;                                  ///< the relative tolerance of the coarse levels
-    int    n0 = 64;                                      ///< the coarsest level ( `N` itself: no coarse to fine )
+    int    n0 = 64;                                      ///< the coarsening stops at a level whose longer side is at most this ( 32 at least )
     int    max_iter = 50;
     double cg_rtol = 1e-2;
     double conv_threshold = 1e-2;                        ///< an image: the width continuation when the start leaves a cell under this times its target ( 0: never )
+    int    residual = RES_LOG;                           ///< the residual asked for ( `GridSteps.h`: in the iterations that crush a cell only )
+    int    robust = R_ALL;                               ///< `GridSteps.h::Robust`
+    int    step = sdotplan::STEP_OPTIMAL;                ///< `GridSteps.h::GridStep` ( `sdotplan/NewtonRules.h::StepKind` )
 };
 
 struct Stats {
     int status = 0, nb_iter = 0, nb_diag = 0, nb_backtracks = 0, lin_nb_iter = 0, nb_levels = 0;
+    int nb_log_iter = 0, nb_fallbacks = 0;               ///< the iterations in the log residual; the levels solved again by the width continuation
+    int nb_alpha = 0;                                    ///< OPTIMAL: the passes of `alpha*`
     double domain_mass = 1;
-    double residual = 0, residual0 = -1, t_diag = 0, t_lin = 0, t_total = 0;
+    double residual = 0, residual_rel = 0, residual0 = -1, t_diag = 0, t_lin = 0, t_total = 0;
     bool exhausted = false;
 };
 
-/// psi on the n x n grid -> psi on the 2n x 2n grid, by separable cubic Lagrange interpolation ( exact on quadratics: the
-/// |x|^2 part of psi gives no parity pattern ). Index units: x_f = 2 x_c + 1/2, and psi_f = 4 psi_c
-inline std::vector<T> refine_psi( int n, const std::vector<T> &pc, const Par &par ) {
-    const int N = 2 * n;
-    std::vector<int> j0( N );
-    std::vector<std::array<T,4>> w( N );
-    for( int a = 0; a < N; ++a ) {
-        const T u = ( a - T( 0.5 ) ) / 2;
-        j0[ a ] = std::clamp( int( std::floor( u ) ) - 1, 0, n - 4 );
-        for( int k = 0; k < 4; ++k ) {
-            T l = 1;
-            for( int m = 0; m < 4; ++m ) if( m != k ) l *= ( u - j0[ a ] - m ) / T( k - m );
-            w[ a ][ k ] = l;
+/// psi on the ma x mb grid -> psi on the na x nb grid of the next finer level ( na = 2 ma or 2 ma - 1, the same for b: the coarse
+/// cells are 2 x 2 fine ones from the corner, `Dims` ), by separable cubic Lagrange interpolation ( exact on quadratics: the |x|^2 part
+/// of psi gives no parity pattern; fewer points along an axis of fewer than 4 coarse cells ). Index units: the fine centre a sits at
+/// ( a - 1/2 ) / 2 in coarse indices, and psi_f = 4 psi_c
+inline std::vector<T> refine_psi( int ma, int mb, const std::vector<T> &pc, const Par &par, int na, int nb ) {
+    struct Axis { std::vector<int> j0; std::vector<std::array<T,4>> w; int K; };
+    auto axis = []( int m, int n ) {
+        Axis ax;
+        ax.K = std::min( 4, m );
+        ax.j0.resize( n ); ax.w.resize( n );
+        for( int a = 0; a < n; ++a ) {
+            const T u = ( a - T( 0.5 ) ) / 2;
+            ax.j0[ a ] = std::clamp( int( std::floor( u ) ) - 1, 0, m - ax.K );
+            for( int k = 0; k < 4; ++k ) {
+                T l = k < ax.K ? T( 1 ) : T( 0 );
+                for( int q = 0; q < ax.K && k < ax.K; ++q ) if( q != k ) l *= ( u - ax.j0[ a ] - q ) / T( k - q );
+                ax.w[ a ][ k ] = l;
+            }
         }
-    }
-    std::vector<T> t( N * n ), pf( N * N );
-    par.slices( N, SI( N ) * n * 4, [&]( int a0, int a1, int ) {
-        for( int a = a0; a < a1; ++a ) for( int b = 0; b < n; ++b ) {
+        return ax;
+    };
+    const Axis A = axis( ma, na ), Bx = axis( mb, nb );
+    std::vector<T> t( size_t( na ) * mb ), pf( size_t( na ) * nb );
+    par.slices( na, SI( na ) * mb * 4, [&]( int a0, int a1, int ) {
+        for( int a = a0; a < a1; ++a ) for( int b = 0; b < mb; ++b ) {
             T v = 0;
-            for( int k = 0; k < 4; ++k ) v += w[ a ][ k ] * pc[ ( j0[ a ] + k ) * n + b ];
-            t[ a * n + b ] = v;
+            for( int k = 0; k < A.K; ++k ) v += A.w[ a ][ k ] * pc[ size_t( A.j0[ a ] + k ) * mb + b ];
+            t[ size_t( a ) * mb + b ] = v;
         }
     } );
-    par.slices( N, SI( N ) * N * 4, [&]( int a0, int a1, int ) {
-        for( int a = a0; a < a1; ++a ) for( int b = 0; b < N; ++b ) {
+    par.slices( na, SI( na ) * nb * 4, [&]( int a0, int a1, int ) {
+        for( int a = a0; a < a1; ++a ) for( int b = 0; b < nb; ++b ) {
             T v = 0;
-            for( int k = 0; k < 4; ++k ) v += w[ b ][ k ] * t[ a * n + j0[ b ] + k ];
-            pf[ a * N + b ] = 4 * v;
+            for( int k = 0; k < Bx.K; ++k ) v += Bx.w[ b ][ k ] * t[ size_t( a ) * mb + Bx.j0[ b ] + k ];
+            pf[ size_t( a ) * nb + b ] = 4 * v;
         }
     } );
     return pf;
@@ -2485,43 +2583,41 @@ inline std::vector<T> refine_psi( int n, const std::vector<T> &pc, const Par &pa
 /// weights of the previous width, whose thin cells the repair would push into the jumps of the image -- 77 steps instead of 6 )
 template<class Integ>
 void newton( Evaluator<Integ> &ev, std::vector<T> target, std::vector<T> &psi, double tol_rel, double tol_abs, double S,
-             const Options &o, Stats &st, double domain = 0, bool repair_start = true ) {
+             const Options &o, Stats &st, double domain = 0, bool repair_start = true, bool at_psi = false ) {
     const double tw0 = now_ms();                         // ( TEMPORARY: SDOT_SOLVE_TRACE, the phases of a solve )
     double tw_limit = 0, tw_repair = 0;
-    const int N = ev.N;
+    const int Na = ev.Na, Nb = ev.Nb;
     const Par &par = ev.par;
-    const SI nn = SI( N ) * N;
+    const SI nn = SI( Na ) * Nb;
     Operator op;
     TensorPrecond M;
     M.par = par;
-    const int P = N + 2, PP = P * P;
-    std::vector<T> rhs( PP ), dx( PP ), trial( N * N );
-    // the residual of masses `m`: the largest relative and absolute errors, the squared L2 norm, the smallest mass
-    struct Err { T rel = 0, abs = 0, l2 = 0, mmin = std::numeric_limits<T>::max(); };
-    auto err_of = [ & ]( const std::vector<T> &m ) {
-        Err r = par.reduce( N, nn, Err{}, [&]( int a0, int a1 ) {
-            Err e;
-            for( SI i = SI( a0 ) * N; i < SI( a1 ) * N; ++i ) {
-                const T d = std::abs( m[ i ] - target[ i ] );
-                e.abs = std::max( e.abs, d );
-                e.rel = std::max( e.rel, target[ i ] > 0 ? d / target[ i ] : d > 0 ? T( 1e300 ) : T( 0 ) );
-                e.l2 += d * d;
-                e.mmin = std::min( e.mmin, m[ i ] );
-            }
-            return e;
-        }, []( Err &a, const Err &b ) { a.rel = std::max( a.rel, b.rel ); a.abs = std::max( a.abs, b.abs ); a.l2 += b.l2; a.mmin = std::min( a.mmin, b.mmin ); } );
-        r.l2 = std::sqrt( r.l2 );
-        return r;
+    const int P = Nb + 2, PP = ( Na + 2 ) * P;
+    std::vector<T> rhs( PP ), dx( PP ), trial( nn );
+    // what the masses `m` say ( `GridSteps.h::StepErr` ): the largest relative and absolute errors, the L2 norm, the smallest mass and
+    // ratio to the target; with `log`, the sums of the log residual
+    using Err = StepErr;
+    auto err_of = [ & ]( const std::vector<T> &m, bool log ) {
+        auto pass = [ & ]<bool LOG>() {
+            return par.reduce( Na, nn, StepErr::identity( LOG ), [&]( int a0, int a1 ) {
+                StepErr e = StepErr::identity( LOG );
+                for( SI i = SI( a0 ) * Nb; i < SI( a1 ) * Nb; ++i ) e.template add<LOG>( m[ i ], target[ i ] );
+                return e;
+            }, []( StepErr &a, const StepErr &b ) { a.combine( b ); } );
+        };
+        return log ? pass.template operator()<true>() : pass.template operator()<false>();
     };
     auto done = [ & ]( const Err &e ) { return e.rel <= tol_rel || e.abs <= tol_abs * S; };
-    ev.run( psi );
-    ++st.nb_diag;
+    if( ! at_psi ) {                                     // ( `at_psi`: the caller has just run `ev` on `psi` )
+        ev.run( psi );
+        ++st.nb_diag;
+    }
     // the targets scaled to what the domain holds ( a density with mass outside of it: a gaussian on a box ), as
     // `sdotplan/Solve.h` does -- the cells tile the domain whatever psi, but the finer levels take it from the coarsest: a start
     // interpolated across very sharp masses can have cells that a far seed should cut and that the certificates of the rings let through
     {
         T sm = 0, st_ = 0;
-        for( int i = 0; i < N * N; ++i ) { sm += ev.mass[ i ]; st_ += target[ i ]; }
+        for( SI i = 0; i < nn; ++i ) { sm += ev.mass[ i ]; st_ += target[ i ]; }
         if( domain > 0 ) sm = T( domain * S );
         for( auto &t : target ) t *= sm / st_;
         st.domain_mass = double( sm / S );
@@ -2533,14 +2629,14 @@ void newton( Evaluator<Integ> &ev, std::vector<T> target, std::vector<T> &psi, d
     auto repair_ = [ & ]( std::vector<T> &p ) {
         rlo.resize( nn ); rhi.resize( nn ); rstep.resize( nn ); rtouched.resize( nn );
         int nb_small = 0;
-        for( int i = 0; i < N * N; ++i ) {
+        for( SI i = 0; i < nn; ++i ) {
             sdotplan::warm_repair_init( rlo[ i ], rhi[ i ], rstep[ i ], rtouched[ i ], 1.0, false );
             nb_small += ev.mass[ i ] < sdotplan::WarmRepair::LO * target[ i ];
         }
-        if( ! sdotplan::WarmRepair::worth( nb_small, double( N ) * N ) ) return;
+        if( ! sdotplan::WarmRepair::worth( nb_small, double( nn ) ) ) return;
         for( int round = 0; round < sdotplan::WarmRepair::MAX_ROUNDS; ++round ) {
             bool moved = false;
-            for( int i = 0; i < N * N; ++i ) moved |= sdotplan::warm_repair_cell( ev.mass[ i ], target[ i ], p[ i ], rlo[ i ], rhi[ i ], rstep[ i ], rtouched[ i ], 1.0 );
+            for( SI i = 0; i < nn; ++i ) moved |= sdotplan::warm_repair_cell( ev.mass[ i ], target[ i ], p[ i ], rlo[ i ], rhi[ i ], rstep[ i ], rtouched[ i ], 1.0 );
             if( ! moved ) break;
             ev.run( p );
             ++st.nb_diag;
@@ -2550,16 +2646,16 @@ void newton( Evaluator<Integ> &ev, std::vector<T> target, std::vector<T> &psi, d
     // ( the line search on the L2 norm of the residual: the one an ( inexact ) Newton step reduces as predicted -- the largest
     // relative error can sit on a small cell that a CG at 1e-2 leaves out )
     const T min_t = *std::min_element( target.begin(), target.end() );
-    Err err = err_of( ev.mass );
+    Err err = err_of( ev.mass, false );
     if( st.residual0 < 0 ) st.residual0 = err.abs / S;
     if( repair_start && err.mmin < sdotplan::WarmRepair::LO * min_t ) {
         repair( psi );
-        err = err_of( ev.mass );
+        err = err_of( ev.mass, false );
         if( ! ( err.mmin > 0 ) ) {                       // ( too many cells, or a search that failed: the last resort is the Voronoi, as in `sdotplan/Solve.h` )
             std::fill( psi.begin(), psi.end(), T( 0 ) );
             ev.run( psi );
             ++st.nb_diag;
-            err = err_of( ev.mass );
+            err = err_of( ev.mass, false );
         }
     }
     const T eps0 = T( 0.5 ) * std::min( err.mmin, T( sdotplan::WarmRepair::LO ) * min_t );
@@ -2567,11 +2663,14 @@ void newton( Evaluator<Integ> &ev, std::vector<T> target, std::vector<T> &psi, d
     // THE LIMIT OF THE STEP ( `sdotplan/Bounds.h` ): the trial at `tau` left cells under the floor. Each one, its edges frozen as in
     // the accepted diagram ( `ev` is put back on `psi` for that ), bisected on `tau`: what goes back is the largest `tau` that
     // keeps them all above the floor, 0 when they do not fall with their edges frozen. An edge may still appear before: the trial checks
+    // The same pass gives `alpha*` ( OPTIMAL, `GridSteps.h::GridStep` ) on every cell ( `crossing( tau, pick )`: -1 when none of the
+    // picked cells falls at `tau` )
     std::vector<int> bad, bad_nb, bad_of, cand, fell;
     std::vector<char> below;
-    auto tau_limit_ = [ & ]( T tau ) {
+    auto crossing_ = [ & ]( T tau, auto &&pick ) {
         bad.clear();
-        for( int i = 0; i < N * N; ++i ) if( ev.mass[ i ] <= eps0 ) bad.push_back( i );
+        for( SI i = 0; i < nn; ++i ) if( pick( i ) ) bad.push_back( i );
+        if( bad.empty() ) return T( -1 );
         ev.geometry( psi );
         bad_nb.clear(); bad_of.assign( 1, 0 ); cand.clear();
         for( SI q = 0; q < SI( bad.size() ); ++q ) {
@@ -2584,8 +2683,8 @@ void newton( Evaluator<Integ> &ev, std::vector<T> target, std::vector<T> &psi, d
             if( n ) cand.push_back( int( q ) );
         }
         auto falling = [ & ]( T s ) {
-            par.slices( N, nn, [&]( int a0, int a1, int ) {
-                for( int a = a0; a < a1; ++a ) for( int b = 0; b < N; ++b ) trial[ a * N + b ] = psi[ a * N + b ] + s * dx[ ( a + 1 ) * P + b + 1 ];
+            par.slices( Na, nn, [&]( int a0, int a1, int ) {
+                for( int a = a0; a < a1; ++a ) for( int b = 0; b < Nb; ++b ) trial[ a * Nb + b ] = psi[ a * Nb + b ] + s * dx[ ( a + 1 ) * P + b + 1 ];
             } );
             below.assign( cand.size(), 0 );
             par.slices( int( cand.size() ), SI( cand.size() ) * 1024, [&]( int c0, int c1, int t ) {
@@ -2598,7 +2697,7 @@ void newton( Evaluator<Integ> &ev, std::vector<T> target, std::vector<T> &psi, d
             for( size_t c = 0; c < cand.size(); ++c ) if( below[ c ] ) fell.push_back( cand[ c ] );
         };
         falling( tau );
-        if( fell.empty() ) return T( 0 );
+        if( fell.empty() ) return T( -1 );
         cand.swap( fell );
         T lo = 0, hi = tau;
         for( int r = 0; r < 48 && hi > T( 1e-10 ) && ! ( lo > 0 && hi - lo <= T( 0.05 ) * hi ); ++r ) {
@@ -2609,230 +2708,401 @@ void newton( Evaluator<Integ> &ev, std::vector<T> target, std::vector<T> &psi, d
         }
         return lo;
     };
-    auto tau_limit = [ & ]( T tau ) { const double t = now_ms(); const T r = tau_limit_( tau ); tw_limit += now_ms() - t; return r; };
+    auto tau_limit = [ & ]( T tau ) {
+        const double t = now_ms();
+        const T r = crossing_( tau, [ & ]( SI i ) { return ev.mass[ i ] <= eps0; } );
+        tw_limit += now_ms() - t;
+        return std::max( r, T( 0 ) );
+    };
+    // ( `alpha*`: every cell of the diagram of `psi` ( `ev` there ), its edges frozen, its first crossing in `( 0, tau ]`; `tau` when none
+    // falls. Measured against the cells that the linear model `m + tau ( H dx )` drops under a quarter: those never fell, the cells a full
+    // step crushes are squeezed by their neighbours, a second-order effect -- `fix-grid-steps.md` )
+    auto alpha_star = [ & ]( T tau ) {
+        const double t = now_ms();
+        const T r = crossing_( tau, []( SI ) { return true; } );
+        tw_limit += now_ms() - t;
+        ++st.nb_alpha;
+        if( std::getenv( "SDOT_SOLVE_TRACE" ) && std::atoi( std::getenv( "SDOT_SOLVE_TRACE" ) ) > 1 )
+            std::printf( "      alpha* at tau %.3e: crossing %.3e\n", double( tau ), double( r ) );
+        return r < 0 ? double( tau ) : double( r );
+    };
+    // the residual of each iteration ( `sdotplan/NewtonRules.h` ), the first `tau` of each ( `GridSteps.h` )
+    sdotplan::ResidualRule rule( o.robust & R_LOG ? o.residual : RES_LIN, NO_START_PHASE, sdotplan::CRUSH_RESIDUAL );
+    GridStep step;
+    step.kind = o.step;
+    step.first.on = o.robust & R_STEP;
     for( int it = 1; it <= o.max_iter && ! done( err ) && ! ev.exhausted; ++it ) {
-        // the linear system H dx = target - m
+        const int res = rule.choose( double( err.rel ), double( err.xmin ) );
+        if( res == RES_LOG && ! err.log ) err = err_of( ev.mass, true );
+        const double nr = err.merit( res );
+        const T cr = T( err.c() );
+        // the linear system H dx = b ( LIN: target - m )
         const double tl = now_ms();
         op.bind( ev );
         M.build( op );
         std::fill( rhs.begin(), rhs.end(), 0 );
-        T sb = par.template sum<T>( N, nn, [&]( int a0, int a1 ) {
+        T sb = par.template sum<T>( Na, nn, [&]( int a0, int a1 ) {
             T s = 0;
-            for( int a = a0; a < a1; ++a ) for( int b = 0; b < N; ++b ) s += rhs[ ( a + 1 ) * P + b + 1 ] = target[ a * N + b ] - ev.mass[ a * N + b ];
+            for( int a = a0; a < a1; ++a ) for( int b = 0; b < Nb; ++b ) s += rhs[ ( a + 1 ) * P + b + 1 ] = T( rhs_of( res, ev.mass[ a * Nb + b ], target[ a * Nb + b ], cr ) );
             return s;
         } );
         // ( H is singular along the constants: drop the mean of the rhs, the rounding of the sums of the masses )
-        sb /= T( N ) * N;
-        par.slices( N, nn, [&]( int a0, int a1, int ) {
-            for( int a = a0; a < a1; ++a ) for( int b = 0; b < N; ++b ) rhs[ ( a + 1 ) * P + b + 1 ] -= sb;
+        sb /= T( nn );
+        par.slices( Na, nn, [&]( int a0, int a1, int ) {
+            for( int a = a0; a < a1; ++a ) for( int b = 0; b < Nb; ++b ) rhs[ ( a + 1 ) * P + b + 1 ] -= sb;
         } );
+        // ( TEMPORARY, bench/linear: `SDOT_GRID_LIN_DUMP=prefix` writes the system of every Newton step of size
+        // `SDOT_GRID_LIN_DUMP_N` ( all sizes if unset ) to prefix_<k>.bin, in the format of gpu/Linear2D.cuh::dump_system )
+        if( const char *pre = std::getenv( "SDOT_GRID_LIN_DUMP" ) ) {
+            const char *dn = std::getenv( "SDOT_GRID_LIN_DUMP_N" );
+            if( *pre && ( ! dn || std::atoi( dn ) == Nb ) ) {
+                static int dump_count = 0;
+                const T *Wv = op.W->data();
+                const SI n_ = nn;
+                std::vector<std::int64_t> row( n_ + 1, 0 );
+                std::vector<std::uint32_t> col;
+                std::vector<double> val, dia( n_ ), bb( n_ );
+                std::vector<std::pair<std::uint32_t,double>> ent;
+                for( int a = 0; a < Na; ++a ) for( int b = 0; b < Nb; ++b ) {
+                    const SI i = SI( a ) * Nb + b;
+                    const int ip = ( a + 1 ) * P + b + 1;
+                    ent.clear();
+                    for( int k = 0; k < 8; ++k ) {
+                        const T w = Wv[ k * PP + ip ];
+                        const int a2 = a + T1::off_x[ k ], b2 = b + T1::off_y[ k ];
+                        if( w != 0 && a2 >= 0 && a2 < Na && b2 >= 0 && b2 < Nb ) ent.emplace_back( std::uint32_t( a2 * Nb + b2 ), double( w ) );
+                    }
+                    for( int e = op.ex_row[ a ]; e < op.ex_row[ a + 1 ]; ++e ) {
+                        if( op.ex_ij[ e ].first != ip ) continue;
+                        const int jp = op.ex_ij[ e ].second;
+                        ent.emplace_back( std::uint32_t( ( jp / P - 1 ) * Nb + jp % P - 1 ), double( op.ex_w[ e ] ) );
+                    }
+                    std::sort( ent.begin(), ent.end() );
+                    double s = 0;
+                    for( auto &[ c, w ] : ent ) { col.push_back( c ); val.push_back( w ); s += w; }
+                    dia[ i ] = s; row[ i + 1 ] = SI( col.size() ); bb[ i ] = double( rhs[ ip ] );
+                }
+                const std::string name = std::string( pre ) + "_" + std::to_string( dump_count++ ) + ".bin";
+                if( FILE *f = std::fopen( name.c_str(), "wb" ) ) {
+                    const std::int64_t head[ 3 ] = { n_, std::int64_t( col.size() ), 4 };
+                    std::fwrite( head, 8, 3, f ); std::fwrite( row.data(), 8, n_ + 1, f ); std::fwrite( col.data(), 4, col.size(), f );
+                    std::fwrite( val.data(), 8, val.size(), f ); std::fwrite( dia.data(), 8, n_, f ); std::fwrite( bb.data(), 8, n_, f );
+                    std::fclose( f );
+                }
+            }
+        }
         const int cg_its = pcg_fused( op, M, rhs, dx, o.cg_rtol, 20000, par );
         st.lin_nb_iter += cg_its;
         st.t_lin += ( now_ms() - tl ) / 1e3;
-        // damping
+        // the damping ( `GridSteps.h::GridStep` ): each refused trial says where the next one goes
         const T slope = T( 0.5 );
         T tau_min = T( 1e-6 );
-        T tau = 1;
+        const double alpha = step.wants_alpha( double( err.xmin ) ) ? alpha_star( T( step.first.first() ) ) : -1.0;
+        T tau = T( step.first_trial( alpha, double( tau_min ) ) );
+        // ( the dual's slope at 0, `< t - m, dx >` )
+        auto dual_slope = [ & ]() {
+            return par.template sum<double>( Na, nn, [&]( int a0, int a1 ) {
+                double s = 0;
+                for( int a = a0; a < a1; ++a ) for( int b = 0; b < Nb; ++b ) s += double( target[ a * Nb + b ] - ev.mass[ a * Nb + b ] ) * double( dx[ ( a + 1 ) * P + b + 1 ] );
+                return s;
+            } );
+        };
+        const double g0 = step.dual() ? dual_slope() : 0.0;
         int limit_rounds = 0;
+        bool redo = false, floor_met = false;
         while( true ) {
-            par.slices( N, nn, [&]( int a0, int a1, int ) {
-                for( int a = a0; a < a1; ++a ) for( int b = 0; b < N; ++b ) trial[ a * N + b ] = psi[ a * N + b ] + tau * dx[ ( a + 1 ) * P + b + 1 ];
+            par.slices( Na, nn, [&]( int a0, int a1, int ) {
+                for( int a = a0; a < a1; ++a ) for( int b = 0; b < Nb; ++b ) trial[ a * Nb + b ] = psi[ a * Nb + b ] + tau * dx[ ( a + 1 ) * P + b + 1 ];
             } );
             ev.run( trial );
             ++st.nb_diag;
-            Err e2 = err_of( ev.mass );
-            if( ! ev.exhausted && e2.mmin <= eps0 && limit_rounds < 8 ) {
-                ++limit_rounds;
-                const T al = tau_limit( tau );
-                if( al > 0 ) {
-                    tau = T( 0.9 ) * al;
-                    tau_min = std::min( tau_min, tau / 64 );
-                    continue;
+            Err e2 = err_of( ev.mass, res == RES_LOG );
+            const double g1 = step.dual() ? dual_slope() : 0.0;
+            double t_floor = 1e300;
+            if( ! ev.exhausted && e2.mmin <= eps0 ) {
+                floor_met = true;
+                if( step.exact_floor() && limit_rounds < 8 ) {
+                    ++limit_rounds;
+                    const T al = tau_limit( tau );
+                    if( ! ( al > 0 ) ) {
+                        limit_rounds = 8;                // ( no limit: the damping alone -- on the trial again, that `tau_limit` moved, when
+                        if( ! ev.exhausted && e2.merit( res ) <= ( 1 - slope * tau ) * nr )   // its merit may let the repair take it )
+                            continue;
+                    } else
+                        t_floor = double( al );
                 }
-                limit_rounds = 8;                        // ( no limit: back on the trial, that `tau_limit` moved, and the damping alone )
-                continue;
             }
             // ( a trial whose cells outgrow the exact path's rings is rejected like one that empties a cell )
-            if( ! ev.exhausted && e2.l2 <= ( 1 - slope * tau ) * err.l2 ) {
+            // ( TRIALS: refused for the floor as for the merit; the others: a floor the frozen cells do not explain, the repair )
+            const bool floor_refused = t_floor < 1e300 || ( ! step.exact_floor() && e2.mmin <= eps0 );
+            if( ! floor_refused && ! ev.exhausted && e2.merit( res ) <= ( 1 - slope * tau ) * nr ) {
                 if( e2.mmin <= eps0 ) {
                     repair( trial );
-                    e2 = err_of( ev.mass );
+                    e2 = err_of( ev.mass, res == RES_LOG );
                 }
-                if( ! ev.exhausted && e2.mmin > eps0 && e2.l2 <= ( 1 - slope * tau ) * err.l2 ) { err = e2; break; }
+                if( ! ev.exhausted && e2.mmin > eps0 && e2.merit( res ) <= ( 1 - slope * tau ) * nr ) { err = e2; break; }
             }
-            tau /= 2;
+            const T tn = T( step.next( double( tau ), t_floor, g0, g1 ) );
+            if( std::getenv( "SDOT_SOLVE_TRACE" ) && std::atoi( std::getenv( "SDOT_SOLVE_TRACE" ) ) > 1 )
+                std::printf( "      refused tau %.3e ( min mass %.3e, eps %.3e, merit %.3e / %.3e ): floor crossing %.3e, dual %.3e %.3e -> %.3e\n",
+                             double( tau ), double( e2.mmin ), double( eps0 ), e2.merit( res ), nr, t_floor, g0, g1, double( tn ) );
+            if( t_floor < 1e300 ) tau_min = std::min( tau_min, tn / 64 );
+            tau = tn;
             ++st.nb_backtracks;
-            if( tau < tau_min ) { stuck = true; break; }
+            if( tau < tau_min ) {
+                // ( a refused step of the log residual: the iteration again in LIN, `ResidualRule` )
+                if( res == RES_LOG ) { rule.refused( double( err.xmin ) ); redo = true; }
+                else stuck = true;
+                break;
+            }
         }
         // ( no step: the last accepted weights stay, with their outputs )
-        if( stuck ) {
+        if( stuck || redo ) {
             ev.run( psi );
             ++st.nb_diag;
+            if( redo ) { err = err_of( ev.mass, false ); --it; continue; }
             break;
         }
+        step.accepted( double( tau ), floor_met );
+        st.nb_log_iter += res == RES_LOG;
         psi.swap( trial );
         ++st.nb_iter;
     }
     st.residual = err.abs / S;
+    st.residual_rel = err.rel;
     st.exhausted = st.exhausted || ev.exhausted;
-    st.status = ev.exhausted || stuck ? 6 : done( err ) ? 1 : 2;
+    st.status = level_status( done( err ), stuck, ev.exhausted, st.residual, st.residual_rel, tol_abs, tol_rel );
     st.t_diag = ( ev.t_geom + ev.t_int ) / 1e3;
     if( std::getenv( "SDOT_SOLVE_TRACE" ) ) {
-        std::printf( "  newton N %d: %.3f s, diagrams %.3f, linear %.3f, tau_limit %.3f, repair %.3f, steps %d, diagrams %d, CG %d | pcg ms: p %.1f matvec %.1f B %.1f coarse %.1f C %.1f setup %.1f | regions %ld parallel, %ld serial\n",
-                     N, ( now_ms() - tw0 ) / 1e3, st.t_diag, st.t_lin, tw_limit / 1e3, tw_repair / 1e3, st.nb_iter, st.nb_diag, st.lin_nb_iter,
+        std::printf( "  newton %d x %d: %.3f s, diagrams %.3f, linear %.3f, tau_limit + alpha* %.3f, repair %.3f, steps %d, diagrams %d, CG %d | pcg ms: p %.1f matvec %.1f B %.1f coarse %.1f C %.1f setup %.1f | regions %ld parallel, %ld serial\n",
+                     Na, Nb, ( now_ms() - tw0 ) / 1e3, st.t_diag, st.t_lin, tw_limit / 1e3, tw_repair / 1e3, st.nb_iter, st.nb_diag, st.lin_nb_iter,
                      pcg_t[ 0 ], pcg_t[ 1 ], pcg_t[ 2 ], pcg_t[ 3 ], pcg_t[ 4 ], pcg_t[ 5 ], par_regions, par_serial );
+        std::printf( "  zones %d x %d: calls %lld, bad zones of the first tables %lld, cells past ring 1 %lld, exact %lld, rounds %lld\n",
+                     Na, Nb, ev.tot_calls, ev.tot_bad0, ev.tot_flag1, ev.tot_exact, ev.tot_rounds );
         for( auto &t : pcg_t ) t = 0;
         par_regions = par_serial = 0;
     }
 }
 
-/// THE SOLVE: `make_integ( n, h_n, blur )` gives the integrals of level `n` ( side `h_n` ), `blur` the width of the
-/// continuation ( `GaussCells`, the others ignore it ); `nu` the masses of the diracs ( C order,
-/// they sum to 1 ), `w0` a start ( physical weights ) or null. Writes the weights ( `w[ 0 ] = 0` ), the masses of the cells,
-/// their barycenters and the cost, all physical. In index units inside: `S = n^2` per unit of mass at level `n`. The threads
-/// are those of `queue`.
+/// whether an integrator takes a width continuation ( `blur` in `make_integ`, `blur_min()` )
+template<class I>
+constexpr bool blurrable_v = [] { if constexpr ( requires { I::blurrable; } ) return bool( I::blurrable ); else return false; }();
+
+/// THE SOLVE of an Na x Nb grid ( seed ( a, b ) at ( ox, oy ) + h ( a + 1/2, b + 1/2 ), C order ): `make_integ( na, nb, h_l, blur, area )`
+/// gives the integrals of a level of na x nb cells of side `h_l` ( `area`: the box, physical, the same for every level ), `blur` the
+/// width of the continuation ( `GaussCells`, `ImageCells`, `DistCells` of a density with `sdotplan::Convolved`; the others ignore it );
+/// `nu` the masses of the diracs ( C order, they sum to 1 ),
+/// `w0` a start ( physical weights ) or null. Writes the weights ( `w[ 0 ] = 0` ), the masses of the cells, their barycenters and the
+/// cost, all physical. In index units inside: `S = ha hb` per unit of mass on a level of box ha x hb ( `Dims` ). The threads are those
+/// of `queue`. THE LEVELS: level l has ceil( Na / 2^l ) x ceil( Nb / 2^l ) cells of side 2^l h from the corner of the box, over the
+/// same box ( an odd count: its last cells overhang the box ), their masses the sums over their blocks of fine cells; the
+/// coarsening stops at a level whose longer side is at most `o.n0` ( 32 at least ).
+/// THE WIDTH CONTINUATION ( `GridSteps.h::width_continuation`, on the finest level ): an image whose Voronoi leaves a cell under
+/// `conv_threshold`; a warm start that does the same on more cells than the repair takes; a finest level that FAILED
+/// ( `GridSteps.h::level_failed` ), from its start -- the better of the two kept.
 template<class MakeInteg>
-Stats solve( const CpuQueue &queue, int N, double ox, double oy, double h, MakeInteg &&make_integ, const double *nu, const double *w0,
+Stats solve( const CpuQueue &queue, int Na, int Nb, double ox, double oy, double h, MakeInteg &&make_integ, const double *nu, const double *w0,
              const Options &o, double *weights, double *masses, double *bary, double &cost ) {
     Stats st;
     const double t0 = now_ms();
     const Par par( queue );
-    // the smallest ratio mass / target ( the targets scaled to what the domain holds ) on level `n` at the width `b`, from `p`
-    auto ratio_at = [&]( int n, double b, const std::vector<T> &p, const std::vector<T> &target ) {
-        Evaluator<DECAYED_TYPE_OF( make_integ( n, h, 0.0 ) )> ev( n, make_integ( n, h * N / n, b ), par );
+    const double area = double( Na ) * Nb * h * h, side = h * std::max( Na, Nb );
+    auto dims_of = [&]( int l ) { const double f = std::ldexp( 1.0, -l ); return Dims( ( Na + ( 1 << l ) - 1 ) >> l, ( Nb + ( 1 << l ) - 1 ) >> l, Na * f, Nb * f ); };
+    using Integ = DECAYED_TYPE_OF( make_integ( Na, Nb, h, 0.0, area ) );
+    constexpr bool cells = requires { typename Integ::Conv; };          // ( sdot's cells: blurred through `sdotplan::Convolved` )
+    const bool can_blur = blurrable_v<Integ> && o.conv_threshold > 0 && ( ! cells || ( o.robust & R_CELLS ) );
+    auto trace = std::getenv( "SDOT_SOLVE_TRACE" ) != nullptr;
+    auto add = [&]( const Stats &sl ) {
+        st.nb_iter += sl.nb_iter; st.nb_diag += sl.nb_diag; st.nb_backtracks += sl.nb_backtracks; st.lin_nb_iter += sl.lin_nb_iter;
+        st.nb_log_iter += sl.nb_log_iter; st.nb_alpha += sl.nb_alpha; st.t_diag += sl.t_diag; st.t_lin += sl.t_lin; ++st.nb_levels;
+        if( st.residual0 < 0 ) st.residual0 = sl.residual0;
+        st.exhausted = st.exhausted || sl.exhausted;
+    };
+    // the smallest ratio mass / target ( the targets scaled to what the domain holds ) on level `l` at the width `b`, from `p`; `nlo`:
+    // the cells under `WarmRepair::LO` of their targets
+    struct Ratio { double r; SI nlo; };
+    auto ratio_at = [&]( int l, double b, const std::vector<T> &p, const std::vector<T> &target ) {
+        const Dims g = dims_of( l );
+        Evaluator<Integ> ev( g, make_integ( g.na, g.nb, std::ldexp( h, l ), b, area ), par );
         ev.run( p );
         ++st.nb_diag;
         T sm = 0, stt = 0;
         for( size_t i = 0; i < target.size(); ++i ) { sm += ev.mass[ i ]; stt += target[ i ]; }
-        T r = std::numeric_limits<T>::max();
-        for( size_t i = 0; i < target.size(); ++i ) r = std::min( r, ev.mass[ i ] / ( target[ i ] * sm / stt ) );
-        return double( r );
+        Ratio r{ std::numeric_limits<double>::max(), 0 };
+        for( size_t i = 0; i < target.size(); ++i ) {
+            const double x = double( ev.mass[ i ] / ( target[ i ] * sm / stt ) );
+            r.r = std::min( r.r, x );
+            r.nlo += x < sdotplan::WarmRepair::LO;
+        }
+        return r;
     };
+    const SI nn = SI( Na ) * Nb;
     // ( an image whose Voronoi leaves a cell under `conv_threshold` of its target: the width continuation below, on the finest level
     //   alone -- the levels refined from a coarse solution stall on the jumps as the Voronoi does )
     bool blur_cont = false;
-    if constexpr ( requires( const DECAYED_TYPE_OF( make_integ( N, h, 0.0 ) ) &ig ) { ig.blurrable; ig.pixel; } )
+    if constexpr ( requires( const Integ &ig ) { ig.blurrable; ig.pixel; } )
         if( ! w0 && o.conv_threshold > 0 )
-            blur_cont = ratio_at( N, 0.0, std::vector<T>( size_t( N ) * N, T( 0 ) ), std::vector<T>( nu, nu + size_t( N ) * N ) ) < o.conv_threshold;
-    const int n0 = w0 || blur_cont ? N : std::min( std::max( o.n0, 32 ), N );
+            blur_cont = ratio_at( 0, 0.0, std::vector<T>( nn, T( 0 ) ), std::vector<T>( nu, nu + nn ) ).r < o.conv_threshold;
     std::vector<T> psi;
     if( w0 ) {
-        psi.resize( size_t( N ) * N );
-        for( int i = 0; i < N * N; ++i ) psi[ i ] = w0[ i ] / ( h * h );
-    } else
-        psi.assign( size_t( n0 ) * n0, T( 0 ) );
-    // the masses of each level: sums over the blocks of the finest
-    std::vector<T> nu_l( nu, nu + size_t( N ) * N );
-    std::vector<std::vector<T>> nus{ nu_l };
-    for( int n = N; n > n0; n /= 2 ) {
-        const auto &f = nus.back();
-        std::vector<T> c( size_t( n / 2 ) * ( n / 2 ) );
-        for( int a = 0; a < n / 2; ++a ) for( int b = 0; b < n / 2; ++b )
-            c[ a * ( n / 2 ) + b ] = f[ ( 2 * a ) * n + 2 * b ] + f[ ( 2 * a ) * n + 2 * b + 1 ] + f[ ( 2 * a + 1 ) * n + 2 * b ] + f[ ( 2 * a + 1 ) * n + 2 * b + 1 ];
-        nus.push_back( std::move( c ) );
+        psi.resize( nn );
+        for( SI i = 0; i < nn; ++i ) psi[ i ] = w0[ i ] / ( h * h );
     }
-    // THE WIDTH CONTINUATION ( gaussians, no start given ): on the coarsest level, the density blurred by a gaussian of width
-    // `b` ( from half the grid down by halves ), then the density itself -- far tails would give Newton cells of no mass
-    using Integ0 = DECAYED_TYPE_OF( make_integ( n0, h, 0.0 ) );
-    if constexpr ( requires( const Integ0 &ig ) { ig.smallest_sigma; } ) {
-        if( ! w0 ) {
-            const double hl = h * N / n0, S = double( n0 ) * n0, smin = make_integ( n0, hl, 0.0 ).smallest_sigma;
-            std::vector<T> target( nus.back().size() );
-            for( size_t i = 0; i < target.size(); ++i ) target[ i ] = nus.back()[ i ] * S;
-            for( double b = h * N / 2; b > smin / 4; b /= 2 ) {
-                Evaluator<Integ0> ev( n0, make_integ( n0, hl, b ), par );
-                Stats sl;
-                newton( ev, target, psi, std::max( o.tol_rel, o.ctol ), 0.0, S, o, sl );
-                st.nb_iter += sl.nb_iter; st.nb_diag += sl.nb_diag; st.nb_backtracks += sl.nb_backtracks; st.lin_nb_iter += sl.lin_nb_iter;
-                st.t_diag += sl.t_diag; st.t_lin += sl.t_lin; ++st.nb_levels;
-                if( st.residual0 < 0 ) st.residual0 = sl.residual0;
-            }
-        }
+    const int n0 = w0 || blur_cont ? std::max( Na, Nb ) : std::max( o.n0, 32 );
+    // the masses of each level: sums over the 2 x 2 blocks of the level below ( those that exist )
+    std::vector<std::vector<T>> nus{ std::vector<T>( nu, nu + nn ) };
+    std::vector<Dims> lv{ dims_of( 0 ) };
+    while( std::max( lv.back().na, lv.back().nb ) > n0 ) {
+        const Dims f = lv.back(), c = dims_of( int( lv.size() ) );
+        const auto &fv = nus.back();
+        std::vector<T> cv( c.size(), T( 0 ) );
+        for( int a = 0; a < f.na; ++a )
+            for( int b = 0; b < f.nb; ++b ) cv[ size_t( a / 2 ) * c.nb + b / 2 ] += fv[ size_t( a ) * f.nb + b ];
+        nus.push_back( std::move( cv ) );
+        lv.push_back( c );
     }
-    // THE WIDTH CONTINUATION OF AN IMAGE ( `blur_cont` ): a start whose cells hold under `conv_threshold` of their targets ( the
-    // Voronoi on a contrasted image: the cells of the dark pixels ) leaves Newton a step limited by the cells that the jumps crush,
-    // at every iteration ( 1e-3 ). As `sdotplan/Solve.h` ( adaptive ), on the finest level: the image blurred by a gaussian of `b`,
-    // from the narrowest width of the ladder `diam / 2 / 4^k` where the start is admissible; after each solved width, the image itself
-    // as soon as the weights are admissible for it ( the level loop below ), `b / 4`, `b / 2`, `b / sqrt 2` otherwise ( the first
-    // that is admissible -- for `sqrt 2`, that leaves no cell empty -- and solved ), down to a quarter of a pixel
-    if constexpr ( requires( const Integ0 &ig ) { ig.blurrable; ig.pixel; } ) {
-        if( blur_cont ) {
-            const double hl = h * N / n0, S = double( n0 ) * n0;
-            std::vector<T> target( nus.back().size() );
-            for( size_t i = 0; i < target.size(); ++i ) target[ i ] = nus.back()[ i ] * S;
-            const double s_min = make_integ( n0, hl, 0.0 ).pixel / 4;
-            std::vector<double> ladder;                  // ( decreasing )
-            for( double b = h * N / std::sqrt( 2.0 ); b >= s_min; b /= 4 ) ladder.push_back( b );
-            if( ladder.empty() ) ladder.push_back( s_min );
-            size_t k = ladder.size() - 1;
-            while( k > 0 && ratio_at( n0, ladder[ k ], psi, target ) < o.conv_threshold ) --k;
-            auto stage = [&]( double b ) {
-                Evaluator<Integ0> ev( n0, make_integ( n0, hl, b ), par );
-                Stats sl;
-                newton( ev, target, psi, o.tol_rel, o.tol_abs, S, o, sl, 0.0, false );
-                st.nb_iter += sl.nb_iter; st.nb_diag += sl.nb_diag; st.nb_backtracks += sl.nb_backtracks; st.lin_nb_iter += sl.lin_nb_iter;
-                st.t_diag += sl.t_diag; st.t_lin += sl.t_lin; ++st.nb_levels;
-                if( st.residual0 < 0 ) st.residual0 = sl.residual0;
-                if( std::getenv( "SDOT_SOLVE_TRACE" ) ) std::printf( "  continuation b %.4e: status %d, %d steps\n", b, sl.status, sl.nb_iter );
-                return sl.status == 1;
-            };
-            double b = ladder[ k ];
-            stage( b );
-            while( b > s_min && ratio_at( n0, 0.0, psi, target ) < o.conv_threshold ) {
-                bool moved = false;
-                for( double r : { 4.0, 2.0, std::sqrt( 2.0 ) } ) {
-                    const double nb = std::max( b / r, s_min );
-                    if( ! ( nb < b ) || ! ( ratio_at( n0, nb, psi, target ) >= ( r > 1.5 ? o.conv_threshold : 1e-300 ) ) ) continue;
-                    const std::vector<T> keep = psi;
-                    if( stage( nb ) ) { b = nb; moved = true; break; }
-                    psi = keep;                          // ( abandoned: the solved weights again )
-                }
-                if( ! moved ) break;
-            }
-        }
-    }
-    double domain = 0;                                   // ( what the domain holds, from the coarsest level )
-    for( int n = n0, l = int( nus.size() ) - 1; n <= N; n *= 2, --l ) {
-        if( n > n0 ) psi = refine_psi( n / 2, psi, par );
-        const double S = double( n ) * n, hl = h * N / n;
+    const int lc = int( lv.size() ) - 1;                 // the coarsest level
+    const Dims gc = lv.back();
+    if( ! w0 )
+        psi.assign( gc.size(), T( 0 ) );
+    auto target_of = [&]( int l ) {
+        const double S = lv[ l ].ha * lv[ l ].hb;
         std::vector<T> target( nus[ l ].size() );
         for( size_t i = 0; i < target.size(); ++i ) target[ i ] = nus[ l ][ i ] * S;
+        return target;
+    };
+    // THE WIDTH CONTINUATION ( gaussians, no start given ): on the coarsest level, the density blurred by a gaussian of width
+    // `b` ( from half the grid down by halves ), then the density itself -- far tails would give Newton cells of no mass
+    if constexpr ( requires( const Integ &ig ) { ig.smallest_sigma; } ) {
+        if( ! w0 ) {
+            const double hl = std::ldexp( h, lc ), S = gc.ha * gc.hb, smin = make_integ( gc.na, gc.nb, hl, 0.0, area ).smallest_sigma;
+            const std::vector<T> target = target_of( lc );
+            for( double b = side / 2; b > smin / 4; b /= 2 ) {
+                Evaluator<Integ> ev( gc, make_integ( gc.na, gc.nb, hl, b, area ), par );
+                Stats sl;
+                newton( ev, target, psi, std::max( o.tol_rel, o.ctol ), 0.0, S, o, sl );
+                add( sl );
+            }
+        }
+    }
+    // THE WIDTH CONTINUATION OF A LEVEL ( `GridSteps.h::width_continuation` ): a start whose cells hold under `conv_threshold` of
+    // their targets ( the Voronoi on a contrasted image: the cells of the dark pixels ) leaves Newton a step limited by the cells that the
+    // jumps crush, at every iteration ( 1e-3 ). From `p`, at the tolerances of the finest level
+    auto run_blur = [&]( int l, std::vector<T> &p ) {
+        if constexpr ( blurrable_v<Integ> ) {
+            const Dims g = lv[ l ];
+            const double hl = std::ldexp( h, l ), S = g.ha * g.hb;
+            const std::vector<T> target = target_of( l );
+            const double s_min = make_integ( g.na, g.nb, hl, 0.0, area ).blur_min();
+            std::vector<T> keep;
+            width_continuation( side, s_min, o.conv_threshold,
+                [&]( double b ) { return ratio_at( l, b, p, target ).r; },
+                [&]( double b ) {
+                    Evaluator<Integ> ev( g, make_integ( g.na, g.nb, hl, b, area ), par );
+                    Stats sl;
+                    newton( ev, target, p, o.tol_rel, o.tol_abs, S, o, sl, 0.0, false );
+                    add( sl );
+                    if( trace ) std::printf( "  continuation b %.4e: status %d, %d steps\n", b, sl.status, sl.nb_iter );
+                    return sl.status == ST_CONVERGED;
+                },
+                [&] { keep = p; }, [&] { p = keep; } );
+        }
+    };
+    if( blur_cont )
+        run_blur( lc, psi );
+    const bool can_fallback = can_blur && ( o.robust & R_FALLBACK );
+    double domain = 0;                                   // ( what the domain holds, from the coarsest level )
+    for( int l = lc; l >= 0; --l ) {
+        const Dims g = lv[ l ];
+        if( l < lc ) psi = refine_psi( lv[ l + 1 ].na, lv[ l + 1 ].nb, psi, par, g.na, g.nb );
+        const double S = g.ha * g.hb, hl = std::ldexp( h, l );
+        const std::vector<T> target = target_of( l );
         const double tq0 = now_ms();
-        auto integ = make_integ( n, hl, 0.0 );
+        auto integ = make_integ( g.na, g.nb, hl, 0.0, area );
         const double tq1 = now_ms();
-        Evaluator<DECAYED_TYPE_OF( integ )> ev( n, integ, par );
-        if( std::getenv( "SDOT_SOLVE_TRACE" ) ) std::printf( "  level %d: integrals %.3f s, evaluator %.3f s\n", n, ( tq1 - tq0 ) / 1e3, ( now_ms() - tq1 ) / 1e3 );
+        Evaluator<Integ> ev( g, integ, par );
+        if( trace ) std::printf( "  level %d x %d: integrals %.3f s, evaluator %.3f s\n", g.na, g.nb, ( tq1 - tq0 ) / 1e3, ( now_ms() - tq1 ) / 1e3 );
         Stats sl;
-        const bool fine = n == N;
-        newton( ev, target, psi, fine ? o.tol_rel : std::max( o.tol_rel, o.ctol ), fine ? o.tol_abs : 0.0, S, o, sl, domain, ! blur_cont );
+        const bool fine = l == 0;
+        const double domain_in = domain;
+        std::vector<T> start;
+        if( fine && can_fallback ) start = psi;
+        // ( a warm start that leaves cells under `conv_threshold`, more than the repair takes ( `WarmRepair::worth` ): the width
+        //   continuation from it, from the narrowest width where it is admissible -- decided on the diagram that Newton starts from )
+        bool at_psi = false;
+        if( fine && w0 && can_blur && ( o.robust & R_WARM ) ) {
+            ev.run( psi );
+            ++st.nb_diag;
+            T sm = 0, stt = 0;
+            for( SI i = 0; i < nn; ++i ) { sm += ev.mass[ i ]; stt += target[ i ]; }
+            double r = std::numeric_limits<double>::max();
+            SI nlo = 0;
+            for( SI i = 0; i < nn; ++i ) {
+                const double x = double( ev.mass[ i ] / ( target[ i ] * sm / stt ) );
+                r = std::min( r, x );
+                nlo += x < sdotplan::WarmRepair::LO;
+            }
+            if( r < o.conv_threshold && ! sdotplan::WarmRepair::worth( double( nlo ), double( nn ) ) ) {
+                if( trace ) std::printf( "  warm start under the threshold ( %ld cells under %g of their targets ): width continuation\n", long( nlo ), sdotplan::WarmRepair::LO );
+                blur_cont = true;
+                run_blur( 0, psi );
+            } else
+                at_psi = true;
+        }
+        newton( ev, target, psi, fine ? o.tol_rel : std::max( o.tol_rel, o.ctol ), fine ? o.tol_abs : 0.0, S, o, sl, domain_in, ! blur_cont, at_psi );
         domain = sl.domain_mass;
-        st.nb_iter += sl.nb_iter; st.nb_diag += sl.nb_diag; st.nb_backtracks += sl.nb_backtracks; st.lin_nb_iter += sl.lin_nb_iter;
-        st.t_diag += sl.t_diag; st.t_lin += sl.t_lin; ++st.nb_levels;
-        if( st.residual0 < 0 ) st.residual0 = sl.residual0;
-        st.exhausted = st.exhausted || sl.exhausted;
+        add( sl );
         if( ! fine ) continue;                           // ( a level that failed still gives a start )
+        // THE FALLBACK: a finest level stuck far from its tolerance, out of iterations or of rings, solved again by the width
+        // continuation from its start; the better of the two kept
+        if( can_fallback && level_failed( sl.status, sl.residual, sl.residual_rel, o.tol_abs, o.tol_rel ) ) {
+            if( trace ) std::printf( "  fallback: status %d, residual %.3e ( rel %.3e ): width continuation from the start\n", sl.status, sl.residual, sl.residual_rel );
+            std::vector<T> best = psi;
+            ++st.nb_fallbacks;
+            psi.swap( start );
+            run_blur( 0, psi );
+            Stats s2;
+            newton( ev, target, psi, o.tol_rel, o.tol_abs, S, o, s2, domain_in, false );
+            add( s2 );
+            if( s2.status == ST_CONVERGED || s2.residual < sl.residual ) sl = s2;
+            else {
+                psi.swap( best );
+                ev.run( psi );
+                ++st.nb_diag;
+            }
+            domain = sl.domain_mass;
+        }
         st.status = sl.status;
         st.residual = sl.residual;
+        st.residual_rel = sl.residual_rel;
         st.domain_mass = sl.domain_mass;
         // the outputs, physical
         std::vector<T> bx, by, m2;
         const double tm0 = now_ms();
         ev.moments( psi, bx, by, m2 );
-        if( std::getenv( "SDOT_SOLVE_TRACE" ) ) std::printf( "  moments %.3f s\n", ( now_ms() - tm0 ) / 1e3 );
-        cost = par.template sum<double>( N, SI( N ) * N, [&]( int a0, int a1 ) {
+        if( trace ) std::printf( "  moments %.3f s\n", ( now_ms() - tm0 ) / 1e3 );
+        cost = par.template sum<double>( Na, nn, [&]( int a0, int a1 ) {
             double c = 0;
-            for( int i = a0 * N; i < a1 * N; ++i ) {
+            for( SI i = SI( a0 ) * Nb; i < SI( a1 ) * Nb; ++i ) {
                 weights[ i ] = h * h * ( psi[ i ] - psi[ 0 ] );
                 masses[ i ] = ev.mass[ i ] / S;
-                bary[ 2 * i + 0 ] = ox + h * ( T( i / N ) + T( 0.5 ) + bx[ i ] );
-                bary[ 2 * i + 1 ] = oy + h * ( T( i % N ) + T( 0.5 ) + by[ i ] );
+                bary[ 2 * i + 0 ] = ox + h * ( T( i / Nb ) + T( 0.5 ) + bx[ i ] );
+                bary[ 2 * i + 1 ] = oy + h * ( T( i % Nb ) + T( 0.5 ) + by[ i ] );
                 c += h * h * m2[ i ] / S;
             }
             return c;
         } );
     }
     st.t_total = ( now_ms() - t0 ) / 1e3;
+    if( trace ) std::printf( "  grid solve: status %d, %d steps ( %d in log ), %d diagrams, %d backtracks, %d alpha*, %d fallbacks, %.3f s\n", st.status, st.nb_iter, st.nb_log_iter, st.nb_diag, st.nb_backtracks, st.nb_alpha, st.nb_fallbacks, st.t_total );
     return st;
+}
+
+/// the N x N grid
+template<class MakeInteg>
+Stats solve( const CpuQueue &queue, int N, double ox, double oy, double h, MakeInteg &&make_integ, const double *nu, const double *w0,
+             const Options &o, double *weights, double *masses, double *bary, double &cost ) {
+    return solve( queue, N, N, ox, oy, h, FORWARD( make_integ ), nu, w0, o, weights, masses, bary, cost );
 }
 
 } // namespace grid

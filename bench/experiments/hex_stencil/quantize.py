@@ -59,4 +59,4 @@ for name, lat in starts.items():
         pos = c.cent.copy()
     res[ name ] = hist
     print( f"{name:7s} ({time.time() - t0:.0f} s): " + "  ".join( f"{h[ 0 ]}:{h[ 1 ]:.4f}/{h[ 2 ]:.2f}/{h[ 3 ]:.2f}" for h in hist if h[ 0 ] in ( 0, 1, 2, 3, 5, 10, 20, 30, 50, 100 ) or h[ 0 ] == iters ), flush = True )
-np.save( os.environ.get( "ERRAND_OUT_DIR", "." ) + f"/quantize_{algo}_{dname}_{N}.npy", np.array( [ res[ k ] for k in starts ] ), allow_pickle = True )
+np.save( os.environ[ "ERRAND_OUT_DIR" ] + f"/quantize_{algo}_{dname}_{N}.npy", np.array( [ res[ k ] for k in starts ] ), allow_pickle = True )

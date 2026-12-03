@@ -39,6 +39,7 @@
 // =====================================================================================
 
 #include "Sweep.h"
+#include "NewtonRules.h"
 #include "../UnitDensity.h"
 #include <atomic>
 #include <limits>
@@ -403,8 +404,8 @@ struct Bounds2D {
                 Li = CellLimit{};
                 // the neighbors at 0, as sorted ranks: the warm start, and the cell at 0 without a traversal
                 f.hot.clear();
-                for ( SI q = L.row[ i ]; q < L.row[ i + 1 ]; ++q )
-                    f.hot.push_back( int( bal.rank_of[ L.col[ q ] ] ) );
+                for ( SI q = L.row[ L.row_of( i ) ]; q < L.row[ L.row_of( i ) + 1 ]; ++q )   // ( a laplacian by rank has ranks as columns )
+                    f.hot.push_back( int( L.rk ? L.col[ q ] : bal.rank_of[ L.col[ q ] ] ) );
                 std::sort( f.hot.begin(), f.hot.end() );
                 auto keep_neighbors = [&]() {             // the current cell is good: we restart from it
                     f.hot.clear();
@@ -497,6 +498,194 @@ struct Bounds2D {
         nb_cells += nb_cel.load();
         double res = current.load();
         return res < INFINITE ? res : horizon;
+    }
+};
+
+// ---- THE FORWARD PASS ( any dimension ): where each cell crosses the floor along `d` --------------------------------------------
+//
+// `alpha*` ( the OPTIMAL step, `Newton.h` ), and the crossings of the cells a refused trial found under the floor ( SEARCH ): the cell of
+// a seed at `w + s d` rebuilt from the planes of its NEIGHBOURS in the accepted diagram ( the laplacian's row ) and the domain -- no
+// tree, no traversal, the combinatorics free to lose faces ( a face that appears is missed: the trial diagram is the judge ) -- and
+// its mass against the density ( in the ball of a sink too, `diagram::cell_dist` ). Per cell: the mass at the horizon `h`, and only if
+// it is under the floor, the crossing by regula falsi ( Illinois ) on `[ 0, h ]`, the first probe where the parabola through the
+// mass at 0, the slope of the linear model ( `b_i` ) and the mass at `h` crosses ( `NewtonRules.h::floor_crossing` ). The same
+// rule as the card's `AlphaForwardDens` ( frozen edges, bisection ), on the CPU's cells, in any dimension.
+
+/// the planes of a list of ranks, any dimension ( `ProviderList` is the 2D one of the limits )
+template<class PDA,class TK>
+struct ProviderRanks {
+    static constexpr int D = PDA::ct_dim;
+    using TF = typename PDA::TF;
+    const PDA &pd;
+    SI  k0;
+    const SI *ranks;
+    int nb, q = 0;
+    TF  p0[ D ], w0;
+
+    ProviderRanks( const PDA &pd, SI k0, const SI *ranks, int nb ) : pd( pd ), k0( k0 ), ranks( ranks ), nb( nb ) {
+        const auto p = pd.point( k0 );
+        for ( int c = 0; c < D; ++c ) p0[ c ] = p[ c ];
+        w0 = pd.weight( k0 );
+    }
+    template<class State>
+    bool next( const State &, NothingLocal &, Plane<TK,D> &p ) {
+        if ( q >= nb ) return false;
+        const SI k = ranks[ q++ ];
+        const auto pj = pd.point( k );
+        TF p1[ D ];
+        for ( int c = 0; c < D; ++c ) p1[ c ] = pj[ c ];
+        p = bisector<TK,D>( p0, w0, p1, pd.weight( k ), int( k ) );
+        return true;
+    }
+};
+
+/// the storage at `w + s d` seen by a rebuilt cell: points by rank, weights by Newton's identifier ( `off + user_id`, the ground first ).
+/// With the groups ( `grp` ), `w` and `d` are Newton's unknowns: a member's weight is its OUTER weight, linear in them
+/// ( `Groups.h::outer` ), the one the diagram cuts a cell out of the group with
+template<class PD>
+struct PdAlphaRanks {
+    using TF = typename PD::TF;
+    static constexpr int  ct_dim = PD::ct_dim;
+    static constexpr bool on_cpu = true;
+    static constexpr bool has_weights = true;
+    static constexpr bool has_sink = diagram::has_sink<PD>();   // ( `diagram::cell_dist`: the ball, of the weight below )
+
+    const PD     &pd;
+    const double *w, *d;
+    double        alpha;
+    SI            off;
+    const GroupStructure *grp = nullptr;                 ///< ( the groups, when active )
+
+    SI   nb_seeds() const { return pd.nb_seeds(); }
+    auto point( SI k ) const { return pd.point( k ); }
+    SI   user_id( SI k ) const { return pd.user_id( k ); }
+    TF   weight( SI k ) const {
+        const SI i = off + pd.user_id( k );
+        if ( grp && grp->parent[ i ] >= 0 ) return TF( grp->outer( w, i ) + alpha * grp->outer( d, i ) );
+        return TF( w[ i ] + alpha * d[ i ] );
+    }
+    TF   sink() const { return pd.sink(); }             // ( the sink's weight is the gauge: it does not move )
+};
+
+template<class Bal>
+struct BoundsForward {
+    using PD    = DECAYED_TYPE_OF( std::declval<Bal>().pd );
+    using Local = typename Bal::Local;
+    using TK    = typename Local::TKernel;
+    using TF    = typename PD::TF;
+    using PDA   = PdAlphaRanks<PD>;
+    static constexpr SI off = Bal::off;
+    /// what it does not know: the images of a periodicity ( the laplacian forgets through which image two cells touch ), a radial
+    /// integrand. With the groups, the cells out of the aggregates only ( their planes against a member use its outer weight, as the
+    /// diagram's ); a member's cell is cut in its aggregate's frame, which the planes here do not have: its crossing is the caller's
+    /// ( `NewtonRules.h::floor_crossing`, from its masses )
+    static constexpr bool possible = ! is_periodic<PD>() && ! Bal::radial;
+
+    Bal &bal;
+    int  max_rounds = 12;
+    double tol = 1e-2;                                   ///< relative, on the crossing ( its admissible end is kept )
+    std::vector<std::vector<std::int32_t>> scratch;
+    std::vector<SI> caps;
+
+    BoundsForward( Bal &bal ) : bal( bal ) {
+        scratch.resize( bal.nt );
+        caps.assign( bal.nt, bal.cap );
+        for ( int t = 0; t < bal.nt; ++t )
+            scratch[ t ].assign( size_t( diagram::words_for<Local,TF>( caps[ t ], Bal::nbc, false ) ) + 16, 0 );
+    }
+
+    /// the mass of the cell of rank `k` rebuilt from the planes of `ranks` at `w + s d` ( `-1`: no room, even after growing )
+    double mass_at( int t, const double *w, const double *d, double s, SI k, const std::vector<SI> &ranks, Local &c, Local &piece ) {
+        const PDA pda{ bal.pd, w, d, s, off, groups() };
+        for ( int trial = 0; trial < 8; ++trial ) {
+            Carver cv{ scratch[ t ].data(), SI( scratch[ t ].size() ) - 16 };
+            c.attach( cv, caps[ t ] );
+            if constexpr ( Bal::nbc > 1 ) piece.attach( cv, caps[ t ] );
+            else                          piece = c;
+            bool ok = c.load( bal.dom );
+            if ( ok ) {
+                ProviderRanks<PDA,TK> f( pda, k, ranks.data(), int( ranks.size() ) );
+                ok = run<true>( c, f ) != CutStatus::NO_ROOM;
+            }
+            if ( ok ) {
+                if ( c.nb_vertices() == 0 ) return 0;
+                TF m = 0;
+                if ( diagram::integrate_into<TF>( m, c, piece, diagram::cell_dist( pda, k, *bal.dist ) ) )
+                    return std::max( 0.0, double( m ) );
+            }
+            caps[ t ] *= 2;
+            scratch[ t ].assign( size_t( diagram::words_for<Local,TF>( caps[ t ], Bal::nbc, false ) ) + 16, 0 );
+        }
+        return -1;
+    }
+
+    const GroupStructure *groups() const {
+        if constexpr ( Bal::groups ) return bal.grp.active ? &bal.grp : nullptr;
+        else return nullptr;
+    }
+
+    /// THE SMALLEST CROSSING of the floor `eps` along `d` from `w` ( masses `a`, slopes `b` of the linear model, both by identifier ),
+    /// under the horizon `h`, of the cells `cells` ( identifiers; null: every cell; the members of the groups' aggregates are skipped ),
+    /// `L` the laplacian of the diagram of `w` ( with the groups, their root level: a root's column stands for its tree's seeds ).
+    /// Returns `h` or more when no cell crosses; `nb_cells` counts the cells rebuilt
+    double crossing( const std::vector<double> &w, const std::vector<double> &d, const std::vector<double> &a, const std::vector<double> &b,
+                     const std::vector<SI> *cells, double h, double eps, const Laplacian &L, SI &nb_cells ) {
+        const SI n = bal.n();
+        const SI nb = cells ? SI( cells->size() ) : n - off;
+        std::atomic<double> best{ INFINITE };
+        std::atomic<SI> nb_cel{ 0 };
+        const GroupStructure *grp = groups();
+        bal.queue.run_threads( bal.nt, [&]( int t ) {
+            Local c, piece;
+            std::vector<SI> ranks;
+            SI bb, ee, cnt = 0;
+            Bal::thread_range( nb, t, bal.nt, bb, ee );
+            double lo_best = INFINITE;
+            for ( SI q = bb; q < ee; ++q ) {
+                const SI i = cells ? ( *cells )[ q ] : off + q;
+                if ( i < off || ! ( a[ i ] > eps ) ) continue;                  // ( the ground; a cell at the floor has no say )
+                if ( grp && grp->parent[ i ] >= 0 ) continue;                    // ( a member: cut in its aggregate's frame )
+                const SI k = bal.rank_of[ i ] - off;
+                ranks.clear();
+                const SI r = L.row_of( i );
+                for ( SI e = L.row[ r ]; e < L.row[ r + 1 ]; ++e ) {
+                    const SI j = L.rk ? L.seed_of( L.col[ e ] ) : L.col[ e ];
+                    if ( j < off ) continue;
+                    if ( grp && L.roots && grp->linear().parent[ j ] >= 0 ) {   // ( the root level: a root stands for the seeds of its tree,
+                        SI tb, te;                                                //   the trees of the linear view, `Groups.h::make_linear_view` )
+                        const GroupStructure &gl = grp->linear();
+                        gl.tree_seeds( j, tb, te );
+                        for ( SI u = tb; u < te; ++u ) ranks.push_back( bal.rank_of[ gl.below[ u ] ] - off );
+                    } else
+                        ranks.push_back( bal.rank_of[ j ] - off );
+                }
+                auto mass = [&]( double s ) { ++cnt; return mass_at( t, w.data(), d.data(), s, k, ranks, c, piece ); };
+                const double mh = mass( h );
+                if ( mh < 0 || mh >= eps ) continue;
+                // the crossing, regula falsi ( Illinois ) on `[ lo, hi ]`: `f( lo ) = mass - eps >= 0 > f( hi )`; an EMPTY cell at a
+                // probe says only that it crossed before: bisection there ( the secant through an empty end sits just under it, and
+                // the halvings of Illinois did not reach the cell in 12 rounds -- `alpha*` came out 0 for cells of 1e-4 at eps 6e-9,
+                // `groups2d_blobs`, a first trial at `t / 32` where the halving took `t / 2` )
+                double lo = 0, hi = h, flo = a[ i ] - eps, fhi = mh - eps;
+                double s = floor_crossing_or_half( a[ i ], b[ i ], mh, h, eps );
+                int side = 0;
+                for ( int round = 0; round < max_rounds && hi - lo > tol * hi; ++round ) {
+                    if ( ! ( s > lo && s < hi ) ) s = 0.5 * ( lo + hi );
+                    const double ms = mass( s );
+                    if ( ms < 0 ) break;
+                    const double fs = ms - eps;
+                    if ( fs >= 0 ) { lo = s; flo = fs; if ( side == 1 ) fhi *= 0.5; side = 1; }
+                    else           { hi = s; fhi = fs; if ( side == -1 ) flo *= 0.5; side = -1; }
+                    s = ms > 0 ? ( lo * fhi - hi * flo ) / ( fhi - flo ) : 0.5 * ( lo + hi );
+                }
+                lo_best = std::min( lo_best, lo );
+            }
+            nb_cel += cnt;
+            double cur = best.load();
+            while ( lo_best < cur && ! best.compare_exchange_weak( cur, lo_best ) ) {}
+        } );
+        nb_cells += nb_cel.load();
+        return best.load();
     }
 };
 

@@ -222,8 +222,8 @@ class PowerDiagram( Aggregate, Displayable ):
         at the last `measures` and proposes them first to the next one ( `ProviderBsp`, `MEMO` ) --
         which spares the transient cuts, a quarter to a third of the diagram in 3D, and remains
         exact whatever weights have moved in the meantime. `memory` is the capacity per
-        seed ( 32 by default in 3D and above, 0 in 2D where it yields nothing measurable, and 0 in 3D on a CUDA card
-        whose dedicated cells take the calls: they do not use it ); a seed that has more neighbors than that simply has
+        seed ( 0 by default in 2D and 3D: with the rings certificate it saves 1 to 10 % of the 3D diagrams for ~6 % more peak RAM,
+        not worth it; 32 in dimension 4 and above ); a seed that has more neighbors than that simply has
         no memory. `0` to turn it off.
 
         `groups`: seeds that SHARE ONE CELL and split it among themselves ( `groups.py` ) -- what makes exact duplicates, and
@@ -274,7 +274,9 @@ class PowerDiagram( Aggregate, Displayable ):
         if periodicity is not None and periodicity is not False:
             if _grid_of( accelerator ) is not None:
                 raise NotImplementedError( "the seeds of a grid: no periodicity yet ( pass the positions )" )
-            positions, boundaries = self._periodic_setup( positions, boundaries, periodicity )
+            # ( a tree of aggregates folds each group with its representative: `groups.find_periodic_groups` )
+            together = groups.rep if getattr( groups, "rep", None ) is not None else None
+            positions, boundaries = self._periodic_setup( positions, boundaries, periodicity, together )
         # ... and the density with its images, for one that copies them itself ( `Distribution.periodized` ): the kernels then
         # integrate it as it is, not moved by the images of the diagram
         self._periodized = False
@@ -367,8 +369,9 @@ class PowerDiagram( Aggregate, Displayable ):
     def _group_setup( self, groups, pos, weights, boundaries, distribution, sink_weight ):
         """`( outer weights, members in the user's order )` for `groups` ( `groups.resolve` ), and `self.groups`"""
         from . import groups as grp
-        if self._periodic is not None:
-            raise NotImplementedError( "groups: not with a periodicity yet" )
+        # ( with a periodicity, `pos` is FOLDED: the frames are read there, and the images of the members are ordinary seeds for
+        # them -- `diagram/Common.h::same_group` only joins the seeds themselves. A group cut by the edge of the fold is not one:
+        # `groups.find_periodic_groups` )
         if isinstance( groups, str ):
             if groups != "auto":
                 raise ValueError( f"groups: a `Groups`, nested index lists, `'auto'` or `None` ( got { groups !r } )" )
@@ -413,7 +416,7 @@ class PowerDiagram( Aggregate, Displayable ):
         g = "grad_of_inputs.power_diagram"
         return f"sdot::diagram::group_grads( { g }.group_vweights, { g }.group_agg_vweights )"
 
-    def _periodic_setup( self, positions, boundaries, periodicity ):
+    def _periodic_setup( self, positions, boundaries, periodicity, together = None ):
         """`( folded positions, boundaries )` for a periodic diagram, and `self._periodic` ( `periodicity.PeriodicSetup` )"""
         from .periodicity import setup_for
         raw = getattr( positions, "raw", positions )
@@ -424,7 +427,7 @@ class PowerDiagram( Aggregate, Displayable ):
         if boundaries is None:
             raise ValueError( "periodicity: a bounded domain is needed ( the support of the distribution, or `boundaries` ) -- "
                               "it is what the density repeats, and where the seeds are folded" )
-        ps, folded = setup_for( raw, boundaries, periodicity )
+        ps, folded = setup_for( raw, boundaries, periodicity, together )
         if ps is None:
             return positions, boundaries
         self._periodic = ps
@@ -480,7 +483,7 @@ class PowerDiagram( Aggregate, Displayable ):
         if self._periodic is None:
             return pos
         ps = self._periodic
-        folded, M, c = ps.fold( pos )
+        folded, M, c = ps.fold( pos, ps.together )
         if not loom.is_traced( folded ) and not ps.translation_only:
             f = np.asarray( folded, dtype = float ).reshape( -1, self.dim_count )
             if ( ( f.min( axis = 0 ) < ps.region_lo - 1e-12 ) | ( f.max( axis = 0 ) > ps.region_hi + 1e-12 ) ).any():
@@ -626,7 +629,7 @@ class PowerDiagram( Aggregate, Displayable ):
 
     def _default_memory( self, d ):
         """the neighbour memories per seed when `memory` is not given ( see `__init__` )"""
-        return 0 if d <= 2 else 32
+        return 0 if d <= 3 else 32     # 3D: 0 since 2026-12-01 ( rings on: -250 MB at 1e6, at most +6 % of a solve; Hugo )
 
     @property
     def dim_count( self ):
@@ -661,14 +664,9 @@ class PowerDiagram( Aggregate, Displayable ):
                 return not getattr( ca, "runtime_strides", False ) and ca.layout.is_identity
             tree = m[ "tree" ].attributes
             contig = all( dense( c ) for c in ( positions, m.get( "sorted_weights" ), tree[ "node_begin" ], tree[ "node_end" ],
-                                                tree[ "node_box" ], tree.get( "node_wa" ), tree.get( "node_wb" ), tree.get( "node_wc" ), tree.get( "node_wq" ) ) )
-            # the quadratic majorant ( `AaBsp.node_wc / node_wq` ): `PowerDiagram_Bsp::has_quad`, the same test
-            def tbound( name ):
-                ca = tree.get( name )
-                return ca is not None and getattr( ca, "io_category", None ) is not None and ca.io_category.is_bound
-            quad = int( weights and tbound( "node_wc" ) and tbound( "node_wq" ) )
+                                                tree[ "node_box" ], tree.get( "node_wa" ), tree.get( "node_wb" ) ) )
             seeds = ( f"BspSeeds<{ tr },{ ti },{ self.dim_count },bool( { weights } ),bool( { int( bound( 'memo_counts' ) ) } ),"
-                      f"bool( { int( contig ) } ),bool( { quad } )>" )
+                      f"bool( { int( contig ) } )>" )
         else:
             seeds = f"PlainSeeds<{ tr },{ self.dim_count },bool( { weights } )>"
         return [ _engine_unit( self.dim_count, seeds ) ]

@@ -47,11 +47,9 @@ int main( int argc, char **argv ) {
     }
     auto get = [&]( const char *k, double d ) { auto it = kv.find( k ); return it == kv.end() ? d : it->second; };
     Mg mg;
-    mg.pack = int( get( "pack", 8 ) );
-    mg.nu = int( get( "nu", 3 ) );
-    mg.truncate = get( "truncate", 0.2 );
-    mg.omega_p = get( "omega", 0.7 );
-    mg.stop = int( get( "stop", 1000 ) );
+    mg.nu = int( get( "nu", 1 ) );
+    mg.agg_levels = int( get( "agg", 0 ) );
+    mg.stop = int( get( "stop", 200 ) );
     mg.rebuild = int( get( "rebuild", 4 ) );
     mg.recycle = int( get( "recycle", 2 ) );
     mg.cheb = get( "cheb", 10 );

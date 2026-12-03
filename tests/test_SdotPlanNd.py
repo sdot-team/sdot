@@ -706,8 +706,8 @@ if test( "the_multigrid_reaches_the_cholesky_plan_in_2d_and_3d" ):
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     need( "cpu" )
     # `linear_solver = "mg"` ( `sdotplan/Multigrid.h` ): the in-house multigrid. `mg_stop` small, so that the hierarchy has SEVERAL
-    # levels on a test-sized problem ( the default stops coarsening under 1000 unknowns ): aggregation by the tree order,
-    # smoothed prolongation, Galerkin product, Chebyshev, the recycled start and the reused hierarchy are all exercised.
+    # levels on a test-sized problem ( the default stops coarsening under 200 unknowns ): classical and aggressive coarsening
+    # ( `mg_agg` ), Galerkin product, Chebyshev, the recycled start and the reused hierarchy are all exercised.
     # The solver changes the path, never the solution: the same plan as Cholesky to the Newton tolerance.
     img3 = Image( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], pixel_frame = numpy.eye( 3 ) )
     img2 = Image( values = numpy.ones( ( 1, 1 ) ), origin = [ 0.0, 0.0 ], pixel_frame = numpy.eye( 2 ) )
@@ -716,7 +716,7 @@ if test( "the_multigrid_reaches_the_cholesky_plan_in_2d_and_3d" ):
         src = SumOfDiracs( rng.uniform( 0.05, 0.95, size = ( n, d ) ) )
         ref = OtProblem( src, img ).solve( Iterative( max_iter = 60, tol = 1e-12, continuation = "never",
                                                       tuning = Tuning( linear_solver = "cholesky", step = "trials" ) ) )
-        for options in ( dict(), dict( mg_pack = 4, mg_recycle = 0, mg_rebuild = 1 ) ):
+        for options in ( dict(), dict( mg_agg = 1 - ( d == 3 ), mg_recycle = 0, mg_rebuild = 1 ) ):
             got = OtProblem( src, img ).solve( Iterative( max_iter = 60, tol = 1e-12, continuation = "never",
                                                           tuning = Tuning( linear_solver = "mg", step = "trials", linear_tol = 1e-9, mg_stop = 40, **options ) ) )
             assert ref.converged and got.converged, ( d, options, ref.stats, got.stats )
@@ -814,7 +814,7 @@ if test( "the_card_solves_the_transport" ):
     pos = rng.uniform( 0.001, 0.999, size = ( n, 2 ) )
     nu = rng.uniform( 0.5, 1.5, n )
     nu /= nu.sum()
-    plans = {}
+    plans, its = {}, {}
     for name, precision, tuning in ( ( "limits mg double", "fp64", Tuning( step = "limits" ) ),
                                      ( "trials mg double", "fp64", Tuning( step = "trials" ) ),
                                      ( "limits cg double", "fp64", Tuning( step = "limits", linear_solver = "cg", linear_tol = 1e-8 ) ),
@@ -823,7 +823,8 @@ if test( "the_card_solves_the_transport" ):
                                      ( "limits mg float", "fp32", Tuning( step = "limits" ) ),
                                      ( "limits mixed ( auto )", "auto", Tuning( step = "limits" ) ),
                                      ( "limits mg double levels", "fp64", Tuning( step = "limits", mg_precision = "double" ) ),
-                                     ( "limits mg plain aggregation", "fp64", Tuning( step = "limits", mg_smoothed = 0 ) ) ):
+                                     ( "limits mg plain aggregation", "fp64", Tuning( step = "limits", mg_smoothed = 0 ) ),
+                                     ( "limits mg double fixed tolerance", "fp64", Tuning( step = "limits", linear_forcing = False ) ) ):
         plan = OtProblem( SumOfDiracs( pos, nu ), _box_target() ).solve( Iterative( tol = 1e-10 / n, max_iter = 60, precision = precision, tuning = tuning ) )
         assert plan.converged, ( name, plan.stats )
         w = _host( plan.weights ).reshape( -1 )
@@ -838,12 +839,17 @@ if test( "the_card_solves_the_transport" ):
         assert bary.min() > 0 and bary.max() < 1 and float( plan.cost ) > 0, name
         assert plan.history[ -1 ][ "max_abs_residual" ] == plan.stats[ "residual" ], name
         plans[ name ] = w
+        its[ name ] = ( plan.stats[ "nb_iter" ], plan.stats[ "lin_nb_iter" ] )
         assert plan.stats[ "it_double" ] == ( -1 if precision == "auto" else 0 ), ( name, plan.stats[ "it_double" ] )   # ( no switch here )
         print( f"  { name }: { plan.stats[ 'nb_iter' ] } it, { plan.stats[ 'nb_diag' ] } diagrams, { plan.stats[ 'lin_nb_iter' ] } linear it, "
                f"residual { plan.stats[ 'residual' ] * n :.1e} ( relative ), limits rounds { plan.stats[ 'nb_limit_rounds' ] }" )
     ref = plans[ "limits mg double" ]
     for name, w in plans.items():
         assert numpy.abs( w - ref ).max() < 1e-9 / n, ( name, numpy.abs( w - ref ).max() * n )
+    # INEXACT NEWTON ( the default in 2D, `sdotplan/NewtonRules.h::ForcingRule` ): no more Newton iterations than every solve to
+    # 1e-6, fewer linear ones
+    ( it_f, lin_f ), ( it_x, lin_x ) = its[ "limits mg double" ], its[ "limits mg double fixed tolerance" ]
+    assert it_f <= it_x and lin_f < lin_x, its
 
 
 def _card_csr( pos ):
@@ -1295,7 +1301,9 @@ def _card_vs_cpu( name, pos, nu, target, it, tun, counts = True, wtol = 1e-7, mt
     moments: exact on both sides for an image; for gaussians the card's are closed forms and the CPU's an adaptive
     quadrature ( `PointwiseDensity`, ~1e-4 relative: checked against a brute-force quadrature, the card's are right )"""
     n = len( pos )
-    plan = OtProblem( SumOfDiracs( pos, nu ), _make_target( target ) ).solve( Iterative( **it, tuning = Tuning( **tun ) ) )
+    # ( the CPU solves every direction to the fixed tolerance: the card too here, its inexact Newton off, or the widths of the
+    # continuation differ in their last digits )
+    plan = OtProblem( SumOfDiracs( pos, nu ), _make_target( target ) ).solve( Iterative( **it, tuning = Tuning( **{ "linear_forcing": False, **tun } ) ) )
     cpu = _cpu_solve( pos, nu, target, it, tun )
     st, cs = plan.stats, cpu[ "stats" ]
     w, wc = _host( plan.weights ).reshape( -1 ), cpu[ "weights" ]
@@ -1930,6 +1938,110 @@ if test( "a_refused_log_step_falls_back_on_the_lin_residual" ):
         assert log[ "nb_iter" ] == lin[ "nb_iter" ] and log[ "nb_diag" ] <= lin[ "nb_diag" ] + 40, ( step, log[ "nb_diag" ], lin[ "nb_diag" ] )
 
 
+if test( "a_crushed_cell_keeps_the_log_residual" ):
+    import numpy
+    from loom.testing import need
+    from sdot.OtProblem import Iterative, OtProblem, Tuning
+    from sdot.distributions.SumOfDiracs import SumOfDiracs
+    from sdot.distributions.SumOfGaussians import SumOfGaussians
+    need( "cpu" )
+    # the log residual is used while a cell holds less than 1e-2 of its target ( `sdotplan/Newton.h`, `crush_residual` ), not only
+    # until `max|a-nu|/nu <= 2`: here that bound passes at iteration 1 while a cell in a desert of the density still holds 8e-3 of
+    # its target. The former rule ( lin from there on, for good ) took 8 iterations, 14 diagrams and 5 backtracks with the trials;
+    # one more log step brings that cell to 0.15 of its target, and lin then converges in 6 iterations, 8 diagrams
+    pos = numpy.random.default_rng( 5 ).uniform( 0.1, 0.9, size = ( 2000, 2 ) )
+    dst = _scattered_target( 2, 8, seed = 6 )
+    plans = { r: OtProblem( SumOfDiracs( pos ), dst ).solve( Iterative( continuation = "never", tuning = Tuning( step = "trials", residual = r ) ) )
+              for r in ( "log", "lin" ) }
+    log, lin = plans[ "log" ], plans[ "lin" ]
+    assert log.converged and lin.converged, ( log.stats, lin.stats )
+    assert numpy.allclose( _host( log.weights ), _host( lin.weights ), atol = 1e-6 )
+    assert log.stats[ "it_switch" ] == 2, log.stats[ "it_switch" ]                 # ( 1 under the former rule )
+    assert log.stats[ "nb_diag" ] <= 10, log.stats[ "nb_diag" ]                    # ( 14 under the former rule )
+
+
+if test( "a_stagnation_far_from_the_tolerance_goes_to_the_continuation" ):
+    # a STAGNATION far from the tolerance ( `sdotplan/Report.h::far_stagnation`: masses off by more than 1e-3 ) is a failure of the
+    # plain Newton, as MAX_ITERATIONS is: `"auto"` then runs the width continuation from the same start ( `sdotplan/Solve.h` ). It
+    # used to count as a success and end there. The waves of `auto_continues_when_the_plain_newton_fails_from_an_admissible_start`,
+    # the damping cut short ( `max_backtracks` ) so that the plain Newton stagnates at its first iteration, 0.2 off; with 4
+    # backtracks the continuation does no better, and the stagnated plain Newton is kept
+    import numpy
+    from loom.testing import need
+    from sdot.distributions.Image import Image
+    from sdot.distributions.SumOfDiracs import SumOfDiracs
+    from sdot.distributions._bernstein import from_function
+    from sdot.OtProblem import Iterative, OtProblem, Tuning
+    need( "cpu" )
+    tau = 2 * numpy.pi
+    funcs = [ lambda x: 0.15 + 0.10 * numpy.sin( tau * 2 * x[ :, 1 ] ),
+              lambda x: 1.00 + 0.80 * numpy.sin( tau * ( 3 * x[ :, 1 ] + 2 * x[ :, 0 ] ) ) ]
+    band = ( numpy.arange( 8 ) >= 3 )[ :, None ] * numpy.ones( 4, int )
+    coeffs = sum( ( band == i )[ ..., None ] * from_function( f, ( 8, 4 ), 2, hi = [ 1, 0.5 ] ) for i, f in enumerate( funcs ) )
+    target = Image( coeffs, degree = 2, frame = [ 1, 0.5 ] )
+    pos = numpy.random.default_rng( 0 ).uniform( 0, 1, ( 100, 2 ) ) * [ 0.35, 0.5 ]
+    def solve( continuation, max_backtracks ):
+        return OtProblem( SumOfDiracs( pos ), target ).solve( Iterative( continuation = continuation, on_failure = "ignore",
+            tuning = Tuning( step = "trials", conv_threshold = 1e-6, surprise = 0, max_backtracks = max_backtracks ) ) )
+    plain = solve( "never", 5 )
+    assert plain.stats[ "status" ] == "stagnation" and plain.stats[ "residual" ] > 1e-2, plain.stats
+    plan = solve( "auto", 5 )
+    assert plan.converged and plan.stats[ "nb_continuation_steps" ] > 1, plan.stats
+    got = _host( plan.cell_masses ).reshape( -1 )
+    assert numpy.allclose( got, _target_masses( plan ), rtol = 1e-6 ), numpy.abs( got / _target_masses( plan ) - 1 ).max()
+    kept = solve( "auto", 4 )
+    assert kept.stats[ "status" ] == "stagnation" and kept.stats[ "residual" ] == solve( "never", 4 ).stats[ "residual" ], kept.stats
+
+
+if test( "the_optimal_step_keeps_every_cell_and_saves_the_backtracks" ):
+    # `step = "optimal"` ( `sdotplan/Newton.h`, `Bounds.h::BoundsForward` ): the first trial of each iteration is the largest step that
+    # keeps every cell above the floor ( `alpha*`, every cell rebuilt from its neighbours along the direction, up front ), and a
+    # refused trial proposes the next one ( the crossings of its cells under the floor, the dual's secant ) instead of halving. Target
+    # masses over 4 decades: the KMT halving pays ~20 refused trials, all for the floor; the same plan with a handful. In 2D, with a
+    # sink, and in 3D
+    import numpy
+    from loom.testing import need
+    from sdot.distributions.Box import Box
+    from sdot.distributions.SumOfDiracs import SumOfDiracs
+    from sdot.OtProblem import Iterative, OtProblem, Tuning
+    need( "cpu" )
+    def cases():
+        r = numpy.random.default_rng( 19 )
+        yield "2d", SumOfDiracs( r.uniform( 0, 1, ( 400, 2 ) ), 10 ** r.uniform( -4, 0, 400 ) ), Box( nb_dims = 2 )
+        r = numpy.random.default_rng( 15 )
+        yield "sink", SumOfDiracs( r.uniform( 0, 1, ( 600, 2 ) ), 10 ** r.uniform( -2, 0, 600 ), target_mass = 0.6 ), Box( nb_dims = 2 )
+        r = numpy.random.default_rng( 33 )
+        yield "3d", SumOfDiracs( r.uniform( 0, 1, ( 1000, 3 ) ), 10 ** r.uniform( -3, 0, 1000 ) ), Box( nb_dims = 3 )
+    for name, src, dst in cases():
+        plans = { s: OtProblem( src, dst ).solve( Iterative( max_iter = 100, tol = 1e-11, continuation = "never", tuning = Tuning( step = s ) ) )
+                  for s in ( "trials", "optimal" ) }
+        tri, opt = plans[ "trials" ], plans[ "optimal" ]
+        assert tri.converged and opt.converged, ( name, tri.stats[ "status" ], opt.stats[ "status" ] )
+        assert numpy.allclose( _host( tri.weights ), _host( opt.weights ), atol = 1e-7 ), name
+        assert opt.stats[ "nb_backtracks" ] * 2 <= tri.stats[ "nb_backtracks" ], ( name, opt.stats[ "nb_backtracks" ], tri.stats[ "nb_backtracks" ] )
+        assert opt.stats[ "nb_diag" ] < tri.stats[ "nb_diag" ], ( name, opt.stats[ "nb_diag" ], tri.stats[ "nb_diag" ] )
+
+
+if test( "the_step_search_works_where_alpha_star_is_not_computed" ):
+    # with a periodicity or the groups' tree, `alpha*` is not computed ( the laplacian forgets the images; the groups' unknowns are
+    # not the seeds' weights ): `optimal` is then the search alone, from the trials' first step -- the same plan
+    import numpy
+    from loom.testing import need
+    from sdot.distributions.Box import Box
+    from sdot.distributions.SumOfDiracs import SumOfDiracs
+    from sdot.OtProblem import Iterative, OtProblem, Tuning
+    need( "cpu" )
+    r = numpy.random.default_rng( 23 )
+    pos, nu = r.uniform( 0, 1, ( 500, 2 ) ), 10 ** r.uniform( -2, 0, 500 )
+    pairs = pos.copy()
+    pairs[ 1:40:2 ] = pairs[ 0:40:2 ] + 1e-11                      # ( 20 pairs the doubles cannot separate: the groups )
+    for name, src, kw in ( ( "periodic", SumOfDiracs( pos, nu ), dict( periodicity = True ) ), ( "groups", SumOfDiracs( pairs, nu ), {} ) ):
+        plans = { s: OtProblem( src, Box( nb_dims = 2 ), **kw ).solve( Iterative( max_iter = 100, tol = 1e-11, tuning = Tuning( step = s ) ) )
+                  for s in ( "trials", "optimal" ) }
+        assert plans[ "trials" ].converged and plans[ "optimal" ].converged, ( name, plans[ "optimal" ].stats[ "status" ] )
+        assert numpy.allclose( _host( plans[ "trials" ].weights ), _host( plans[ "optimal" ].weights ), atol = 1e-7 ), name
+
+
 if test( "the_aggregation_changes_nothing_without_such_seeds" ):
     import numpy
     from loom.testing import need
@@ -2432,7 +2544,7 @@ if test( "a_mesh_the_plain_solve_misses_goes_through_its_spreading" ):
     need( "cpu" )
     # TWO thin curved bands apart, in a mesh that paves their box ( DG1: one on the simplices of the bands, zero elsewhere ): the cells
     # that start between them are fed by neither, and the plain Newton stagnates. The width continuation spreads the mesh on itself
-    # ( `Mesh.spread`, the corner averages ) and climbs back to it, stage by stage ( `SdotPlanNd._solve_by_spreading` )
+    # ( the corner averages ) and climbs back to it, stage by stage ( `sdotplan/convolved/Mesh.h`, the ladder of `Solve.h` )
     def ring( angle, shift ):
         r, t = numpy.linspace( 0.95, 1.0, 3 ), numpy.linspace( -angle, angle, 40 )
         R, T = numpy.meshgrid( r, t, indexing = "ij" )
@@ -2457,12 +2569,10 @@ if test( "a_mesh_the_plain_solve_misses_goes_through_its_spreading" ):
     except OtNotConverged:
         pass
     plan = OtProblem( src, dst ).solve()                            # `auto`: the plain solve misses, the spreading takes over
-    assert plan.converged and plan.stats[ "spread_stages" ][ -1 ] == 0 and plan.stats[ "start" ] == "weights0", plan.stats
-    # the path: from the flat start down to the mesh, the mass and the positivity kept at every stage
-    k0 = dst.spread_start()
-    assert plan.stats[ "spread_start" ] == k0 and k0 >= 2
+    assert plan.converged and plan.stats[ "nb_continuation_steps" ] >= 2, plan.stats
+    # the path: from a flat spreading down to the mesh, the mass and the positivity kept at every stage
     w = _host( dst.corner_weights )
-    for k in ( k0, k0 / 7, 1.5, 0.25 ):
+    for k in ( 64, 64 / 7, 1.5, 0.25 ):
         v = _host( dst.spread( k ).values )
         assert v.min() >= 0 and abs( ( w * v ).sum() / float( dst.mass ) - 1 ) < 1e-10, k
 
@@ -2642,7 +2752,9 @@ if test( "a_disconnected_laplacian_is_a_status_not_a_crash" ):
     # a mesh density ZERO outside two small far apart bumps, and a start KEPT as given ( `keep_start` ): most cells
     # have no mass, the facet graph falls apart into components, and every one that does not hold the gauge is a singular
     # block -- the coarse LU of AMGCL used to throw ( "Zero sum in skyline_lu factorization" ) through the FFI call. The
-    # solve must come back with a status, the caller ( `on_failure = "ignore"` ) deciding what to do with it.
+    # solve must come back with a status, the caller ( `on_failure = "ignore"` ) deciding what to do with it. Since the linear
+    # solvers take the components one by one ( `ByComponents`, `Linear.cpp`, 2026-11-27 ), the linear solve no longer fails: the
+    # Newton steps go on, and the mass of a component that its weights cannot move leaves the solve stagnating.
     g = numpy.linspace( 0, 1, 61 )
     X, Y = numpy.meshgrid( g, g, indexing = "ij" )
     nodes = numpy.stack( [ X.ravel(), Y.ravel() ], 1 )
@@ -2658,8 +2770,8 @@ if test( "a_disconnected_laplacian_is_a_status_not_a_crash" ):
     w0 = numpy.random.default_rng( 3 ).uniform( 0, 1e-2, 100 )
     sol = OtProblem( SumOfDiracs( pos ), Mesh( nodes, sx, values = vals ) ).solve(
         Iterative( weights0 = w0, continuation = "never", on_failure = "ignore", max_iter = 20,
-                   tuning = Tuning( keep_start = True, linear_solver = "amg" ) ) )
-    assert not sol.converged and sol.stats[ "status" ] == "linear solver failure", sol.stats[ "status" ]
+                   tuning = Tuning( keep_start = True, linear_solver = "mg" ) ) )
+    assert not sol.converged and sol.stats[ "status" ] in ( "stagnation", "failure", "linear solver failure" ), sol.stats[ "status" ]
 
 
 if test( "the_plan_is_differentiable_with_respect_to_all_its_inputs" ):

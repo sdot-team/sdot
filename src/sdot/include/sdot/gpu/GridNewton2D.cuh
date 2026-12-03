@@ -2,9 +2,9 @@
 
 // =====================================================================================
 // THE DIRACS OF A 2D GRID SOLVED ON THE CARD ( `SumOfDiracsOnAGrid`, `SdotPlanNd._build_grid_card` ): the dedicated solver of
-// `grid/GridNewton2D.h`, step for step, in ONE ffi call whose handler drives the loops on the call's stream. N x N seeds at the
-// centres of the square cells of a grid, N a power of two, the domain the box of the grid; everything in INDEX UNITS ( seed
-// `( a, b )` at `( a, b )`, the domain `[ -1/2, N - 1/2 ]^2`, `psi = w / h^2` ), physical units only at the edges.
+// `grid/GridNewton2D.h`, step for step, in ONE ffi call whose handler drives the loops on the call's stream. Na x Nb seeds at the
+// centres of the square cells of a grid ( any sizes ), the domain the box of the grid; everything in INDEX UNITS ( seed `( a, b )`
+// at `( a, b )`, the domain `[ -1/2, Na - 1/2 ] x [ -1/2, Nb - 1/2 ]`, `psi = w / h^2` ), physical units only at the edges.
 //
 //   geometry   ring-1 stencil, one thread per cell, into SoA planes ( `ring1_kernel`, the tables of `grid/StencilTables.h` folded
 //              at compile time ), its certificate ( `certify1_kernel` ); on the flagged cells ( a list ): ring 2, the
@@ -17,7 +17,8 @@
 //              ring 1 ( ring-2 and exact cells: a short list, merged on the host as the CPU does ). PCG preconditioned by the
 //              weighted semi-coarsened tent blurs ( `TensorPrecond` of the CPU ): the tree of the ( la, lb ) grids made by one
 //              launch per level along the first axis and ONE launch for all the levels along the second ( a block per row )
-//   start      coarse to fine: the solve on n0, 2 n0, ..., N, each level from the cubic interpolation of the previous psi; the
+//   start      coarse to fine: level l has ceil( Na / 2^l ) x ceil( Nb / 2^l ) cells of side 2^l h over the same box ( `Dims` ),
+//              from a longest side of n0 or under to the grid, each level from the cubic interpolation of the previous psi; the
 //              gaussians first on the coarsest level through their widening ( the CPU's width continuation )
 //   damping    sharp targets, as the CPU: the line search on the residual, `tau` brought under the limit of the cells that a trial
 //              left under the floor ( `tau_limit` ), the cells that remain empty repaired one by one ( `repair` )
@@ -35,6 +36,9 @@
 #endif
 #include <cub/cub.cuh>
 #include "../grid/StencilTables.h"
+#include "../grid/GridSteps.h"
+#include "../grid/BlurValues.h"
+#include "../ZoneCertificate.h"
 #include "../sdotplan/Report.h"
 #include "../sdotplan/WarmRepair.h"
 #include <algorithm>
@@ -53,8 +57,19 @@ namespace sp = sdot::sdotplan;
 
 constexpr int    C    = 128;                             ///< the vertices of a cell of the exact path ( `ExactKernel::C` )
 constexpr int    RB   = 24;                              ///< the rings of the exact path's offsets at the start ( they grow on demand, `Solver::grow_rings` )
-constexpr int    MAXL = 15;                              ///< the levels of the preconditioner's trees ( N up to 2^16 )
+constexpr int    MAXL = 15;                              ///< the levels of the preconditioner's trees ( sides up to 2^16; past it the coarsest grids are left out )
 constexpr double TOL  = 1e-9;                            ///< the certificates' tolerance ( index units, the CPU's )
+
+/// THE GRID OF A LEVEL, in its index units: `na x nb` seeds ( seed `( a, b )` at `( a, b )`, flat index `a nb + b` ), the box
+/// `[ -1/2, ha - 1/2 ] x [ -1/2, hb - 1/2 ]`. Level l of an `Na x Nb` grid: `na = ceil( Na / 2^l )`, cells of side `2^l h`, `ha = Na / 2^l`
+/// ( real ): an odd count overhangs the box, its last seed up to 1/2 out of it
+struct Dims {
+    int na = 0, nb = 0;
+    double ha = 0, hb = 0;
+    __host__ __device__ SI nn() const { return SI( na ) * nb; }
+    __host__ __device__ bool in( int a, int b ) const { return a >= 0 && a < na && b >= 0 && b < nb; }
+    static Dims level( int Na, int Nb, int l ) { const int f = 1 << l; return Dims{ ( Na + f - 1 ) / f, ( Nb + f - 1 ) / f, double( Na ) / f, double( Nb ) / f }; }
+};
 
 // ================================================================================================
 // the tables of the stencils
@@ -122,24 +137,24 @@ __device__ __forceinline__ double inf_d() { return __longlong_as_double( 0x7ff00
 /// owner, -1 the box ), tightened by the pairs, one vertex per pair of consecutive directions ( vertex k ends edge k ). Ring 1:
 /// `t` a constant expression and every loop unrolled ( registers ); ring 2: the tables in constant memory.
 template<int R,class Tb>
-__device__ __forceinline__ void stencil( const Tb &t, int N, const double *psi, int a, int b, double *vx, double *vy, signed char *ow ) {
+__device__ __forceinline__ void stencil( const Tb &t, Dims G, const double *psi, int a, int b, double *vx, double *vy, signed char *ow ) {
     constexpr int D = Tab<R>::D, NO = Tab<R>::NO, UR = R == 1 ? 64 : 1;
     const double inf = inf_d();
     double h[ D ], ht[ D ];
 #pragma unroll
     for ( int d = 0; d < D; ++d ) { h[ d ] = inf; ow[ d ] = -1; }
-    const double pi = psi[ SI( a ) * N + b ];
+    const double pi = psi[ SI( a ) * G.nb + b ];
 #pragma unroll UR
     for ( int o = 0; o < NO; ++o ) {
         const int na = a + t.off_x[ o ], nb = b + t.off_y[ o ];
-        if ( na < 0 || na >= N || nb < 0 || nb >= N )
+        if ( ! G.in( na, nb ) )
             continue;                                    // ( the CPU's padding: -inf, an offset of +inf )
         const int d = t.off_dir[ o ];
-        const double hk = ( t.off_sqn[ o ] + ( pi - psi[ SI( na ) * N + nb ] ) ) * ( 0.5 / t.off_m[ o ] );
+        const double hk = ( t.off_sqn[ o ] + ( pi - psi[ SI( na ) * G.nb + nb ] ) ) * ( 0.5 / t.off_m[ o ] );
         if ( hk < h[ d ] ) { h[ d ] = hk; ow[ d ] = ( signed char ) o; }
     }
     // the box
-    const double hpx = N - 0.5 - a, hmx = a + 0.5, hpy = N - 0.5 - b, hmy = b + 0.5;
+    const double hpx = G.ha - 0.5 - a, hmx = a + 0.5, hpy = G.hb - 0.5 - b, hmy = b + 0.5;
     if ( hpx <= h[ t.dir_px ] ) { h[ t.dir_px ] = hpx; ow[ t.dir_px ] = -1; }
     if ( hmx <= h[ t.dir_mx ] ) { h[ t.dir_mx ] = hmx; ow[ t.dir_mx ] = -1; }
     if ( hpy <= h[ t.dir_py ] ) { h[ t.dir_py ] = hpy; ow[ t.dir_py ] = -1; }
@@ -177,23 +192,23 @@ constexpr __host__ __device__ int pair_dir( int p ) {
 }
 
 /// `stencil< 1 >` with every entry of the tables a constant of the code ( no table in memory: the cells' hot loop )
-__device__ __forceinline__ void stencil1( int N, const double *psi, int a, int b, double *vx, double *vy, signed char *ow ) {
+__device__ __forceinline__ void stencil1( Dims G, const double *psi, int a, int b, double *vx, double *vy, signed char *ow ) {
     constexpr Tab<1> T = make_tab<1>();
     const double inf = inf_d();
     double h[ 8 ], ht[ 8 ];
 #pragma unroll
     for ( int d = 0; d < 8; ++d ) { h[ d ] = inf; ow[ d ] = -1; }
-    const double pi = psi[ SI( a ) * N + b ];
+    const double pi = psi[ SI( a ) * G.nb + b ];
     unroll<8>( [&]( auto O ) {
         constexpr int o = decltype( O )::value, d = T.off_dir[ o ], dx = T.off_x[ o ], dy = T.off_y[ o ];
         constexpr double c = T.off_sqn[ o ], sc = 0.5 / T.off_m[ o ];
         const int na = a + dx, nb = b + dy;
-        if ( na < 0 || na >= N || nb < 0 || nb >= N )
+        if ( ! G.in( na, nb ) )
             return;
-        const double hk = ( c + ( pi - psi[ SI( na ) * N + nb ] ) ) * sc;
+        const double hk = ( c + ( pi - psi[ SI( na ) * G.nb + nb ] ) ) * sc;
         if ( hk < h[ d ] ) { h[ d ] = hk; ow[ d ] = ( signed char ) o; }
     } );
-    const double hpx = N - 0.5 - a, hmx = a + 0.5, hpy = N - 0.5 - b, hmy = b + 0.5;
+    const double hpx = G.ha - 0.5 - a, hmx = a + 0.5, hpy = G.hb - 0.5 - b, hmy = b + 0.5;
     if ( hpx <= h[ T.dir_px ] ) { h[ T.dir_px ] = hpx; ow[ T.dir_px ] = -1; }
     if ( hmx <= h[ T.dir_mx ] ) { h[ T.dir_mx ] = hmx; ow[ T.dir_mx ] = -1; }
     if ( hpy <= h[ T.dir_py ] ) { h[ T.dir_py ] = hpy; ow[ T.dir_py ] = -1; }
@@ -217,13 +232,13 @@ __device__ __forceinline__ void stencil1( int N, const double *psi, int a, int b
 // the geometry
 // ================================================================================================
 /// the ring-1 planes: `vx[ k * nn + i ]`, vertex k of cell i ( relative to its seed ), `ow` the owner of edge k
-__global__ void __launch_bounds__( BLOCK ) ring1_kernel( int N, const double *psi, double *vx, double *vy, signed char *ow ) {
-    const SI nn = SI( N ) * N, i = SI( blockIdx.x ) * BLOCK + threadIdx.x;
+__global__ void __launch_bounds__( BLOCK ) ring1_kernel( Dims G, const double *psi, double *vx, double *vy, signed char *ow ) {
+    const SI nn = G.nn(), i = SI( blockIdx.x ) * BLOCK + threadIdx.x;
     if ( i >= nn )
         return;
     double px[ 8 ], py[ 8 ];
     signed char o[ 8 ];
-    stencil1( N, psi, int( i / N ), int( i % N ), px, py, o );
+    stencil1( G, psi, int( i / G.nb ), int( i % G.nb ), px, py, o );
 #pragma unroll
     for ( int k = 0; k < 8; ++k ) { vx[ k * nn + i ] = px[ k ]; vy[ k * nn + i ] = py[ k ]; ow[ k * nn + i ] = o[ k ]; }
 }
@@ -245,9 +260,9 @@ struct Counts {
 
 /// THE RING-1 CERTIFICATE ( `StencilKernel::certify_row` ): every positive edge k of cell i ( owner j ) must be edge opp( k ) of
 /// cell j, owned by i, with the same endpoints; a cell that fails goes to `list1`
-__global__ void __launch_bounds__( BLOCK ) certify1_kernel( int N, const double *vx, const double *vy, const signed char *ow,
+__global__ void __launch_bounds__( BLOCK ) certify1_kernel( Dims G, const double *vx, const double *vy, const signed char *ow,
                                                             unsigned char *flag1, int *list1, Counts *cnt ) {
-    const SI nn = SI( N ) * N, i = SI( blockIdx.x ) * BLOCK + threadIdx.x;
+    const SI nn = G.nn(), i = SI( blockIdx.x ) * BLOCK + threadIdx.x;
     if ( i >= nn )
         return;
     const Tab<1> &T = c_tab1;                            // ( constant memory: a constexpr local here was copied to local memory )
@@ -261,7 +276,7 @@ __global__ void __launch_bounds__( BLOCK ) certify1_kernel( int N, const double 
         if ( fabs( ivx - imx ) + fabs( ivy - imy ) <= TOL )
             continue;
         const int dx = T.off_x[ k ], dy = T.off_y[ k ];
-        const SI j = i + SI( dx ) * N + dy;
+        const SI j = i + SI( dx ) * G.nb + dy;
         const bool same = ow[ q * nn + j ] == T.back[ k ]
             && fabs( imx - vx[ q * nn + j ] - dx ) <= TOL && fabs( imy - vy[ q * nn + j ] - dy ) <= TOL
             && fabs( ivx - vx[ qm * nn + j ] - dx ) <= TOL && fabs( ivy - vy[ qm * nn + j ] - dy ) <= TOL;
@@ -279,27 +294,27 @@ struct Planes2 {
     SI           cap = 0;
 };
 
-__global__ void __launch_bounds__( BLOCK ) ring2_kernel( int N, const double *psi, const int *list1, SI n1, Planes2 p2, int *pos2 ) {
+__global__ void __launch_bounds__( BLOCK ) ring2_kernel( Dims G, const double *psi, const int *list1, SI n1, Planes2 p2, int *pos2 ) {
     const SI p = SI( blockIdx.x ) * BLOCK + threadIdx.x;
     if ( p >= n1 )
         return;
     const int i = list1[ p ];
     double px[ 16 ], py[ 16 ];
     signed char o[ 16 ];
-    stencil<2>( c_tab2, N, psi, i / N, i % N, px, py, o );
+    stencil<2>( c_tab2, G, psi, i / G.nb, i % G.nb, px, py, o );
     for ( int k = 0; k < 16; ++k ) { p2.vx[ k * p2.cap + p ] = px[ k ]; p2.vy[ k * p2.cap + p ] = py[ k ]; p2.ow[ k * p2.cap + p ] = o[ k ]; }
     pos2[ i ] = int( p );
 }
 
 /// the 3 x 3 neighbourhoods of the flagged cells, each cell once ( `mark` ), into `check`
-__global__ void __launch_bounds__( BLOCK ) neighbourhood_kernel( int N, const int *list1, SI n1, unsigned *mark, int *check, Counts *cnt ) {
+__global__ void __launch_bounds__( BLOCK ) neighbourhood_kernel( Dims G, const int *list1, SI n1, unsigned *mark, int *check, Counts *cnt ) {
     const SI q = SI( blockIdx.x ) * BLOCK + threadIdx.x;
     if ( q >= 9 * n1 )
         return;
-    const int i = list1[ q / 9 ], d = int( q % 9 ), a = i / N + d / 3 - 1, b = i % N + d % 3 - 1;
-    if ( a < 0 || a >= N || b < 0 || b >= N )
+    const int i = list1[ q / 9 ], d = int( q % 9 ), a = i / G.nb + d / 3 - 1, b = i % G.nb + d % 3 - 1;
+    if ( ! G.in( a, b ) )
         return;
-    const int j = a * N + b;
+    const int j = a * G.nb + b;
     if ( atomicExch( &mark[ j ], 1u ) == 0u )
         check[ atomicAdd( &cnt->nchk, 1u ) ] = j;
 }
@@ -320,9 +335,9 @@ __device__ __forceinline__ RingView ring_of( SI i, SI nn, const unsigned char *f
 
 /// THE CROSS-LEVEL CERTIFICATE of cell i ( `Evaluator::cell_ok` ): its positive edges seen from their owners, whatever ring each
 /// side was built with
-__device__ bool cell_ok( int N, SI i, const unsigned char *flag1, const double *vx1, const double *vy1, const signed char *ow1,
+__device__ bool cell_ok( Dims G, SI i, const unsigned char *flag1, const double *vx1, const double *vy1, const signed char *ow1,
                          const Planes2 &p2, const int *pos2 ) {
-    const SI nn = SI( N ) * N;
+    const SI nn = G.nn();
     const RingView ri = ring_of( i, nn, flag1, vx1, vy1, ow1, p2, pos2 );
     const int D = ri.l2 ? 16 : 8;
     for ( int k = 0; k < D; ++k ) {
@@ -331,7 +346,7 @@ __device__ bool cell_ok( int N, SI i, const unsigned char *flag1, const double *
         if ( o < 0 || fabs( ex ) + fabs( ey ) <= TOL )
             continue;
         const int dx = ri.l2 ? c_tab2.off_x[ o ] : c_tab1.off_x[ o ], dy = ri.l2 ? c_tab2.off_y[ o ] : c_tab1.off_y[ o ];
-        const SI j = i + SI( dx ) * N + dy;
+        const SI j = i + SI( dx ) * G.nb + dy;
         const RingView rj = ring_of( j, nn, flag1, vx1, vy1, ow1, p2, pos2 );
         const int ndx = -int( ri.l2 ? c_tab2.dir_x[ k ] : c_tab1.dir_x[ k ] ), ndy = -int( ri.l2 ? c_tab2.dir_y[ k ] : c_tab1.dir_y[ k ] );
         const int q = rj.l2 ? c_tab2.dir_of[ ( ndx + 2 ) * 5 + ndy + 2 ] : c_tab1.dir_of[ ( ndx + 2 ) * 5 + ndy + 2 ];
@@ -351,13 +366,13 @@ __device__ bool cell_ok( int N, SI i, const unsigned char *flag1, const double *
     return true;
 }
 
-__global__ void __launch_bounds__( BLOCK ) cell_ok_kernel( int N, const int *check, SI nchk, const unsigned char *flag1, const double *vx1, const double *vy1,
+__global__ void __launch_bounds__( BLOCK ) cell_ok_kernel( Dims G, const int *check, SI nchk, const unsigned char *flag1, const double *vx1, const double *vy1,
                                                            const signed char *ow1, Planes2 p2, const int *pos2, unsigned char *flag2 ) {
     const SI q = SI( blockIdx.x ) * BLOCK + threadIdx.x;
     if ( q >= nchk )
         return;
     const int i = check[ q ];
-    flag2[ i ] = ! cell_ok( N, i, flag1, vx1, vy1, ow1, p2, pos2 );
+    flag2[ i ] = ! cell_ok( G, i, flag1, vx1, vy1, ow1, p2, pos2 );
 }
 
 /// a ring-1 cell that fails the cross-level check takes the exact path too ( into `list1` ); the marks cleared
@@ -402,20 +417,20 @@ struct ExactOffsets {
 };
 
 /// THE EXACT CELL ( `ExactKernel::clip` ): the box clipped by the neighbours by increasing distance, up to the security radius
-__global__ void __launch_bounds__( BLOCK ) exact_kernel( int N, const double *psi, const double *pmax_, const int *exl, SI nex, ExactOffsets eo,
+__global__ void __launch_bounds__( BLOCK ) exact_kernel( Dims G, const double *psi, const double *pmax_, const int *exl, SI nex, ExactOffsets eo,
                                                          ExactPolys ep, Counts *cnt ) {
     const SI p = SI( blockIdx.x ) * BLOCK + threadIdx.x;
     if ( p >= nex )
         return;
-    const int i = exl[ p ], a = i / N, b = i % N;
+    const int i = exl[ p ], a = i / G.nb, b = i % G.nb;
     const double pmax = *pmax_;
     double px[ C ], py[ C ], qx[ C ], qy[ C ], s[ C ];
     int pl[ C ], ql[ C ];
     int n = 4;
     px[ 0 ] = -a - 0.5;    py[ 0 ] = -b - 0.5;    pl[ 0 ] = -1;
-    px[ 1 ] = N - 0.5 - a; py[ 1 ] = -b - 0.5;    pl[ 1 ] = -1;
-    px[ 2 ] = N - 0.5 - a; py[ 2 ] = N - 0.5 - b; pl[ 2 ] = -1;
-    px[ 3 ] = -a - 0.5;    py[ 3 ] = N - 0.5 - b; pl[ 3 ] = -1;
+    px[ 1 ] = G.ha - 0.5 - a; py[ 1 ] = -b - 0.5;    pl[ 1 ] = -1;
+    px[ 2 ] = G.ha - 0.5 - a; py[ 2 ] = G.hb - 0.5 - b; pl[ 2 ] = -1;
+    px[ 3 ] = -a - 0.5;    py[ 3 ] = G.hb - 0.5 - b; pl[ 3 ] = -1;
     const double pi = psi[ i ];
     double R2 = 0;
     for ( int e = 0; e < n; ++e ) R2 = fmax( R2, px[ e ] * px[ e ] + py[ e ] * py[ e ] );
@@ -425,10 +440,10 @@ __global__ void __launch_bounds__( BLOCK ) exact_kernel( int N, const double *ps
         if ( k >= R && k * k - 2 * k * R + pi - pmax > 0 ) { done = true; break; }
         if ( n + 1 >= C ) break;                         // ( a cut adds one vertex at most )
         const int na = a + eo.ox[ o ], nb = b + eo.oy[ o ];
-        if ( na < 0 || na >= N || nb < 0 || nb >= N )
+        if ( ! G.in( na, nb ) )
             continue;
         const double kx = eo.ox[ o ], ky = eo.oy[ o ];
-        const double c = ( kx * kx + ky * ky + ( pi - psi[ SI( na ) * N + nb ] ) ) / 2;
+        const double c = ( kx * kx + ky * ky + ( pi - psi[ SI( na ) * G.nb + nb ] ) ) / 2;
         bool out = false;
         for ( int e = 0; e < n; ++e ) { s[ e ] = kx * px[ e ] + ky * py[ e ] - c; out |= s[ e ] > 0; }
         if ( ! out )
@@ -458,13 +473,13 @@ __global__ void __launch_bounds__( BLOCK ) exact_kernel( int N, const double *ps
     for ( int e = 0; e < n; ++e ) {
         ep.px[ p * C + e ] = px[ e ];
         ep.py[ p * C + e ] = py[ e ];
-        ep.nb[ p * C + e ] = pl[ e ] < 0 ? -1 : i + eo.ox[ pl[ e ] ] * N + eo.oy[ pl[ e ] ];
+        ep.nb[ p * C + e ] = pl[ e ] < 0 ? -1 : i + eo.ox[ pl[ e ] ] * G.nb + eo.oy[ pl[ e ] ];
     }
 }
 
 /// THE POLYGON OF A FLAGGED CELL ( relative to its seed ): vertex e, edge e from vertex e to e+1 toward `nbr[ e ]` ( -1: the box );
 /// the exact path's or the ring-2 planes', as the certificates decided ( `Evaluator::polygon` )
-__device__ __forceinline__ int flagged_polygon( int N, int i, const unsigned char *flag2, const int *pos2, const int *expos, const Planes2 &p2,
+__device__ __forceinline__ int flagged_polygon( Dims G, int i, const unsigned char *flag2, const int *pos2, const int *expos, const Planes2 &p2,
                                                 const ExactPolys &ep, double *px, double *py, int *nbr ) {
     if ( flag2[ i ] ) {
         const SI p = expos[ i ];
@@ -478,7 +493,7 @@ __device__ __forceinline__ int flagged_polygon( int N, int i, const unsigned cha
         px[ e ] = p2.vx[ v * p2.cap + p ];
         py[ e ] = p2.vy[ v * p2.cap + p ];
         const int o = p2.ow[ e * p2.cap + p ];
-        nbr[ e ] = o < 0 ? -1 : i + c_tab2.off_x[ o ] * N + c_tab2.off_y[ o ];
+        nbr[ e ] = o < 0 ? -1 : i + c_tab2.off_x[ o ] * G.nb + c_tab2.off_y[ o ];
     }
     return 16;
 }
@@ -546,68 +561,27 @@ __device__ __forceinline__ double rect_area( const V &vert, auto nv, double x0, 
     return rc.close();
 }
 
-/// the zones of a table: side `s`, `nzs` per row; a zone counts when its parent ( side `s * ratio` ) is bad in `mask` ( null: all )
+/// the zones of a table: side `s`, `nza x nzb` of them ( `z = u nzb + v` ); a zone counts when its parent ( side `s * ratio` ) is bad
+/// in `mask` ( null: all; `mask_nzb` zones per row )
 struct ZoneTable {
     double s;
-    int nzs;
+    int nza, nzb;
     const unsigned char *mask;
-    int mask_nzs, ratio;
-    double *E;                                           ///< `E[ 2 z ]` the sum of the pieces, `E[ 2 z + 1 ]` the scale of their rounding
-    __device__ bool in( int u, int v ) const { return ! mask || mask[ SI( u / ratio ) * mask_nzs + v / ratio ]; }
-    __device__ int zof( double x, int ) const { const int u = int( floor( ( x + 0.5 ) * ( 1 / s ) ) ); return u < 0 ? 0 : u >= nzs ? nzs - 1 : u; }   // ( s: a power of two, its inverse exact )
+    int mask_nzb, ratio;
+    double *E;                                           ///< `E[ 2 z ]` the sum of the pieces, `E[ 2 z + 1 ]` the squares of their tolerances
+    __device__ bool in( int u, int v ) const { return ! mask || mask[ SI( u / ratio ) * mask_nzb + v / ratio ]; }
+    __device__ int zof( double x, int nz ) const { const int u = int( floor( ( x + 0.5 ) * ( 1 / s ) ) ); return u < 0 ? 0 : u >= nz ? nz - 1 : u; }   // ( s: a power of two, its inverse exact )
+    /// the zones of side `s` over the box of `G` ( s an integer: ceil( ha / s ) = ceil( na / s ) )
+    static int count( int n, int s ) { return ( n + s - 1 ) / s; }
 };
-
-/// the area of the polygon ( `vert`, `nv` vertices ) in x <= X ( `CX` ) and y <= Y ( `CY` ): one pass, the clipped polygon's shoelace
-/// on the fly, in coordinates centred on ( X, Y ) -- the pieces of a cell over 2 x 2 zones at most by differences ( `cell_pieces` )
-template<bool CX,bool CY,class V>
-__device__ __forceinline__ double quad_area( const V &vert, auto nv, double X, double Y ) {
-    const int n = nv;
-    double fx[ 2 ], fy[ 2 ], qx[ 2 ], qy[ 2 ], gx = 0, gy = 0, px = 0, py = 0, area = 0;
-    bool st[ 3 ] = { false, false, false };
-    auto out = [&]( double x, double y ) {               // ( the last stage: the shoelace )
-        if ( ! st[ 2 ] ) { st[ 2 ] = true; gx = x; gy = y; } else area += px * y - py * x;
-        px = x; py = y;
-    };
-    auto stage1 = [&]( double x, double y ) {            // ( y <= 0 )
-        if constexpr ( ! CY ) { out( x, y ); return; }
-        if ( ! st[ 1 ] ) { st[ 1 ] = true; fx[ 1 ] = qx[ 1 ] = x; fy[ 1 ] = qy[ 1 ] = y; return; }
-        const double ax = qx[ 1 ], ay = qy[ 1 ];
-        qx[ 1 ] = x; qy[ 1 ] = y;
-        if ( ( ay <= 0 ) != ( y <= 0 ) ) { const double u = ay / ( ay - y ); out( ax + u * ( x - ax ), 0.0 ); }
-        if ( y <= 0 ) out( x, y );
-    };
-    auto stage0 = [&]( double x, double y ) {            // ( x <= 0 )
-        if constexpr ( ! CX ) { stage1( x, y ); return; }
-        if ( ! st[ 0 ] ) { st[ 0 ] = true; fx[ 0 ] = qx[ 0 ] = x; fy[ 0 ] = qy[ 0 ] = y; return; }
-        const double ax = qx[ 0 ], ay = qy[ 0 ];
-        qx[ 0 ] = x; qy[ 0 ] = y;
-        if ( ( ax <= 0 ) != ( x <= 0 ) ) { const double u = ax / ( ax - x ); stage1( 0.0, ay + u * ( y - ay ) ); }
-        if ( x <= 0 ) stage1( x, y );
-    };
-#pragma unroll
-    for ( int e = 0; e < n; ++e ) { double x, y; vert( e, x, y ); stage0( x - X, y - Y ); }
-    // ( closing: the first stage's last edge, then the second's, then the shoelace )
-    if constexpr ( CX ) if ( st[ 0 ] ) {
-        const double ax = qx[ 0 ], ay = qy[ 0 ], x = fx[ 0 ], y = fy[ 0 ];
-        if ( ( ax <= 0 ) != ( x <= 0 ) ) { const double u = ax / ( ax - x ); stage1( 0.0, ay + u * ( y - ay ) ); }
-        if ( x <= 0 ) stage1( x, y );
-    }
-    if constexpr ( CY ) if ( st[ 1 ] ) {
-        const double ax = qx[ 1 ], ay = qy[ 1 ], x = fx[ 1 ], y = fy[ 1 ];
-        if ( ( ay <= 0 ) != ( y <= 0 ) ) { const double u = ay / ( ay - y ); out( ax + u * ( x - ax ), 0.0 ); }
-        if ( y <= 0 ) out( x, y );
-    }
-    if ( st[ 2 ] ) area += px * gy - py * gx;
-    return area / 2;
-}
 
 /// the pieces of a cell ( n vertices `vert( e, x, y )`, relative to its seed `i` ) in the zones of `zt` it meets; its box into `bx`. A
 /// cell in one zone only, when `defer`, gives its piece back ( `z0`, `pc0`, `tz0` ) instead of adding it
 template<class V>
-__device__ __forceinline__ void cell_pieces( int N, SI i, const V &vert, auto nv, const ZoneTable &zt, float *bx, bool defer,
+__device__ __forceinline__ void cell_pieces( Dims G, SI i, const V &vert, auto nv, const ZoneTable &zt, float *bx, bool defer,
                                              SI &z0, double &pc0, double &tz0, double seed_reach ) {
     const int n = nv;                                    // ( `std::integral_constant` for ring 1: unrolled, the polygon in registers )
-    const int a = int( i ) / N, b = int( i ) - a * N;   // ( 32-bit: a 64-bit division is emulated on the card )
+    const int a = int( i ) / G.nb, b = int( i ) - a * G.nb;   // ( 32-bit: a 64-bit division is emulated on the card )
     double bb0 = 1e300, bb1 = -1e300, bb2 = 1e300, bb3 = -1e300, ar = 0, x0, y0;
     vert( 0, x0, y0 );
     double x = x0, y = y0;
@@ -627,8 +601,8 @@ __device__ __forceinline__ void cell_pieces( int N, SI i, const V &vert, auto nv
     // ( its box, kept in floats rounded outward: what tells the next rounds which zones it meets )
     bx[ 4 * i ] = __double2float_rd( bb0 + sn ); bx[ 4 * i + 1 ] = __double2float_ru( bb1 - sn );
     bx[ 4 * i + 2 ] = __double2float_rd( bb2 + sn ); bx[ 4 * i + 3 ] = __double2float_ru( bb3 - sn );
-    const double lo = -0.5, hi = N - 0.5, s = zt.s;
-    const int u0 = zt.zof( bb0 + sn, N ), u1 = zt.zof( bb1 - sn, N ), v0 = zt.zof( bb2 + sn, N ), v1 = zt.zof( bb3 - sn, N );
+    const double lo = -0.5, hia = G.ha - 0.5, hib = G.hb - 0.5, s = zt.s;
+    const int u0 = zt.zof( bb0 + sn, zt.nza ), u1 = zt.zof( bb1 - sn, zt.nza ), v0 = zt.zof( bb2 + sn, zt.nzb ), v1 = zt.zof( bb3 - sn, zt.nzb );
     // ( over 2 x 2 zones at most: the pieces by differences of the parts in x <= X, y <= Y, X and Y the lines between them )
     const bool small = u1 - u0 <= 1 && v1 - v0 <= 1 && ! ( u0 == u1 && v0 == v1 );
     double AL = 0, AB = 0, ALB = 0;
@@ -642,7 +616,7 @@ __device__ __forceinline__ void cell_pieces( int N, SI i, const V &vert, auto nv
         for ( int v = v0; v <= v1; ++v ) {
             if ( ! zt.in( u, v ) )
                 continue;
-            const double r0 = lo + u * s, r1 = fmin( hi, lo + ( u + 1 ) * s ), r2 = lo + v * s, r3 = fmin( hi, lo + ( v + 1 ) * s );
+            const double r0 = lo + u * s, r1 = fmin( hia, lo + ( u + 1 ) * s ), r2 = lo + v * s, r3 = fmin( hib, lo + ( v + 1 ) * s );
             const bool one = u0 == u1 && v0 == v1;
             double pc;
             if ( one ) pc = ar;
@@ -656,10 +630,10 @@ __device__ __forceinline__ void cell_pieces( int N, SI i, const V &vert, auto nv
             const double cx = ( r0 + r1 ) / 2, cy = ( r2 + r3 ) / 2;
             // ( the rounding: the edges move by ~ eps ( reach + seed_reach ), reach the distance to the centre of the zone ( the
             // clipping by its lines ), seed_reach the distance from the seed ( the vertices are relative to it, from offsets
-            // ( |k|^2 + ( psi_i - psi_j ) ) / 2 ~ k . x ); along the perimeter of the cell, bounded by its box; see `zone_tol_form` on CPU )
+            // ( |k|^2 + ( psi_i - psi_j ) ) / 2 ~ k . x ); along the perimeter of the cell, bounded by its box: `ZoneCertificate.h` )
             const double reach = fmax( fmax( fabs( bb0 - cx ), fabs( bb1 - cx ) ), fmax( fabs( bb2 - cy ), fabs( bb3 - cy ) ) ) + seed_reach;
-            const double bound = ( reach + 1 ) * ( ( bb1 - bb0 ) + ( bb3 - bb2 ) + 1 );
-            const SI z = SI( u ) * zt.nzs + v;
+            const double tol = zone_piece_tol( reach, ( bb1 - bb0 ) + ( bb3 - bb2 ), 1.0 ), bound = tol * tol;
+            const SI z = SI( u ) * zt.nzb + v;
             if ( defer && one ) { z0 = z; pc0 = pc; tz0 = bound; continue; }
             atomicAdd( &zt.E[ 2 * z ], pc );
             atomicAdd( &zt.E[ 2 * z + 1 ], bound );
@@ -667,17 +641,17 @@ __device__ __forceinline__ void cell_pieces( int N, SI i, const V &vert, auto nv
 }
 
 /// the bad zones of a table ( `bad`, dense ), counted
-__global__ void __launch_bounds__( BLOCK ) zone_bad_kernel( int N, ZoneTable zt, unsigned char *bad, Counts *cnt ) {
+__global__ void __launch_bounds__( BLOCK ) zone_bad_kernel( Dims G, ZoneTable zt, unsigned char *bad, Counts *cnt ) {
     const SI z = SI( blockIdx.x ) * BLOCK + threadIdx.x;
-    if ( z >= SI( zt.nzs ) * zt.nzs )
+    if ( z >= SI( zt.nza ) * zt.nzb )
         return;
-    const int u = int( z / zt.nzs ), v = int( z % zt.nzs );
+    const int u = int( z / zt.nzb ), v = int( z % zt.nzb );
     bool b = false;
     if ( zt.in( u, v ) ) {
-        const double lo = -0.5, hi = N - 0.5;
-        const double r0 = lo + u * zt.s, r1 = fmin( hi, lo + ( u + 1 ) * zt.s ), r2 = lo + v * zt.s, r3 = fmin( hi, lo + ( v + 1 ) * zt.s );
+        const double lo = -0.5, hia = G.ha - 0.5, hib = G.hb - 0.5;
+        const double r0 = lo + u * zt.s, r1 = fmin( hia, lo + ( u + 1 ) * zt.s ), r2 = lo + v * zt.s, r3 = fmin( hib, lo + ( v + 1 ) * zt.s );
         const double az = ( r1 - r0 ) * ( r3 - r2 );
-        b = zt.E[ 2 * z ] - az > 2e-15 * ( az + zt.E[ 2 * z + 1 ] );   // ( `zone_tol_c` on CPU: 5e-16 flags exact zones on sharp 1024 )
+        b = zt.E[ 2 * z ] - az > zone_tolerance<2>( zt.E[ 2 * z + 1 ], az, zone_area_c( true ) );   // ( `ZoneCertificate.h`, as the CPU's )
     }
     bad[ z ] = b;
     if ( b )
@@ -685,32 +659,32 @@ __global__ void __launch_bounds__( BLOCK ) zone_bad_kernel( int N, ZoneTable zt,
 }
 
 /// the cells whose box ( `bx`, kept by the tables ) meets a bad zone, into `rl`
-__global__ void __launch_bounds__( BLOCK ) zone_touch_kernel( int N, const float *bx, double s, int nzs, const unsigned char *bad, int *rl, Counts *cnt ) {
+__global__ void __launch_bounds__( BLOCK ) zone_touch_kernel( Dims G, const float *bx, double s, int nza, int nzb, const unsigned char *bad, int *rl, Counts *cnt ) {
     const SI i = SI( blockIdx.x ) * BLOCK + threadIdx.x;
-    if ( i >= SI( N ) * N || bx[ 4 * i ] > bx[ 4 * i + 1 ] )   // ( an empty cell: an inverted box )
+    if ( i >= G.nn() || bx[ 4 * i ] > bx[ 4 * i + 1 ] )   // ( an empty cell: an inverted box )
         return;
     const double is = 1 / s;
-    auto zof = [&]( double x ) { const int u = int( floor( ( x + 0.5 ) * is ) ); return u < 0 ? 0 : u >= nzs ? nzs - 1 : u; };
-    const int u0 = zof( bx[ 4 * i ] ), u1 = zof( bx[ 4 * i + 1 ] ), v0 = zof( bx[ 4 * i + 2 ] ), v1 = zof( bx[ 4 * i + 3 ] );
+    auto zof = [&]( double x, int nz ) { const int u = int( floor( ( x + 0.5 ) * is ) ); return u < 0 ? 0 : u >= nz ? nz - 1 : u; };
+    const int u0 = zof( bx[ 4 * i ], nza ), u1 = zof( bx[ 4 * i + 1 ], nza ), v0 = zof( bx[ 4 * i + 2 ], nzb ), v1 = zof( bx[ 4 * i + 3 ], nzb );
     for ( int u = u0; u <= u1; ++u )
         for ( int v = v0; v <= v1; ++v )
-            if ( bad[ SI( u ) * nzs + v ] ) { rl[ atomicAdd( &cnt->nrl, 1u ) ] = int( i ); return; }
+            if ( bad[ SI( u ) * nzb + v ] ) { rl[ atomicAdd( &cnt->nrl, 1u ) ] = int( i ); return; }
 }
 
 /// THE CELL OF SEED i AT LEVEL lv, relative to its seed, edge e toward `nbr[ e ]` ( -1: the box ): 1 the ring-1 stencil, 2.. the seeds
 /// within sqrt( 2 ) 2^( lv - 1 ) clipped from the box, 255 the exact clipping with psi_max ( `pmax` ). False when it outgrows `CR`
 /// vertices, or the exact path its rings
 template<int CR>
-__device__ bool build_cell( int N, const double *psi, double pmax, const ExactOffsets &eo, int rb, int i, int lv, double *px, double *py, int *nbr, int &n ) {
-    const int a = i / N, b = i - a * N;
+__device__ bool build_cell( Dims G, const double *psi, double pmax, const ExactOffsets &eo, int rb, int i, int lv, double *px, double *py, int *nbr, int &n ) {
+    const int a = i / G.nb, b = i - a * G.nb;
     if ( lv <= 1 ) {
         double vx[ 8 ], vy[ 8 ];
         signed char o[ 8 ];
-        stencil1( N, psi, a, b, vx, vy, o );
+        stencil1( G, psi, a, b, vx, vy, o );
         n = 8;
         for ( int e = 0; e < 8; ++e ) {
             px[ e ] = vx[ ( e + 7 ) & 7 ]; py[ e ] = vy[ ( e + 7 ) & 7 ];
-            nbr[ e ] = o[ e ] < 0 ? -1 : i + c_tab1.off_x[ o[ e ] ] * N + c_tab1.off_y[ o[ e ] ];
+            nbr[ e ] = o[ e ] < 0 ? -1 : i + c_tab1.off_x[ o[ e ] ] * G.nb + c_tab1.off_y[ o[ e ] ];
         }
         return true;
     }
@@ -727,9 +701,9 @@ __device__ bool build_cell( int N, const double *psi, double pmax, const ExactOf
     int ql[ CR ];
     n = 4;
     px[ 0 ] = -a - 0.5;    py[ 0 ] = -b - 0.5;    nbr[ 0 ] = -1;
-    px[ 1 ] = N - 0.5 - a; py[ 1 ] = -b - 0.5;    nbr[ 1 ] = -1;
-    px[ 2 ] = N - 0.5 - a; py[ 2 ] = N - 0.5 - b; nbr[ 2 ] = -1;
-    px[ 3 ] = -a - 0.5;    py[ 3 ] = N - 0.5 - b; nbr[ 3 ] = -1;
+    px[ 1 ] = G.ha - 0.5 - a; py[ 1 ] = -b - 0.5;    nbr[ 1 ] = -1;
+    px[ 2 ] = G.ha - 0.5 - a; py[ 2 ] = G.hb - 0.5 - b; nbr[ 2 ] = -1;
+    px[ 3 ] = -a - 0.5;    py[ 3 ] = G.hb - 0.5 - b; nbr[ 3 ] = -1;
     double R2 = 0;
     for ( int e = 0; e < n; ++e ) R2 = fmax( R2, px[ e ] * px[ e ] + py[ e ] * py[ e ] );
     bool done = ! last;
@@ -740,15 +714,15 @@ __device__ bool build_cell( int N, const double *psi, double pmax, const ExactOf
         }
         if ( n + 1 >= CR ) { done = false; break; }
         const int na = a + eo.ox[ o ], nb = b + eo.oy[ o ];
-        if ( na < 0 || na >= N || nb < 0 || nb >= N )
+        if ( ! G.in( na, nb ) )
             continue;
         const double kx = eo.ox[ o ], ky = eo.oy[ o ];
-        const double c = ( kx * kx + ky * ky + ( pi - psi[ SI( na ) * N + nb ] ) ) / 2;
+        const double c = ( kx * kx + ky * ky + ( pi - psi[ SI( na ) * G.nb + nb ] ) ) / 2;
         bool out = false;
         for ( int e = 0; e < n; ++e ) out |= kx * px[ e ] + ky * py[ e ] - c > 0;
         if ( ! out )
             continue;
-        const int j = na * N + nb;
+        const int j = na * G.nb + nb;
         int m = 0;
         for ( int e = 0; e < n && m < CR - 1; ++e ) {   // ( the signs computed again: no array of them )
             const int f = e + 1 == n ? 0 : e + 1;
@@ -776,7 +750,7 @@ __device__ __forceinline__ int next_level( int lv, int rb ) {
 }
 
 // ================================================================================================
-// the densities, in the index units of a level ( `rho_idx( u ) = n^2 h_n^2 rho( x )`, `x = o + h_n ( u + 1/2 )` )
+// the densities, in the index units of a level ( `rho_idx( u ) = Na Nb h^2 rho( x )`, the area of the box times rho, `x = o + h_n ( u + 1/2 )` )
 // ================================================================================================
 struct GUnit  { static constexpr bool exact = true; };
 struct GImage { static constexpr bool exact = false; DensImage im; };
@@ -979,16 +953,16 @@ struct Extras {
 
 /// THE RING-1 CELLS ( not flagged ): the mass, the weights toward the 8 neighbours ( `L / ( 2 |k| )` )
 template<class Dn>
-__global__ void __launch_bounds__( BLOCK ) integrate1_kernel( int N, Dn dens, const double *vx, const double *vy, const signed char *ow,
+__global__ void __launch_bounds__( BLOCK ) integrate1_kernel( Dims G, Dn dens, const double *vx, const double *vy, const signed char *ow,
                                                               const unsigned char *flag1, double *mass, double *W ) {
-    const SI nn = SI( N ) * N, i = SI( blockIdx.x ) * BLOCK + threadIdx.x;
+    const SI nn = G.nn(), i = SI( blockIdx.x ) * BLOCK + threadIdx.x;
     if ( i >= nn || flag1[ i ] )
         return;
     constexpr Tab<1> T = make_tab<1>();
     Ring1Poly poly;
     poly.load( nn, i, vx, vy, ow );
     double w[ 8 ];
-    const DensSums r = cell_sums<false>( dens, double( i / N ), double( i % N ), poly, [&]( int e, double line ) { w[ e ] = line; } );
+    const DensSums r = cell_sums<false>( dens, double( i / G.nb ), double( i % G.nb ), poly, [&]( int e, double line ) { w[ e ] = line; } );
     mass[ i ] = r.m;
 #pragma unroll
     for ( int k = 0; k < 8; ++k ) W[ k * nn + i ] = poly.ow[ k ] >= 0 ? w[ k ] * 0.5 * T.dir_inv_norm[ k ] : 0.0;
@@ -996,7 +970,7 @@ __global__ void __launch_bounds__( BLOCK ) integrate1_kernel( int N, Dn dens, co
 
 /// THE RING-2 CELLS ( flagged, not rebuilt ): as `integrate1_kernel`, their 16 planes in registers; the faces out of ring 1 to `extras`
 template<class Dn>
-__global__ void __launch_bounds__( BLOCK ) integrate2_kernel( int N, Dn dens, const int *list1, SI n1, const unsigned char *flag2, const int *pos2,
+__global__ void __launch_bounds__( BLOCK ) integrate2_kernel( Dims G, Dn dens, const int *list1, SI n1, const unsigned char *flag2, const int *pos2,
                                                               Planes2 p2, double *mass, double *W, Extras ex, Counts *cnt ) {
     const SI q = SI( blockIdx.x ) * BLOCK + threadIdx.x;
     if ( q >= n1 )
@@ -1004,8 +978,8 @@ __global__ void __launch_bounds__( BLOCK ) integrate2_kernel( int N, Dn dens, co
     const int i = list1[ q ];
     if ( flag2[ i ] )
         return;
-    const SI nn = SI( N ) * N;
-    const int a = i / N, b = i - a * N;
+    const SI nn = G.nn();
+    const int a = i / G.nb, b = i - a * G.nb;
     Ring2Poly poly;
     poly.load( p2, pos2[ i ] );
     double w[ 16 ];
@@ -1022,7 +996,7 @@ __global__ void __launch_bounds__( BLOCK ) integrate2_kernel( int N, Dn dens, co
         const int k = ( da >= -1 && da <= 1 && db >= -1 && db <= 1 ) ? c_tab1.dir1[ ( da + 1 ) * 3 + db + 1 ] : -1;
         if ( k >= 0 ) { w1[ k ] += wf; continue; }
         const unsigned qx = atomicAdd( &cnt->nx, 1u );
-        if ( qx < ex.cap ) { ex.i[ qx ] = i; ex.j[ qx ] = i + da * N + db; ex.w[ qx ] = wf; }
+        if ( qx < ex.cap ) { ex.i[ qx ] = i; ex.j[ qx ] = i + da * G.nb + db; ex.w[ qx ] = wf; }
     }
 #pragma unroll
     for ( int k = 0; k < 8; ++k ) W[ k * nn + i ] = w1[ k ];
@@ -1030,24 +1004,24 @@ __global__ void __launch_bounds__( BLOCK ) integrate2_kernel( int N, Dn dens, co
 
 /// THE FLAGGED CELLS ( ring 2 or exact ): the mass, the weights toward the ring-1 neighbours in the planes, the others to `extras`
 template<class Dn>
-__global__ void __launch_bounds__( BLOCK ) integrate_flagged_kernel( int N, Dn dens, const int *list1, SI n1, const unsigned char *flag2, const int *pos2,
+__global__ void __launch_bounds__( BLOCK ) integrate_flagged_kernel( Dims G, Dn dens, const int *list1, SI n1, const unsigned char *flag2, const int *pos2,
                                                                      const int *expos, Planes2 p2, ExactPolys ep, double *mass, double *W, Extras ex, Counts *cnt ) {
     const SI p = SI( blockIdx.x ) * BLOCK + threadIdx.x;
     if ( p >= n1 )
         return;
-    const SI nn = SI( N ) * N;
-    const int i = list1[ p ], a = i / N, b = i % N;
+    const SI nn = G.nn();
+    const int i = list1[ p ], a = i / G.nb, b = i % G.nb;
     if ( ! flag2[ i ] )                                  // ( ring 2: `integrate2_kernel` )
         return;
     double px[ C ], py[ C ];
     int nbr[ C ];
-    const int n = flagged_polygon( N, i, flag2, pos2, expos, p2, ep, px, py, nbr );
+    const int n = flagged_polygon( G, i, flag2, pos2, expos, p2, ep, px, py, nbr );
     for ( int k = 0; k < 8; ++k ) W[ k * nn + i ] = 0;
     const DensSums r = cell_sums<false>( dens, double( a ), double( b ), AnyPoly{ px, py, n }, [&]( int e, double line ) {
         const int j = nbr[ e ];
         if ( j < 0 || line == 0 )
             return;
-        const int da = j / N - a, db = j % N - b;
+        const int da = j / G.nb - a, db = j % G.nb - b;
         const double w = line / ( 2 * sqrt( double( da * da + db * db ) ) );
         const int k = ( da >= -1 && da <= 1 && db >= -1 && db <= 1 ) ? c_tab1.dir1[ ( da + 1 ) * 3 + db + 1 ] : -1;
         if ( k >= 0 ) {
@@ -1062,16 +1036,16 @@ __global__ void __launch_bounds__( BLOCK ) integrate_flagged_kernel( int N, Dn d
 
 /// THE SAME WEIGHT SEEN FROM BOTH SIDES ( `Evaluator::symmetrize` ): the mean of the two, for the densities whose faces are not
 /// exact ( a face on the edge of a pixel )
-__global__ void __launch_bounds__( BLOCK ) symmetrize_kernel( int N, double *W ) {
-    const SI nn = SI( N ) * N, i = SI( blockIdx.x ) * BLOCK + threadIdx.x;
+__global__ void __launch_bounds__( BLOCK ) symmetrize_kernel( Dims G, double *W ) {
+    const SI nn = G.nn(), i = SI( blockIdx.x ) * BLOCK + threadIdx.x;
     if ( i >= nn )
         return;
     // ( direction k + 4 is the opposite of k: each pair ( i, i + off_k ), k < 4, is visited once )
     for ( int k = 0; k < 4; ++k ) {
-        const int a2 = int( i / N ) + c_tab1.off_x[ k ], b2 = int( i % N ) + c_tab1.off_y[ k ];
-        if ( a2 < 0 || a2 >= N || b2 < 0 || b2 >= N )
+        const int a2 = int( i / G.nb ) + c_tab1.off_x[ k ], b2 = int( i % G.nb ) + c_tab1.off_y[ k ];
+        if ( ! G.in( a2, b2 ) )
             continue;
-        const SI j = SI( a2 ) * N + b2;
+        const SI j = SI( a2 ) * G.nb + b2;
         double &wi = W[ k * nn + i ], &wj = W[ ( k + 4 ) * nn + j ];
         wi = wj = ( wi + wj ) / 2;
     }
@@ -1079,21 +1053,21 @@ __global__ void __launch_bounds__( BLOCK ) symmetrize_kernel( int N, double *W )
 
 /// the moments of the cells ( relative to the seed, index units ): `bx`, `by` the barycentre, `m2` the second moment about the seed
 template<class Dn>
-__global__ void __launch_bounds__( BLOCK ) moments1_kernel( int N, Dn dens, const double *vx, const double *vy, const signed char *ow,
+__global__ void __launch_bounds__( BLOCK ) moments1_kernel( Dims G, Dn dens, const double *vx, const double *vy, const signed char *ow,
                                                             const unsigned char *flag1, double *bx, double *by, double *m2 ) {
-    const SI nn = SI( N ) * N, i = SI( blockIdx.x ) * BLOCK + threadIdx.x;
+    const SI nn = G.nn(), i = SI( blockIdx.x ) * BLOCK + threadIdx.x;
     if ( i >= nn || flag1[ i ] )
         return;
     Ring1Poly poly;
     poly.load( nn, i, vx, vy, ow );
-    const DensSums r = cell_sums<true>( dens, double( i / N ), double( i % N ), poly, []( int, double ) {} );
+    const DensSums r = cell_sums<true>( dens, double( i / G.nb ), double( i % G.nb ), poly, []( int, double ) {} );
     bx[ i ] = r.m > 0 ? r.mx / r.m : 0;
     by[ i ] = r.m > 0 ? r.my / r.m : 0;
     m2[ i ] = r.m2;
 }
 
 template<class Dn>
-__global__ void __launch_bounds__( BLOCK ) moments_flagged_kernel( int N, Dn dens, const int *list1, SI n1, const unsigned char *flag2, const int *pos2,
+__global__ void __launch_bounds__( BLOCK ) moments_flagged_kernel( Dims G, Dn dens, const int *list1, SI n1, const unsigned char *flag2, const int *pos2,
                                                                    const int *expos, Planes2 p2, ExactPolys ep, double *bx, double *by, double *m2 ) {
     const SI p = SI( blockIdx.x ) * BLOCK + threadIdx.x;
     if ( p >= n1 )
@@ -1101,8 +1075,8 @@ __global__ void __launch_bounds__( BLOCK ) moments_flagged_kernel( int N, Dn den
     const int i = list1[ p ];
     double px[ C ], py[ C ];
     int nbr[ C ];
-    const int n = flagged_polygon( N, i, flag2, pos2, expos, p2, ep, px, py, nbr );
-    const DensSums r = cell_sums<true>( dens, double( i / N ), double( i % N ), AnyPoly{ px, py, n }, []( int, double ) {} );
+    const int n = flagged_polygon( G, i, flag2, pos2, expos, p2, ep, px, py, nbr );
+    const DensSums r = cell_sums<true>( dens, double( i / G.nb ), double( i % G.nb ), AnyPoly{ px, py, n }, []( int, double ) {} );
     bx[ i ] = r.m > 0 ? r.mx / r.m : 0;
     by[ i ] = r.m > 0 ? r.my / r.m : 0;
     m2[ i ] = r.m2;
@@ -1116,17 +1090,17 @@ __device__ __forceinline__ void empty_box( float *bx, SI i ) { bx[ 4 * i ] = 1.f
 
 /// the mass and the weights of H of a polygon cell ( toward the ring-1 neighbours in `W`, the others to `ex`, tagged `lv` )
 template<class Dn>
-__device__ __forceinline__ void integrate_poly( int N, const Dn &dens, int i, const double *px, const double *py, const int *nbr, int n, int lv,
+__device__ __forceinline__ void integrate_poly( Dims G, const Dn &dens, int i, const double *px, const double *py, const int *nbr, int n, int lv,
                                                 double *mass, double *W, Extras &ex, Counts *cnt ) {
-    const SI nn = SI( N ) * N;
-    const int a = i / N, b = i - a * N;
+    const SI nn = G.nn();
+    const int a = i / G.nb, b = i - a * G.nb;
     for ( int k = 0; k < 8; ++k ) W[ k * nn + i ] = 0;
     if ( n < 3 ) { mass[ i ] = 0; return; }
     const DensSums r = cell_sums<false>( dens, double( a ), double( b ), AnyPoly{ px, py, n }, [&]( int e, double line ) {
         const int j = nbr[ e ];
         if ( j < 0 || line == 0 )
             return;
-        const int da = j / N - a, db = j % N - b;
+        const int da = j / G.nb - a, db = j % G.nb - b;
         const double w = line / ( 2 * sqrt( double( da * da + db * db ) ) );
         const int k = ( da >= -1 && da <= 1 && db >= -1 && db <= 1 ) ? c_tab1.dir1[ ( da + 1 ) * 3 + db + 1 ] : -1;
         if ( k >= 0 ) { W[ k * nn + i ] = w; return; }
@@ -1139,17 +1113,17 @@ __device__ __forceinline__ void integrate_poly( int N, const Dn &dens, int i, co
 /// RING 1 ON EVERY CELL, in registers: the stencil, the mass and the weights ( `integrate1_kernel` ), the pieces of the first table
 /// ( 8 cells of a row in one zone: one atomic ), the box; an inverted cell is empty ( mass 0, an inverted box )
 template<class Dn>
-__global__ void __launch_bounds__( BLOCK ) zones1_kernel( int N, Dn dens, const double *psi, ZoneTable zt, float *bx, double *mass, double *W,
+__global__ void __launch_bounds__( BLOCK ) zones1_kernel( Dims G, Dn dens, const double *psi, ZoneTable zt, float *bx, double *mass, double *W,
                                                           int *pred, Counts *cnt, int f32 ) {
-    const SI nn = SI( N ) * N, i = SI( blockIdx.x ) * BLOCK + threadIdx.x;
+    const SI nn = G.nn(), i = SI( blockIdx.x ) * BLOCK + threadIdx.x;
     const unsigned lane = threadIdx.x & 31;
     double pc0 = 0, tz0 = 0;
     SI z0 = -1;
     if ( i < nn ) {
-        const int a = int( i ) / N, b = int( i ) - a * N;
+        const int a = int( i ) / G.nb, b = int( i ) - a * G.nb;
         double vx[ 8 ], vy[ 8 ];
         signed char o[ 8 ];
-        stencil1( N, psi, a, b, vx, vy, o );
+        stencil1( G, psi, a, b, vx, vy, o );
         Ring1Poly poly;
         double sc = 1;
 #pragma unroll
@@ -1177,13 +1151,13 @@ __global__ void __launch_bounds__( BLOCK ) zones1_kernel( int N, Dn dens, const 
             const double pi = psi[ i ];
             for ( int o = 0; o < 24 && ! cut2; ++o ) {
                 const int dx = c_tab2.off_x[ o ], dy = c_tab2.off_y[ o ];
-                if ( ( dx >= -1 && dx <= 1 && dy >= -1 && dy <= 1 ) || a + dx < 0 || a + dx >= N || b + dy < 0 || b + dy >= N )
+                if ( ( dx >= -1 && dx <= 1 && dy >= -1 && dy <= 1 ) || ! G.in( a + dx, b + dy ) )
                     continue;
                 const float fdx = float( dx ), fdy = float( dy );
                 float h = -3e38f;
 #pragma unroll
                 for ( int e = 0; e < 8; ++e ) h = fmaxf( h, fdx * fx[ e ] + fdy * fy[ e ] );
-                const float dp = float( pi - psi[ SI( a + dx ) * N + b + dy ] ), k2 = fdx * fdx + fdy * fdy;
+                const float dp = float( pi - psi[ SI( a + dx ) * G.nb + b + dy ] ), k2 = fdx * fdx + fdy * fdy;
                 const float del = 4e-7f * ( ( fabsf( fdx ) + fabsf( fdy ) ) * scf + k2 + fabsf( dp ) );
                 cut2 = 2 * h > k2 + dp - del;
             }
@@ -1191,12 +1165,12 @@ __global__ void __launch_bounds__( BLOCK ) zones1_kernel( int N, Dn dens, const 
             const double pi = psi[ i ];
             for ( int o = 0; o < 24 && ! cut2; ++o ) {
                 const int dx = c_tab2.off_x[ o ], dy = c_tab2.off_y[ o ];
-                if ( ( dx >= -1 && dx <= 1 && dy >= -1 && dy <= 1 ) || a + dx < 0 || a + dx >= N || b + dy < 0 || b + dy >= N )
+                if ( ( dx >= -1 && dx <= 1 && dy >= -1 && dy <= 1 ) || ! G.in( a + dx, b + dy ) )
                     continue;
                 double h = -1e300;
 #pragma unroll
                 for ( int e = 0; e < 8; ++e ) h = fmax( h, dx * poly.px[ e ] + dy * poly.py[ e ] );
-                cut2 = 2 * h > dx * dx + dy * dy + ( pi - psi[ SI( a + dx ) * N + b + dy ] );
+                cut2 = 2 * h > dx * dx + dy * dy + ( pi - psi[ SI( a + dx ) * G.nb + b + dy ] );
             }
         }
         if ( cut2 ) {
@@ -1219,7 +1193,7 @@ __global__ void __launch_bounds__( BLOCK ) zones1_kernel( int N, Dn dens, const 
 #pragma unroll
             for ( int k = 0; k < 8; ++k ) W[ k * nn + i ] = poly.ow[ k ] >= 0 ? w[ k ] * 0.5 * T.dir_inv_norm[ k ] : 0.0;
             if ( ! ( f32 & 32 ) )                        // ( timing only: 32 leaves the table out )
-            cell_pieces( N, i, [&]( int e, double &x, double &y ) { x = poly.px[ e ]; y = poly.py[ e ]; }, std::integral_constant<int,8>(), zt, bx, true, z0, pc0, tz0, sc );   // ( the rounding scale: the distance from the seed to the cell, `sc` bounds it; see `zone_psi_tol` on CPU )
+            cell_pieces( G, i, [&]( int e, double &x, double &y ) { x = poly.px[ e ]; y = poly.py[ e ]; }, std::integral_constant<int,8>(), zt, bx, true, z0, pc0, tz0, sc );   // ( the rounding scale: the distance from the seed to the cell, `sc` bounds it; see `zone_psi_tol` on CPU )
         }
     }
     // ( every lane of the warp is here: the grid of the launch covers whole warps )
@@ -1237,7 +1211,7 @@ __global__ void __launch_bounds__( BLOCK ) zones1_kernel( int N, Dn dens, const 
 
 /// THE CELLS OF THE BAD ZONES ( `rl` ) REBUILT a level further, integrated, and added to the next table
 template<class Dn>
-__global__ void __launch_bounds__( BLOCK ) zones_rebuild_kernel( int N, Dn dens, const double *psi, const double *pmax_, const int *rl, SI nrl,
+__global__ void __launch_bounds__( BLOCK ) zones_rebuild_kernel( Dims G, Dn dens, const double *psi, const double *pmax_, const int *rl, SI nrl,
                                                                  ExactOffsets eo, int rb, unsigned char *lvl, ZoneTable zt, float *bx, double *mass,
                                                                  double *W, Extras ex, Counts *cnt ) {
     const SI q = SI( blockIdx.x ) * BLOCK + threadIdx.x;
@@ -1247,16 +1221,16 @@ __global__ void __launch_bounds__( BLOCK ) zones_rebuild_kernel( int N, Dn dens,
     const int i = rl[ q ], nl = next_level( lvl[ i ], rb );
     double px[ CR ], py[ CR ];
     int nbr[ CR ], n;
-    if ( ! build_cell<CR>( N, psi, nl == 255 ? *pmax_ : 0.0, eo, rb, i, nl, px, py, nbr, n ) )
+    if ( ! build_cell<CR>( G, psi, nl == 255 ? *pmax_ : 0.0, eo, rb, i, nl, px, py, nbr, n ) )
         atomicOr( &cnt->exhausted, 1u );
     if ( lvl[ i ] != 255 ) atomicAdd( &cnt->nlive, 1u );
     lvl[ i ] = ( unsigned char ) nl;
-    integrate_poly( N, dens, i, px, py, nbr, n, nl, mass, W, ex, cnt );
+    integrate_poly( G, dens, i, px, py, nbr, n, nl, mass, W, ex, cnt );
     SI z0; double pc0, tz0;
     if ( n >= 3 ) {
         double sr = 0;                                   // ( the rounding scale: the distance from the seed to the cell, see `zone_psi_tol` on CPU )
         for ( int e = 0; e < n; ++e ) sr = fmax( sr, fmax( fabs( px[ e ] ), fabs( py[ e ] ) ) );
-        cell_pieces( N, i, [&]( int e, double &x, double &y ) { x = px[ e ]; y = py[ e ]; }, n, zt, bx, false, z0, pc0, tz0, sr );
+        cell_pieces( G, i, [&]( int e, double &x, double &y ) { x = px[ e ]; y = py[ e ]; }, n, zt, bx, false, z0, pc0, tz0, sr );
     }
     else empty_box( bx, i );
 }
@@ -1270,16 +1244,16 @@ __global__ void __launch_bounds__( BLOCK ) zones_stale_extras( SI nx, Extras ex,
 
 /// the moments of every cell, built again at its level
 template<class Dn>
-__global__ void __launch_bounds__( BLOCK ) zones_moments_kernel( int N, Dn dens, const double *psi, const double *pmax_, ExactOffsets eo, int rb,
+__global__ void __launch_bounds__( BLOCK ) zones_moments_kernel( Dims G, Dn dens, const double *psi, const double *pmax_, ExactOffsets eo, int rb,
                                                                  const unsigned char *lvl, double *bx, double *by, double *m2 ) {
-    const SI nn = SI( N ) * N, i = SI( blockIdx.x ) * BLOCK + threadIdx.x;
+    const SI nn = G.nn(), i = SI( blockIdx.x ) * BLOCK + threadIdx.x;
     if ( i >= nn )
         return;
     constexpr int CR = 64;
     double px[ CR ], py[ CR ];
     int nbr[ CR ], n;
     const int lv = lvl[ i ];
-    build_cell<CR>( N, psi, lv == 255 ? *pmax_ : 0.0, eo, rb, int( i ), lv, px, py, nbr, n );
+    build_cell<CR>( G, psi, lv == 255 ? *pmax_ : 0.0, eo, rb, int( i ), lv, px, py, nbr, n );
     if ( lv <= 1 ) {                                     // ( an inverted ring-1 cell is empty )
         double sc = 1;
         bool inv = false;
@@ -1288,7 +1262,7 @@ __global__ void __launch_bounds__( BLOCK ) zones_moments_kernel( int N, Dn dens,
         if ( inv ) n = 0;
     }
     if ( n < 3 ) { bx[ i ] = by[ i ] = m2[ i ] = 0; return; }
-    const DensSums r = cell_sums<true>( dens, double( int( i ) / N ), double( int( i ) % N ), AnyPoly{ px, py, n }, []( int, double ) {} );
+    const DensSums r = cell_sums<true>( dens, double( int( i ) / G.nb ), double( int( i ) % G.nb ), AnyPoly{ px, py, n }, []( int, double ) {} );
     bx[ i ] = r.m > 0 ? r.mx / r.m : 0;
     by[ i ] = r.m > 0 ? r.my / r.m : 0;
     m2[ i ] = r.m2;
@@ -1333,68 +1307,79 @@ __global__ void __launch_bounds__( BLOCK ) grid_image_prefix( SI nx, SI ny, doub
 // ================================================================================================
 // the preconditioner: the weighted semi-coarsened tent blurs ( `GridNewton2D.h::TensorPrecond` )
 // ================================================================================================
-/// the ( la, lb ) grids of a level, `( n >> la ) x ( n >> lb )` each, la-major in one buffer
+/// the ( la, lb ) grids of a level, `sa[ la ] x sb[ lb ]` each ( `sa[ 0 ] = na`, `sa[ l + 1 ] = ( sa[ l ] + 1 ) / 2` down to 2: any
+/// size, each axis its own number of levels `La`, `Lb` -- 0 for a side of 1 or 2 ), la-major in one buffer
 struct TreeLayout {
-    int n = 0, L = 0;
-    SI  off[ MAXL + 2 ][ MAXL + 1 ] = {};                ///< `off[ L + 1 ][ 0 ]`: the total
+    int na = 0, nb = 0, La = 0, Lb = 0;
+    int sa[ MAXL + 2 ] = {}, sb[ MAXL + 2 ] = {};
+    SI  off[ MAXL + 2 ][ MAXL + 1 ] = {};                ///< `off[ La + 1 ][ 0 ]`: the total
     SI  rows = 0;                                        ///< the rows of the ( la, 0 ) grids, all la
 
-    static TreeLayout of( int n ) {
+    static void halvings( int n, int *sz, int &L ) {
+        sz[ 0 ] = n;
+        L = 0;
+        while ( L < MAXL && ( sz[ L ] + 1 ) / 2 >= 2 ) { sz[ L + 1 ] = ( sz[ L ] + 1 ) / 2; ++L; }
+    }
+    static TreeLayout of( int na, int nb ) {
         TreeLayout t;
-        t.n = n;
-        while ( ( n >> ( t.L + 1 ) ) >= 2 ) ++t.L;
+        t.na = na; t.nb = nb;
+        halvings( na, t.sa, t.La );
+        halvings( nb, t.sb, t.Lb );
         SI o = 0;
-        for ( int la = 0; la <= t.L; ++la ) {
-            for ( int lb = 0; lb <= t.L; ++lb ) { t.off[ la ][ lb ] = o; o += SI( n >> la ) * ( n >> lb ); }
-            t.rows += n >> la;
+        for ( int la = 0; la <= t.La; ++la ) {
+            for ( int lb = 0; lb <= t.Lb; ++lb ) { t.off[ la ][ lb ] = o; o += SI( t.sa[ la ] ) * t.sb[ lb ]; }
+            t.rows += t.sa[ la ];
         }
-        t.off[ t.L + 1 ][ 0 ] = o;
+        t.off[ t.La + 1 ][ 0 ] = o;
         return t;
     }
-    __host__ __device__ SI total() const { return off[ L + 1 ][ 0 ]; }
-    static SI total_for( int n ) { return of( n ).total(); }
+    __host__ __device__ SI total() const { return off[ La + 1 ][ 0 ]; }
+    __host__ __device__ SI first() const { return SI( na ) * nb; }   ///< the end of ( 0, 0 ): the grids that are scaled
+    bool coarse() const { return La > 0 || Lb > 0; }
+    static SI total_for( int na, int nb ) { return of( na, nb ).total(); }
 };
 
-/// t( B ) of R f ( a tent restriction to m values )
-__device__ __forceinline__ double restrict_at( const double *f, int m, int B, SI stride ) {
-    const double w0 = B == 0 ? 1.0 : 0.75, w1 = B == m - 1 ? 1.0 : 0.75, wm = B >= 1 ? 0.25 : 0.0, wp = B <= m - 2 ? 0.25 : 0.0;
-    double r = w0 * f[ ( 2 * B ) * stride ] + w1 * f[ ( 2 * B + 1 ) * stride ];
-    if ( B >= 1 ) r += wm * f[ ( 2 * B - 1 ) * stride ];
-    if ( B <= m - 2 ) r += wp * f[ ( 2 * B + 2 ) * stride ];
+/// t( B ) of R f ( a tent restriction of nf values to m = ( nf + 1 ) / 2: `GridNewton2D.h::Tents`, any nf )
+__device__ __forceinline__ double restrict_at( const double *f, int nf, int B, SI stride ) {
+    const int m = ( nf + 1 ) / 2;
+    double r = ( B == 0 ? 1.0 : 0.75 ) * f[ ( 2 * B ) * stride ];
+    if ( 2 * B + 1 < nf ) r += ( B == m - 1 ? 1.0 : 0.75 ) * f[ ( 2 * B + 1 ) * stride ];
+    if ( B >= 1 ) r += 0.25 * f[ ( 2 * B - 1 ) * stride ];
+    if ( 2 * B + 2 < nf ) r += 0.25 * f[ ( 2 * B + 2 ) * stride ];
     return r;
 }
 
-/// ( P t )( X ), t of m values, X < 2 m
-__device__ __forceinline__ double prolong_at( const double *t, int m, int X, SI stride ) {
-    const int B = X / 2;
+/// ( P t )( X ), t of ( nf + 1 ) / 2 values, X < nf
+__device__ __forceinline__ double prolong_at( const double *t, int nf, int X, SI stride ) {
+    const int m = ( nf + 1 ) / 2, B = X / 2;
     if ( X % 2 == 0 ) return ( B == 0 ? 1.0 : 0.75 ) * t[ B * stride ] + ( B == 0 ? 0.0 : 0.25 * t[ ( B - 1 ) * stride ] );
     return ( B == m - 1 ? 1.0 : 0.75 ) * t[ B * stride ] + ( B == m - 1 ? 0.0 : 0.25 * t[ ( B + 1 ) * stride ] );
 }
 
 /// ( la, 0 ) from ( la - 1, 0 ): along the first axis
 __global__ void __launch_bounds__( BLOCK ) restrict_a_kernel( TreeLayout t, double *g, int la ) {
-    const int m = t.n >> la, nb = t.n;
+    const int m = t.sa[ la ], nb = t.nb;
     const SI q = SI( blockIdx.x ) * BLOCK + threadIdx.x;
     if ( q >= SI( m ) * nb )
         return;
     const int A = int( q / nb ), b = int( q % nb );
-    g[ t.off[ la ][ 0 ] + q ] = restrict_at( g + t.off[ la - 1 ][ 0 ] + b, m, A, nb );
+    g[ t.off[ la ][ 0 ] + q ] = restrict_at( g + t.off[ la - 1 ][ 0 ] + b, t.sa[ la - 1 ], A, nb );
 }
 
 /// ( la - 1, 0 ) += P ( la, 0 )
 __global__ void __launch_bounds__( BLOCK ) prolong_a_kernel( TreeLayout t, double *g, int la ) {
-    const int m = t.n >> la, nb = t.n;
+    const int nf = t.sa[ la - 1 ], nb = t.nb;
     const SI q = SI( blockIdx.x ) * BLOCK + threadIdx.x;
-    if ( q >= SI( 2 * m ) * nb )
+    if ( q >= SI( nf ) * nb )
         return;
     const int X = int( q / nb ), b = int( q % nb );
-    g[ t.off[ la - 1 ][ 0 ] + q ] += prolong_at( g + t.off[ la ][ 0 ] + b, m, X, nb );
+    g[ t.off[ la - 1 ][ 0 ] + q ] += prolong_at( g + t.off[ la ][ 0 ] + b, nf, X, nb );
 }
 
 /// the row r of all the ( la, 0 ) grids: `la`, and its row `a` there
 __device__ __forceinline__ void row_of( const TreeLayout &t, SI r, int &la, int &a ) {
     la = 0;
-    while ( r >= SI( t.n >> la ) ) { r -= t.n >> la; ++la; }
+    while ( r >= SI( t.sa[ la ] ) ) { r -= t.sa[ la ]; ++la; }
     a = int( r );
 }
 
@@ -1403,16 +1388,16 @@ __device__ __forceinline__ void row_of( const TreeLayout &t, SI r, int &la, int 
 __global__ void __launch_bounds__( BLOCK ) pyramid_kernel( TreeLayout t, double *g, const double *D ) {
     int la, a;
     row_of( t, blockIdx.x, la, a );
-    for ( int lb = 1; lb <= t.L; ++lb ) {
-        const int nb = t.n >> ( lb - 1 ), m = nb / 2;
+    for ( int lb = 1; lb <= t.Lb; ++lb ) {
+        const int nb = t.sb[ lb - 1 ], m = t.sb[ lb ];
         const double *f = g + t.off[ la ][ lb - 1 ] + SI( a ) * nb;
         double *c = g + t.off[ la ][ lb ] + SI( a ) * m;
-        for ( int B = threadIdx.x; B < m; B += blockDim.x ) c[ B ] = restrict_at( f, m, B, 1 );
+        for ( int B = threadIdx.x; B < m; B += blockDim.x ) c[ B ] = restrict_at( f, nb, B, 1 );
         __syncthreads();
     }
     if ( D )
-        for ( int lb = la ? 0 : 1; lb <= t.L; ++lb ) {
-            const int m = t.n >> lb;
+        for ( int lb = la ? 0 : 1; lb <= t.Lb; ++lb ) {
+            const int m = t.sb[ lb ];
             const SI o = t.off[ la ][ lb ] + SI( a ) * m;
             for ( int B = threadIdx.x; B < m; B += blockDim.x ) g[ o + B ] *= D[ o + B ];
         }
@@ -1423,28 +1408,31 @@ __global__ void __launch_bounds__( BLOCK ) pyramid_kernel( TreeLayout t, double 
 __global__ void __launch_bounds__( BLOCK ) prolong_b_kernel( TreeLayout t, double *g ) {
     int la, a;
     row_of( t, blockIdx.x, la, a );
-    for ( int lb = t.L; lb >= ( la ? 1 : 2 ); --lb ) {
-        const int m = t.n >> lb;
+    for ( int lb = t.Lb; lb >= ( la ? 1 : 2 ); --lb ) {
+        const int m = t.sb[ lb ], nf = t.sb[ lb - 1 ];
         const double *c = g + t.off[ la ][ lb ] + SI( a ) * m;
-        double *f = g + t.off[ la ][ lb - 1 ] + SI( a ) * 2 * m;
-        for ( int X = threadIdx.x; X < 2 * m; X += blockDim.x ) f[ X ] += prolong_at( c, m, X, 1 );
+        double *f = g + t.off[ la ][ lb - 1 ] + SI( a ) * nf;
+        for ( int X = threadIdx.x; X < nf; X += blockDim.x ) f[ X ] += prolong_at( c, nf, X, 1 );
         __syncthreads();
     }
 }
 
-/// z += P_b ( 0, 1 ) + P_a ( 1, 0 )
+/// z += P_b ( 0, 1 ) + P_a ( 1, 0 ) ( those that exist: a side of 1 or 2 has no coarser grid )
 __global__ void __launch_bounds__( BLOCK ) final_kernel( TreeLayout t, const double *g, double *z ) {
-    const int n = t.n, m = n / 2;
+    const int na = t.na, nb = t.nb;
     const SI q = SI( blockIdx.x ) * BLOCK + threadIdx.x;
-    if ( q >= SI( n ) * n )
+    if ( q >= SI( na ) * nb )
         return;
-    const int a = int( q / n ), b = int( q % n );
-    z[ q ] += prolong_at( g + t.off[ 0 ][ 1 ] + SI( a ) * m, m, b, 1 ) + prolong_at( g + t.off[ 1 ][ 0 ] + b, m, a, n );
+    const int a = int( q / nb ), b = int( q % nb );
+    double v = 0;
+    if ( t.Lb ) v += prolong_at( g + t.off[ 0 ][ 1 ] + SI( a ) * t.sb[ 1 ], nb, b, 1 );
+    if ( t.La ) v += prolong_at( g + t.off[ 1 ][ 0 ] + b, na, a, nb );
+    z[ q ] += v;
 }
 
 /// the conductances of the faces: `d0` ( the diagonal ), `Da`, `Db` ( weighted by the offsets along each axis )
-__global__ void __launch_bounds__( BLOCK ) conductances_kernel( int N, const double *W, double *d0, double *Da, double *Db ) {
-    const SI nn = SI( N ) * N, i = SI( blockIdx.x ) * BLOCK + threadIdx.x;
+__global__ void __launch_bounds__( BLOCK ) conductances_kernel( Dims G, const double *W, double *d0, double *Da, double *Db ) {
+    const SI nn = G.nn(), i = SI( blockIdx.x ) * BLOCK + threadIdx.x;
     if ( i >= nn )
         return;
     constexpr Tab<1> T = make_tab<1>();
@@ -1497,7 +1485,7 @@ __global__ void __launch_bounds__( BLOCK ) ex_rows_kernel( SI ne, const unsigned
     if ( q == ne - 1 ) { const int r = pos[ q ] + head[ q ]; beg[ r ] = int( ne ); *nr = r; }
 }
 
-__global__ void __launch_bounds__( BLOCK ) ex_conductances_kernel( int N, ExRows ex, double *d0, double *Da, double *Db ) {
+__global__ void __launch_bounds__( BLOCK ) ex_conductances_kernel( Dims G, ExRows ex, double *d0, double *Da, double *Db ) {
     const SI r = SI( blockIdx.x ) * BLOCK + threadIdx.x;
     if ( r >= ex.nr )
         return;
@@ -1506,8 +1494,8 @@ __global__ void __launch_bounds__( BLOCK ) ex_conductances_kernel( int N, ExRows
     for ( int e = ex.beg[ r ]; e < ex.beg[ r + 1 ]; ++e ) {
         const int j = ex.cols[ e ];
         d += ex.w[ e ];
-        da += abs( j / N - i / N ) * ex.w[ e ];
-        db += abs( j % N - i % N ) * ex.w[ e ];
+        da += abs( j / G.nb - i / G.nb ) * ex.w[ e ];
+        db += abs( j % G.nb - i % G.nb ) * ex.w[ e ];
     }
     d0[ i ] += d; Da[ i ] += da; Db[ i ] += db;
 }
@@ -1518,18 +1506,18 @@ __global__ void __launch_bounds__( BLOCK ) inverse_kernel( SI n, const double *d
 }
 
 /// the scaling of each grid but ( 0, 0 ): `balance( Ea, Eb ) / ( Ea + Eb )`, `Ea = c R ka / 4^la`, `Eb = c R kb / 4^lb`, the balance
-/// `sqrt( min / max )` ( `TensorPrecond::build`, `pw = 1/2`, every subspace kept )
+/// `( min / max )^0.75` ( `TensorPrecond::build`, `pw = 0.75`, every subspace kept )
 __global__ void __launch_bounds__( BLOCK ) scaling_kernel( TreeLayout t, const double *ta, const double *tb, double *D ) {
-    const SI q = t.off[ 0 ][ 1 ] + SI( blockIdx.x ) * BLOCK + threadIdx.x;
+    const SI q = t.first() + SI( blockIdx.x ) * BLOCK + threadIdx.x;
     if ( q >= t.total() )
         return;
     int la = 0;
     while ( q >= t.off[ la + 1 ][ 0 ] ) ++la;
-    int lb = t.L;
+    int lb = t.Lb;
     while ( q < t.off[ la ][ lb ] ) --lb;
     const double c = 2.0 / 3.0, ea = c / double( 1 << la ) / double( 1 << la ) * ta[ q ], eb = c / double( 1 << lb ) / double( 1 << lb ) * tb[ q ];
     const double d = ea + eb, lo = fmin( ea, eb ), hi = fmax( ea, eb );
-    D[ q ] = d > 0 ? ( hi == 0 ? 0.0 : sqrt( lo / hi ) ) / d : 0.0;
+    D[ q ] = d > 0 ? ( hi == 0 ? 0.0 : pow( lo / hi, 0.75 ) ) / d : 0.0;      // ( the balance exponent of the CPU, 0.75 )
 }
 
 // ================================================================================================
@@ -1553,19 +1541,19 @@ struct CgInitFn {
 
 /// q = H p ( the ring-1 planes ), `p . q`
 struct MatvecFn {
-    int N;
+    Dims G;
     const double *W, *p;
     double *q;
     __device__ void operator()( SI i, Sum1 &acc ) const {
         constexpr Tab<1> T = make_tab<1>();
-        const SI nn = SI( N ) * N;
-        const int a = int( i / N ), b = int( i % N );
+        const SI nn = G.nn();
+        const int a = int( i / G.nb ), b = int( i % G.nb );
         const double vi = p[ i ];
         double s = 0;
 #pragma unroll
         for ( int k = 0; k < 8; ++k ) {
             const int a2 = a + T.off_x[ k ], b2 = b + T.off_y[ k ];
-            const SI j = ( a2 < 0 || a2 >= N || b2 < 0 || b2 >= N ) ? i : SI( a2 ) * N + b2;
+            const SI j = ( ! G.in( a2, b2 ) ) ? i : SI( a2 ) * G.nb + b2;
             s += W[ k * nn + i ] * ( vi - p[ j ] );
         }
         q[ i ] = s;
@@ -1626,21 +1614,16 @@ __global__ void __launch_bounds__( BLOCK ) cg_direction_kernel( SI n, const CgSc
 // ================================================================================================
 // small kernels of Newton
 // ================================================================================================
-/// the residual of the masses: the largest relative and absolute errors, the L2 norm ( squared ), the smallest mass
-struct Err {
-    double rel, abs, l2, mmin;
-    __host__ __device__ static Err identity() { return { 0.0, 0.0, 0.0, 1e300 }; }
-    __device__ void combine( const Err &o ) { rel = fmax( rel, o.rel ); abs = fmax( abs, o.abs ); l2 += o.l2; mmin = fmin( mmin, o.mmin ); }
-};
+/// the residual of the masses ( `grid/GridSteps.h::StepErr`, the CPU's ): the largest relative and absolute errors, the L2 norm
+/// ( squared ), the smallest mass and ratio; with `log`, the sums of the log residual
+using Err = sdot::grid::StepErr;
 
 struct ErrFn {
     const double *m, *t;
+    bool log;
     __device__ void operator()( SI i, Err &e ) const {
-        const double d = fabs( m[ i ] - t[ i ] );
-        e.abs = fmax( e.abs, d );
-        e.rel = fmax( e.rel, t[ i ] > 0 ? d / t[ i ] : d > 0 ? 1e300 : 0.0 );
-        e.l2 += d * d;
-        e.mmin = fmin( e.mmin, m[ i ] );
+        if ( log ) e.add<true>( m[ i ], t[ i ] );
+        else       e.add<false>( m[ i ], t[ i ] );
     }
 };
 
@@ -1673,11 +1656,13 @@ struct Sum2Fn {
     __device__ void operator()( SI i, Sum2 &acc ) const { acc.s0 += x[ i ]; acc.s1 += y[ i ]; }
 };
 
-/// b = t - m, `sum b`
+/// b = t - m ( LIN ) or m ( c - log( m / t ) ) ( LOG, `grid/GridSteps.h::rhs_of` ), `sum b`
 struct RhsFn {
     const double *t, *m;
     double *b;
-    __device__ void operator()( SI i, Sum1 &acc ) const { const double v = t[ i ] - m[ i ]; b[ i ] = v; acc.s += v; }
+    int res;
+    double c;
+    __device__ void operator()( SI i, Sum1 &acc ) const { const double v = sdot::grid::rhs_of( res, m[ i ], t[ i ], c ); b[ i ] = v; acc.s += v; }
 };
 
 __global__ void __launch_bounds__( BLOCK ) sub_mean_kernel( SI n, double *b, const Sum1 *s ) {
@@ -1692,75 +1677,86 @@ __global__ void __launch_bounds__( BLOCK ) under_floor_kernel( SI n, const doubl
         bad[ atomicAdd( &cnt->nbad, 1u ) ] = int( i );
 }
 
+/// the dual's slope along `x`: `< t - m, x >`
+struct DualSlopeFn {
+    const double *t, *m, *x;
+    __device__ void operator()( SI i, Sum1 &acc ) const { acc.s += ( t[ i ] - m[ i ] ) * x[ i ]; }
+};
+
+/// the neighbours of cell `i` in the diagram that is there ( at most `C`, into `out` ); `any`: it has a polygon
+__device__ inline int frozen_faces_of( const Dims &G, int i, const unsigned char *flag1, const unsigned char *flag2, const signed char *ow1,
+                                       const int *pos2, const int *expos, const Planes2 &p2, const ExactPolys &ep, int *out, bool &any ) {
+    const SI nn = G.nn();
+    int m = 0;
+    any = true;
+    if ( flag1[ i ] ) {
+        double px[ C ], py[ C ];
+        int nbr[ C ];
+        const int n = flagged_polygon( G, i, flag2, pos2, expos, p2, ep, px, py, nbr );
+        any = n > 0;
+        for ( int e = 0; e < n; ++e ) if ( nbr[ e ] >= 0 ) out[ m++ ] = nbr[ e ];
+    } else
+        for ( int e = 0; e < 8; ++e ) {
+            const int o = ow1[ e * nn + i ];
+            if ( o >= 0 ) out[ m++ ] = i + c_tab1.off_x[ o ] * G.nb + c_tab1.off_y[ o ];
+        }
+    return m;
+}
+
 /// the neighbours of the cells `bad` in the diagram that is there ( `C` places each ); `active`: those with a polygon
-__global__ void __launch_bounds__( BLOCK ) frozen_faces_kernel( int N, const int *bad, SI nb, const unsigned char *flag1, const unsigned char *flag2, const signed char *ow1,
+__global__ void __launch_bounds__( BLOCK ) frozen_faces_kernel( Dims G, const int *bad, SI nb, const unsigned char *flag1, const unsigned char *flag2, const signed char *ow1,
                                                                 const int *pos2, const int *expos, Planes2 p2, ExactPolys ep, int *faces, int *nfaces, unsigned char *active ) {
     const SI q = SI( blockIdx.x ) * BLOCK + threadIdx.x;
     if ( q >= nb )
         return;
-    const SI nn = SI( N ) * N;
-    const int i = bad[ q ];
-    int m = 0;
-    bool any = true;
-    if ( flag1[ i ] ) {
-        double px[ C ], py[ C ];
-        int nbr[ C ];
-        const int n = flagged_polygon( N, i, flag2, pos2, expos, p2, ep, px, py, nbr );
-        any = n > 0;
-        for ( int e = 0; e < n; ++e ) if ( nbr[ e ] >= 0 ) faces[ q * C + m++ ] = nbr[ e ];
-    } else
-        for ( int e = 0; e < 8; ++e ) {
-            const int o = ow1[ e * nn + i ];
-            if ( o >= 0 ) faces[ q * C + m++ ] = i + c_tab1.off_x[ o ] * N + c_tab1.off_y[ o ];
-        }
-    nfaces[ q ] = m;
+    bool any;
+    nfaces[ q ] = frozen_faces_of( G, bad[ q ], flag1, flag2, ow1, pos2, expos, p2, ep, faces + q * C, any );
     active[ q ] = any;
 }
 
-/// the same for the zones: each cell built again at its level
-__global__ void __launch_bounds__( BLOCK ) zones_frozen_faces_kernel( int N, const double *psi, const double *pmax_, ExactOffsets eo, int rb, const unsigned char *lvl,
-                                                                      const int *bad, SI nb, int *faces, int *nfaces, unsigned char *active ) {
-    const SI q = SI( blockIdx.x ) * BLOCK + threadIdx.x;
-    if ( q >= nb )
-        return;
+/// the same for the zones: cell `i` built again at its level
+__device__ inline int zones_frozen_faces_of( const Dims &G, const double *psi, const double *pmax_, const ExactOffsets &eo, int rb, const unsigned char *lvl, int i,
+                                             int *out, bool &any ) {
     constexpr int CR = 64;
-    const int i = bad[ q ], lv = lvl[ i ];
+    const int lv = lvl[ i ];
     double px[ CR ], py[ CR ];
     int nbr[ CR ], n;
-    build_cell<CR>( N, psi, lv == 255 ? *pmax_ : 0.0, eo, rb, i, lv, px, py, nbr, n );
-    bool any = n >= 3;
+    build_cell<CR>( G, psi, lv == 255 ? *pmax_ : 0.0, eo, rb, i, lv, px, py, nbr, n );
+    any = n >= 3;
     if ( lv <= 1 ) {
         double sc = 1;
         for ( int e = 0; e < 8; ++e ) sc = fmax( sc, fabs( px[ e ] ) + fabs( py[ e ] ) );
         for ( int e = 0; e < 8; ++e ) { const int f = ( e + 1 ) & 7; any &= ! ( -c_tab1.dir_y[ e ] * ( px[ f ] - px[ e ] ) + c_tab1.dir_x[ e ] * ( py[ f ] - py[ e ] ) < -1e-9 * sc ); }
     }
     int m = 0;
-    if ( any ) for ( int e = 0; e < n && m < C; ++e ) if ( nbr[ e ] >= 0 ) faces[ q * C + m++ ] = nbr[ e ];
-    nfaces[ q ] = m;
-    active[ q ] = any;
+    if ( any ) for ( int e = 0; e < n && m < C; ++e ) if ( nbr[ e ] >= 0 ) out[ m++ ] = nbr[ e ];
+    return m;
 }
 
-/// THE MASSES OF THE CELLS `bad` AT `psi + s x`, THEIR EDGES FROZEN ( `Evaluator::frozen_mass` ): `below` those of `active` that fall under the floor
-template<class Dn>
-__global__ void __launch_bounds__( BLOCK ) frozen_mass_kernel( int N, Dn dens, const int *bad, SI nb, const int *faces, const int *nfaces, const double *psi, const double *x,
-                                                               double s, double eps0, const unsigned char *active, unsigned char *below, Counts *cnt ) {
+__global__ void __launch_bounds__( BLOCK ) zones_frozen_faces_kernel( Dims G, const double *psi, const double *pmax_, ExactOffsets eo, int rb, const unsigned char *lvl,
+                                                                      const int *bad, SI nb, int *faces, int *nfaces, unsigned char *active ) {
     const SI q = SI( blockIdx.x ) * BLOCK + threadIdx.x;
     if ( q >= nb )
         return;
-    below[ q ] = 0;
-    if ( ! active[ q ] )
-        return;
-    const int i = bad[ q ], a = i / N, b = i % N;
+    bool any;
+    nfaces[ q ] = zones_frozen_faces_of( G, psi, pmax_, eo, rb, lvl, bad[ q ], faces + q * C, any );
+    active[ q ] = any;
+}
+
+/// THE MASS OF CELL `i` AT `psi + s x`, ITS EDGES FROZEN ( `Evaluator::frozen_mass` ): only its `nf` neighbours `faces` cut it
+template<class Dn>
+__device__ inline double frozen_mass_of( const Dims &G, const Dn &dens, int i, const int *faces, int nf, const double *psi, const double *x, double s ) {
+    const int a = i / G.nb, b = i % G.nb;
     double px[ C ], py[ C ], qx[ C ], qy[ C ];
     px[ 0 ] = -a - 0.5;    py[ 0 ] = -b - 0.5;
-    px[ 1 ] = N - 0.5 - a; py[ 1 ] = -b - 0.5;
-    px[ 2 ] = N - 0.5 - a; py[ 2 ] = N - 0.5 - b;
-    px[ 3 ] = -a - 0.5;    py[ 3 ] = N - 0.5 - b;
+    px[ 1 ] = G.ha - 0.5 - a; py[ 1 ] = -b - 0.5;
+    px[ 2 ] = G.ha - 0.5 - a; py[ 2 ] = G.hb - 0.5 - b;
+    px[ 3 ] = -a - 0.5;    py[ 3 ] = G.hb - 0.5 - b;
     int n = 4;
     const double pi = psi[ i ] + s * x[ i ];
-    for ( int f = 0; f < nfaces[ q ] && n; ++f ) {
-        const int j = faces[ q * C + f ];
-        const double kx = j / N - a, ky = j % N - b, c = ( kx * kx + ky * ky + pi - psi[ j ] - s * x[ j ] ) / 2;
+    for ( int f = 0; f < nf && n; ++f ) {
+        const int j = faces[ f ];
+        const double kx = j / G.nb - a, ky = j % G.nb - b, c = ( kx * kx + ky * ky + pi - psi[ j ] - s * x[ j ] ) / 2;
         int m = 0;
         for ( int v = 0; v < n && m + 2 < C; ++v ) {
             const int w = v + 1 == n ? 0 : v + 1;
@@ -1774,12 +1770,60 @@ __global__ void __launch_bounds__( BLOCK ) frozen_mass_kernel( int N, Dn dens, c
         for ( int v = 0; v < m; ++v ) { px[ v ] = qx[ v ]; py[ v ] = qy[ v ]; }
         n = m;
     }
-    const double mass = n >= 3 ? cell_sums<false>( dens, double( a ), double( b ), AnyPoly{ px, py, n }, [&]( int, double ) {} ).m : 0.0;
-    if ( mass <= eps0 ) {
+    return n >= 3 ? cell_sums<false>( dens, double( a ), double( b ), AnyPoly{ px, py, n }, [&]( int, double ) {} ).m : 0.0;
+}
+
+/// THE MASSES OF THE CELLS `bad` AT `psi + s x`, THEIR EDGES FROZEN: `below` those of `active` that fall under the floor
+template<class Dn>
+__global__ void __launch_bounds__( BLOCK ) frozen_mass_kernel( Dims G, Dn dens, const int *bad, SI nb, const int *faces, const int *nfaces, const double *psi, const double *x,
+                                                               double s, double eps0, const unsigned char *active, unsigned char *below, Counts *cnt ) {
+    const SI q = SI( blockIdx.x ) * BLOCK + threadIdx.x;
+    if ( q >= nb )
+        return;
+    below[ q ] = 0;
+    if ( ! active[ q ] )
+        return;
+    if ( frozen_mass_of( G, dens, bad[ q ], faces + q * C, nfaces[ q ], psi, x, s ) <= eps0 ) {
         below[ q ] = 1;
         atomicAdd( &cnt->nfell, 1u );
     }
 }
+
+/// `alpha*` ( OPTIMAL, `grid/GridSteps.h::GridStep` ): every cell of the diagram of `psi`, its edges frozen, its first crossing of the floor
+/// in `( 0, tau ]` along `x` ( bisected to 5 %, its admissible end ), the smallest; nothing stored per cell
+template<class Dn>
+struct AlphaGridFn {
+    Dims G;
+    Dn dens;
+    const double *psi, *x;
+    double tau, eps0;
+    bool zones;
+    // ( the diagram's faces: the zones' or the former certificates' )
+    const double *pmax;
+    ExactOffsets eo;
+    int rb;
+    const unsigned char *lvl, *flag1, *flag2;
+    const signed char *ow1;
+    const int *pos2, *expos;
+    Planes2 p2;
+    ExactPolys ep;
+    __device__ void operator()( SI k, Min1 &acc ) const {
+        const int i = int( k );
+        int faces[ C ];
+        bool any;
+        const int nf = zones ? zones_frozen_faces_of( G, psi, pmax, eo, rb, lvl, i, faces, any )
+                             : frozen_faces_of( G, i, flag1, flag2, ow1, pos2, expos, p2, ep, faces, any );
+        if ( ! any || frozen_mass_of( G, dens, i, faces, nf, psi, x, tau ) > eps0 )
+            return;
+        double lo = 0, hi = tau;
+        for ( int r = 0; r < 48 && hi > 1e-10 && ! ( lo > 0 && hi - lo <= 0.05 * hi ); ++r ) {
+            const double mid = 0.5 * ( lo + hi );
+            if ( frozen_mass_of( G, dens, i, faces, nf, psi, x, mid ) > eps0 ) lo = mid;
+            else hi = mid;
+        }
+        acc.m = fmin( acc.m, lo );
+    }
+};
 
 /// the cells at or under the floor
 struct FloorCountFn {
@@ -1819,46 +1863,52 @@ __global__ void __launch_bounds__( BLOCK ) scale_kernel( SI n, const double *x, 
     if ( i < n ) y[ i ] = f * x[ i ];
 }
 
-/// the masses of the next coarser level: the sums of the 2 x 2 blocks
-__global__ void __launch_bounds__( BLOCK ) coarsen_kernel( int n, const double *f, double *c ) {
-    const int m = n / 2;
+/// the masses of the next coarser level ( `c` of `f`'s `( na + 1 ) / 2 x ( nb + 1 ) / 2` ): the sums of the 2 x 2 blocks, the fine cells
+/// that exist ( an odd side: the last coarse cells overhang the box, `Dims` )
+__global__ void __launch_bounds__( BLOCK ) coarsen_kernel( Dims f, const double *fm, double *c ) {
+    const int ma = ( f.na + 1 ) / 2, mb = ( f.nb + 1 ) / 2;
     const SI q = SI( blockIdx.x ) * BLOCK + threadIdx.x;
-    if ( q >= SI( m ) * m )
+    if ( q >= SI( ma ) * mb )
         return;
-    const SI a = q / m, b = q % m;
-    c[ q ] = f[ ( 2 * a ) * n + 2 * b ] + f[ ( 2 * a ) * n + 2 * b + 1 ] + f[ ( 2 * a + 1 ) * n + 2 * b ] + f[ ( 2 * a + 1 ) * n + 2 * b + 1 ];
+    const int A = int( q / mb ), B = int( q % mb );
+    double s = 0;
+    for ( int x = 2 * A; x < 2 * A + 2 && x < f.na; ++x )
+        for ( int y = 2 * B; y < 2 * B + 2 && y < f.nb; ++y )
+            s += fm[ SI( x ) * f.nb + y ];
+    c[ q ] = s;
 }
 
-/// psi on the n x n grid -> psi on the 2n x 2n grid, separable cubic Lagrange ( `refine_psi` ): `x_f = 2 x_c + 1/2`, `psi_f = 4 psi_c`
-__device__ __forceinline__ void cubic_weights( int n, int a, int &j0, double ( &w )[ 4 ] ) {
+/// the Lagrange weights at the fine centre `a` ( at `( a - 1/2 ) / 2` in coarse units: the coarse cell of side 2 starts with the fine
+/// one ) on the `K = min( n, 4 )` coarse values from `j0`, clamped to the coarse grid of `n` values ( cubic from 4 )
+__device__ __forceinline__ int lagrange_weights( int n, int a, int &j0, double ( &w )[ 4 ] ) {
+    const int K = n < 4 ? n : 4;
     const double u = ( a - 0.5 ) / 2;
-    j0 = int( floor( u ) ) - 1;
-    j0 = j0 < 0 ? 0 : ( j0 > n - 4 ? n - 4 : j0 );
+    j0 = int( floor( u ) ) - ( K - 1 ) / 2;
+    j0 = j0 < 0 ? 0 : ( j0 > n - K ? n - K : j0 );
 #pragma unroll
     for ( int k = 0; k < 4; ++k ) {
-        double l = 1;
+        double l = k < K ? 1.0 : 0.0;
 #pragma unroll
-        for ( int m = 0; m < 4; ++m ) if ( m != k ) l *= ( u - j0 - m ) / double( k - m );
+        for ( int m = 0; m < 4; ++m ) if ( m != k && m < K && k < K ) l *= ( u - j0 - m ) / double( k - m );
         w[ k ] = l;
     }
+    return K;
 }
 
-__global__ void __launch_bounds__( BLOCK ) refine_kernel( int n, const double *pc, double *pf ) {
-    const int N = 2 * n;
+/// psi on the coarse grid `c` -> psi on the fine grid `f` ( `c` = the level of `f` after it ), separable Lagrange ( `refine_psi` ):
+/// `psi_f = 4 psi_c` ( index units of each level )
+__global__ void __launch_bounds__( BLOCK ) refine_kernel( Dims c, const double *pc, Dims f, double *pf ) {
     const SI q = SI( blockIdx.x ) * BLOCK + threadIdx.x;
-    if ( q >= SI( N ) * N )
+    if ( q >= f.nn() )
         return;
-    const int a = int( q / N ), b = int( q % N );
+    const int a = int( q / f.nb ), b = int( q % f.nb );
     int ja, jb;
     double wa[ 4 ], wb[ 4 ];
-    cubic_weights( n, a, ja, wa );
-    cubic_weights( n, b, jb, wb );
+    const int Ka = lagrange_weights( c.na, a, ja, wa ), Kb = lagrange_weights( c.nb, b, jb, wb );
     double v = 0;
-#pragma unroll
-    for ( int l = 0; l < 4; ++l ) {
+    for ( int l = 0; l < Kb; ++l ) {
         double t = 0;
-#pragma unroll
-        for ( int k = 0; k < 4; ++k ) t += wa[ k ] * pc[ SI( ja + k ) * n + jb + l ];
+        for ( int k = 0; k < Ka; ++k ) t += wa[ k ] * pc[ SI( ja + k ) * c.nb + jb + l ];
         v += wb[ l ] * t;
     }
     pf[ q ] = 4 * v;
@@ -1872,16 +1922,16 @@ __global__ void __launch_bounds__( BLOCK ) read_input( SI n, Strided<TF,1> src, 
 
 /// the outputs, physical: the weights ( `w[ 0 ] = 0` ), the masses, the barycentres; the cost's terms into `c`
 template<class TF>
-__global__ void __launch_bounds__( BLOCK ) outputs_kernel( int N, double ox, double oy, double h, double S, const double *psi, const double *mass,
+__global__ void __launch_bounds__( BLOCK ) outputs_kernel( Dims G, double ox, double oy, double h, double S, const double *psi, const double *mass,
                                                            const double *bx, const double *by, const double *m2, StridedOut<TF,1> w, StridedOut<TF,1> m,
                                                            StridedOut<TF,2> bary, double *c ) {
     const SI i = SI( blockIdx.x ) * BLOCK + threadIdx.x;
-    if ( i >= SI( N ) * N )
+    if ( i >= G.nn() )
         return;
     w( i ) = TF( h * h * ( psi[ i ] - psi[ 0 ] ) );
     m( i ) = TF( mass[ i ] / S );
-    bary( i, 0 ) = TF( ox + h * ( double( i / N ) + 0.5 + bx[ i ] ) );
-    bary( i, 1 ) = TF( oy + h * ( double( i % N ) + 0.5 + by[ i ] ) );
+    bary( i, 0 ) = TF( ox + h * ( double( i / G.nb ) + 0.5 + bx[ i ] ) );
+    bary( i, 1 ) = TF( oy + h * ( double( i % G.nb ) + 0.5 + by[ i ] ) );
     c[ i ] = h * h * m2[ i ] / S;
 }
 
@@ -1899,12 +1949,18 @@ struct Options {
     double cg_rtol = 1e-2;
     bool   trace = false;                                ///< the phases' times on stdout
     bool   zones = true;                                 ///< the zone certificate ( false: the former certificates, psi_max )
+    double conv_threshold = 1e-2;                        ///< the width continuation when a start leaves a cell under this times its target ( 0: never )
+    int    residual = sdot::grid::RES_LOG;               ///< the residual asked for ( `grid/GridSteps.h`: in the iterations that crush a cell only )
+    int    robust = sdot::grid::R_ALL;                   ///< `grid/GridSteps.h::Robust`
+    int    step = sdot::sdotplan::STEP_OPTIMAL;          ///< `grid/GridSteps.h::GridStep`
 };
 
 struct Stats {
     int status = 0, nb_iter = 0, nb_diag = 0, nb_backtracks = 0, lin_nb_iter = 0, nb_levels = 0;
+    int nb_log_iter = 0, nb_fallbacks = 0;               ///< the iterations in the log residual; the levels solved again by the width continuation
+    int nb_alpha = 0;                                    ///< OPTIMAL: the passes of `alpha*`
     double domain_mass = 1;
-    double residual = 0, residual0 = -1, t_diag = 0, t_lin = 0, t_total = 0;
+    double residual = 0, residual_rel = 0, residual0 = -1, t_diag = 0, t_lin = 0, t_total = 0;
     bool exhausted = false;
     bool failed = false;                                 ///< the pool refused memory
 };
@@ -1926,11 +1982,12 @@ template<class Alloc>
 struct Solver {
     const CudaQueue &queue;
     Alloc &allocator;
-    int Nf;                                              ///< the finest level
+    Dims Gf;                                             ///< the finest level
     SI nnf;
+    std::vector<Dims> levels;                            ///< the levels, finest first ( `prepare` )
     bool ok = true;
 
-    // the vectors of a level ( n x n, the finest's room )
+    // the vectors of a level ( na x nb, the finest's room )
     double *psi, *trial, *target, *mass, *dx, *rhs, *x, *r, *z, *p, *q, *id0, *d0;
     // geometry
     double *vx1, *vy1;
@@ -1994,7 +2051,7 @@ struct Solver {
     // timings
     double t_geom = 0, t_int = 0;
 
-    Solver( const CudaQueue &queue, Alloc &allocator, int N ) : queue( queue ), allocator( allocator ), Nf( N ), nnf( SI( N ) * N ) {}
+    Solver( const CudaQueue &queue, Alloc &allocator, int Na, int Nb ) : queue( queue ), allocator( allocator ), Gf( Dims::level( Na, Nb, 0 ) ), nnf( SI( Na ) * Nb ) {}
 
     template<class T>
     T *grab( SI count ) {
@@ -2014,14 +2071,15 @@ struct Solver {
     std::vector<double *> nus;                           ///< the masses of the levels, finest first
 
 
-    bool prepare( int n0, const DensityIn &din ) {
+    bool prepare( const std::vector<Dims> &lv, const DensityIn &din ) {
         const SI nn = nnf;
+        levels = lv;
         measuring = true;
-        buffers( n0, din );
+        buffers( din );
         measuring = false;
         arena = static_cast<unsigned char *>( take( allocator, arena_bytes ) );
         if ( ! arena ) return ok = false;
-        buffers( n0, din );
+        buffers( din );
         arena = nullptr;
         if ( ! zones ) {
             zero_fill( queue, mark, SI( sizeof( unsigned ) ) * nn );
@@ -2062,7 +2120,7 @@ struct Solver {
     }
 
     /// every buffer of fixed size ( twice: `measuring`, then carved from `arena` )
-    void buffers( int n0, const DensityIn &din ) {
+    void buffers( const DensityIn &din ) {
         const SI nn = nnf;
         p2 = Planes2{}; ep = ExactPolys{}; xs = Extras{};
         for ( double **v : { &psi, &trial, &target, &mass, &dx, &rhs, &x, &r, &z, &p, &q, &id0, &d0 } ) *v = grab<double>( nn );
@@ -2076,7 +2134,7 @@ struct Solver {
             flag1 = grab<unsigned char>( nn ); flag2 = grab<unsigned char>( nn ); mark = grab<unsigned>( nn );
             pos2 = grab<int>( nn ); expos = grab<int>( nn ); list1 = grab<int>( nn ); exl = grab<int>( nn );
         }
-        const SI tot = TreeLayout::total_for( Nf );
+        const SI tot = TreeLayout::total_for( Gf.na, Gf.nb );
         g = grab<double>( tot ); tb = grab<double>( tot ); Di = grab<double>( tot );
         partials = grab<unsigned char>( SI( RED_GRID ) * 64 );
         s1a = grab<Sum1>( 1 ); s1b = grab<Sum1>( 1 ); s2 = grab<Sum2>( 1 ); s3 = grab<Sum3>( 1 ); err = grab<Err>( 1 ); mx = grab<MaxV>( 1 ); mn = grab<Min1>( 1 );
@@ -2088,7 +2146,7 @@ struct Solver {
         grow_extras( 16 * 1024 );
         // the masses of the levels; the density
         nus.clear();
-        for ( int n = Nf; n >= n0; n /= 2 ) nus.push_back( grab<double>( SI( n ) * n ) );
+        for ( const Dims &l : levels ) nus.push_back( grab<double>( l.nn() ) );
         if ( din.kind == 1 ) {
             const SI np = din.nx * din.ny, nt = ( din.nx + 1 ) * din.ny;
             img_v = grab<double>( np ); img_s0 = grab<double>( nt ); img_s1 = grab<double>( nt ); img_s2 = grab<double>( nt );
@@ -2150,20 +2208,30 @@ struct Solver {
     void red( SI n, const F &f, Acc *out ) { reduce( queue, n, f, static_cast<Acc *>( partials ), out ); }
 
     // ---- the density of a level -----------------------------------------------------------------------------------
-    /// the image of level n ( side `hl` ): its frame in index units, its values `n^2 h_n^2 rho`, its prefix sums
+    /// the image of a level ( side `hl` ): its frame in index units, its values `Sh2 rho` ( `Sh2` the area of the box, physical:
+    /// `na nb h^2` of the finest level, the same on every level ), its prefix sums
+    /// `blur` > 0: the values blurred by a gaussian of that width ( physical ), on the host ( `grid/BlurValues.h`, the CPU's
+    /// `ImageCells` ) -- the width continuation
     template<class TFP>
-    bool image_level( const DensityIn &din, Strided<TFP,1> prm, int n, double ox, double oy, double hl ) {
+    bool image_level( const DensityIn &din, Strided<TFP,1> prm, double Sh2, double ox, double oy, double hl, double blur = 0 ) {
         const SI np = din.nx * din.ny, nt = ( din.nx + 1 ) * din.ny;
         ( void ) nt;
-        const double Sh2 = double( n ) * n * hl * hl, hx = din.hx / hl, hy = din.hy / hl;
-        launch_kernel( queue, &grid_image_values<TFP>, blocks_for( np ), BLOCK, 0, din.nx, din.ny, prm, din.first, Sh2, img_v );
+        const double hx = din.hx / hl, hy = din.hy / hl;
+        if ( blur > 0 ) {
+            const std::vector<double> v = blurred( din, prm, img_v, np, 1, blur / din.hx, blur / din.hy );
+            std::vector<double> u( np );
+            for ( SI i = 0; i < din.nx; ++i ) for ( SI j = 0; j < din.ny; ++j ) u[ j * din.nx + i ] = Sh2 * v[ i * din.ny + j ];   // ( `DensImage`: rows of y )
+            upload( img_v, u.data(), np );
+        } else
+            launch_kernel( queue, &grid_image_values<TFP>, blocks_for( np ), BLOCK, 0, din.nx, din.ny, prm, din.first, Sh2, img_v );
         launch_kernel( queue, &grid_image_prefix, blocks_for( din.ny ), BLOCK, 0, din.nx, din.ny, hx, ( const double * ) img_v, img_s0, img_s1, img_s2 );
         gim.im = DensImage{ ( din.x0 - ox ) / hl - 0.5, ( din.y0 - oy ) / hl - 0.5, hx, hy, din.nx, din.ny, img_v, img_s0, img_s1, img_s2 };
         kind = 1;
         return true;
     }
-    /// the gaussians of level n, widened by `blur` ( the continuation ): centres, widths in index units, masses `n^2 m`
-    bool gauss_level( const DensityIn &din, int n, double ox, double oy, double hl, double blur ) {
+    /// the gaussians of a level, widened by `blur` ( the continuation ): centres, widths in index units, masses `Sh2 / hl^2 m` ( the
+    /// area of the box in index units )
+    bool gauss_level( const DensityIn &din, double Sh2, double ox, double oy, double hl, double blur ) {
         const SI k = SI( din.g.size() / 4 );
         std::vector<double> h( 4 * k );
         for ( SI q = 0; q < k; ++q ) {
@@ -2171,23 +2239,51 @@ struct Solver {
             h[ q ] = ( pr[ 0 ] - ox ) / hl - 0.5;
             h[ k + q ] = ( pr[ 1 ] - oy ) / hl - 0.5;
             h[ 2 * k + q ] = s / hl;
-            h[ 3 * k + q ] = double( n ) * n * pr[ 3 ];
+            h[ 3 * k + q ] = Sh2 / ( hl * hl ) * pr[ 3 ];
         }
         upload( gauss_d, h.data(), 4 * k );
         gga.g = DensGauss{ k, gauss_d, gauss_d + k, gauss_d + 2 * k, gauss_d + 3 * k };
         kind = 2;
         return true;
     }
-    /// the image of degree 1 on level n: its knots in index units from its corner, its coefficients `n^2 h_n^2 rho`, the prefixes
+    /// the image of degree 1 on a level: its knots in index units from its corner, its coefficients `Sh2 rho`, the prefixes
+    /// the input's values of an image ( `K` per pixel, x the slowest ), read back once ( through `dev`, `K np` doubles ), blurred by
+    /// `sx`, `sy` pixels ( each of the `K` as its own image: the Bernstein coefficients of degree 1 stay positive, their sum too )
+    std::vector<double> img_host;
     template<class TFP>
-    bool image1_level( const DensityIn &din, Strided<TFP,1> prm, int n, double ox, double oy, double hl ) {
+    std::vector<double> blurred( const DensityIn &din, Strided<TFP,1> prm, double *dev, SI np, int K, double sx, double sy ) {
+        if ( img_host.empty() ) {
+            launch_kernel( queue, &grid_scaled_values<TFP>, blocks_for( K * np ), BLOCK, 0, K * np, prm, din.first, 1.0, dev );
+            img_host.resize( K * np );
+            down( img_host.data(), ( const double * ) dev, K * np );
+        }
+        std::vector<double> v = img_host;
+        sdot::grid::blur_image_values( v.data(), int( din.nx ), int( din.ny ), sx, sy, K );
+        return v;
+    }
+    /// the narrowest width of the continuation ( physical ): a quarter of the narrowest pixel, of the narrowest gaussian
+    static double blur_min( const DensityIn &din ) {
+        if ( din.kind == 1 ) return std::min( din.hx, din.hy ) / 4;
+        if ( din.kind == 3 ) return std::min( ( din.kx.back() - din.kx[ 0 ] ) / double( din.nx ), ( din.ky.back() - din.ky[ 0 ] ) / double( din.ny ) ) / 4;
+        double s = 1e300;
+        for ( size_t q = 0; q < din.g.size() / 4; ++q ) s = std::min( s, din.g[ 4 * q + 2 ] );
+        return s / 4;
+    }
+
+    template<class TFP>
+    bool image1_level( const DensityIn &din, Strided<TFP,1> prm, double Sh2, double ox, double oy, double hl, double blur = 0 ) {
         const SI nx = din.nx, ny = din.ny;
         const double x0 = ( din.kx[ 0 ] - ox ) / hl - 0.5, y0 = ( din.ky[ 0 ] - oy ) / hl - 0.5;
         std::vector<double> k( nx + ny + 2 );
         for ( SI q = 0; q <= nx; ++q ) k[ q ] = ( din.kx[ q ] - din.kx[ 0 ] ) / hl;
         for ( SI q = 0; q <= ny; ++q ) k[ nx + 1 + q ] = ( din.ky[ q ] - din.ky[ 0 ] ) / hl;
         upload( i1_k, k.data(), nx + ny + 2 );
-        launch_kernel( queue, &grid_scaled_values<TFP>, blocks_for( 4 * nx * ny ), BLOCK, 0, 4 * nx * ny, prm, din.first, double( n ) * n * hl * hl, i1_c );
+        if ( blur > 0 ) {
+            std::vector<double> v = blurred( din, prm, i1_c, nx * ny, 4, blur * double( nx ) / ( din.kx.back() - din.kx[ 0 ] ), blur * double( ny ) / ( din.ky.back() - din.ky[ 0 ] ) );
+            for ( double &c : v ) c *= Sh2;
+            upload( i1_c, v.data(), 4 * nx * ny );
+        } else
+            launch_kernel( queue, &grid_scaled_values<TFP>, blocks_for( 4 * nx * ny ), BLOCK, 0, 4 * nx * ny, prm, din.first, Sh2, i1_c );
         launch_kernel( queue, &grid_image1_prefix, blocks_for( ny ), BLOCK, 0, nx, ny, ( const double * ) i1_k, ( const double * ) i1_c, i1_p );
         gi1.im = DensImage1{ nx, ny, x0, y0, i1_k, i1_k + nx + 1, i1_c, i1_p };
         kind = 3;
@@ -2207,14 +2303,14 @@ struct Solver {
     SI n1 = 0;                                           ///< the flagged cells of the last diagram
 
     /// THE DIAGRAM OF `ps` on level n ( `Evaluator::run` ): the geometry, the masses, the weights of H
-    bool run( int n, const double *ps, bool integrate = true ) {
-        if ( zones ) return run_zones( n, ps );
-        const SI nn = SI( n ) * n;
+    bool run( const Dims &G, const double *ps, bool integrate = true ) {
+        if ( zones ) return run_zones( G, ps );
+        const SI nn = G.nn();
         const double t0 = grid_now();
         exhausted = false;
-        launch_kernel( queue, &ring1_kernel, blocks_for( nn ), BLOCK, 0, n, ps, vx1, vy1, ow1 );
+        launch_kernel( queue, &ring1_kernel, blocks_for( nn ), BLOCK, 0, G, ps, vx1, vy1, ow1 );
         zero_fill( queue, cnt, sizeof( Counts ) );
-        launch_kernel( queue, &certify1_kernel, blocks_for( nn ), BLOCK, 0, n, ( const double * ) vx1, ( const double * ) vy1, ( const signed char * ) ow1,
+        launch_kernel( queue, &certify1_kernel, blocks_for( nn ), BLOCK, 0, G, ( const double * ) vx1, ( const double * ) vy1, ( const signed char * ) ow1,
                        flag1, list1, cnt );
         down( &hc, cnt, 1 );
         n1 = hc.n1;
@@ -2225,11 +2321,11 @@ struct Solver {
         auto no_room = [&]() { exhausted = true; n1 = 0; return true; };
         if ( n1 ) {
             if ( n1 > p2.cap && ! grow_ring2( std::min( std::max( n1, 2 * p2.cap ), nnf ) ) && ! grow_ring2( n1 ) ) return no_room();
-            launch_kernel( queue, &ring2_kernel, blocks_for( n1 ), BLOCK, 0, n, ps, ( const int * ) list1, n1, p2, pos2 );
-            launch_kernel( queue, &neighbourhood_kernel, blocks_for( 9 * n1 ), BLOCK, 0, n, ( const int * ) list1, n1, mark, check, cnt );
+            launch_kernel( queue, &ring2_kernel, blocks_for( n1 ), BLOCK, 0, G, ps, ( const int * ) list1, n1, p2, pos2 );
+            launch_kernel( queue, &neighbourhood_kernel, blocks_for( 9 * n1 ), BLOCK, 0, G, ( const int * ) list1, n1, mark, check, cnt );
             down( &hc, cnt, 1 );
             const SI nchk = hc.nchk;
-            launch_kernel( queue, &cell_ok_kernel, blocks_for( nchk ), BLOCK, 0, n, ( const int * ) check, nchk, ( const unsigned char * ) flag1,
+            launch_kernel( queue, &cell_ok_kernel, blocks_for( nchk ), BLOCK, 0, G, ( const int * ) check, nchk, ( const unsigned char * ) flag1,
                            ( const double * ) vx1, ( const double * ) vy1, ( const signed char * ) ow1, p2, ( const int * ) pos2, flag2 );
             launch_kernel( queue, &promote_kernel, blocks_for( nchk ), BLOCK, 0, ( const int * ) check, nchk, mark, ( const unsigned char * ) flag2, flag1, list1, cnt );
             launch_kernel( queue, &exact_list_kernel, std::min<int>( blocks_for( nn ), 1024 ), BLOCK, 0, ( const int * ) list1, ( const Counts * ) cnt,
@@ -2241,10 +2337,10 @@ struct Solver {
                 if ( nex > ep.cap && ! grow_exact( std::min( std::max( nex, 2 * ep.cap ), nnf ) ) && ! grow_exact( nex ) ) return no_room();
                 red( nn, MaxOfFn{ ps }, mx );
                 launch_kernel( queue, &copy_max, 1, 1, 0, ( const MaxV * ) mx, pmax );
-                launch_kernel( queue, &exact_kernel, blocks_for( nex ), BLOCK, 0, n, ps, ( const double * ) pmax, ( const int * ) exl, nex, eo, ep, cnt );
+                launch_kernel( queue, &exact_kernel, blocks_for( nex ), BLOCK, 0, G, ps, ( const double * ) pmax, ( const int * ) exl, nex, eo, ep, cnt );
                 down( &hc, cnt, 1 );
-                if ( hc.exhausted && rb < n )
-                    return grow_rings( n ) && run( n, ps, integrate );
+                if ( hc.exhausted && rb < std::max( G.na, G.nb ) )
+                    return grow_rings( std::max( G.na, G.nb ) ) && run( G, ps, integrate );
             }
             // ( a flagged cell has at most 16 faces in ring 2, `C` exact )
             const SI nxm = 16 * ( n1 - nex ) + SI( C ) * nex;
@@ -2255,23 +2351,23 @@ struct Solver {
         const double t1 = grid_now();
         with_density( [&]( const auto &dens ) {
             using Dn = std::decay_t<decltype( dens )>;
-            launch_kernel( queue, &integrate1_kernel<Dn>, blocks_for( nn ), BLOCK, 0, n, dens, ( const double * ) vx1, ( const double * ) vy1,
+            launch_kernel( queue, &integrate1_kernel<Dn>, blocks_for( nn ), BLOCK, 0, G, dens, ( const double * ) vx1, ( const double * ) vy1,
                            ( const signed char * ) ow1, ( const unsigned char * ) flag1, mass, W );
             if ( n1 )
-                launch_kernel( queue, &integrate2_kernel<Dn>, blocks_for( n1 ), BLOCK, 0, n, dens, ( const int * ) list1, n1, ( const unsigned char * ) flag2,
+                launch_kernel( queue, &integrate2_kernel<Dn>, blocks_for( n1 ), BLOCK, 0, G, dens, ( const int * ) list1, n1, ( const unsigned char * ) flag2,
                                ( const int * ) pos2, p2, mass, W, xs, cnt );
             if ( n1 )
-                launch_kernel( queue, &integrate_flagged_kernel<Dn>, blocks_for( n1 ), BLOCK, 0, n, dens, ( const int * ) list1, n1, ( const unsigned char * ) flag2,
+                launch_kernel( queue, &integrate_flagged_kernel<Dn>, blocks_for( n1 ), BLOCK, 0, G, dens, ( const int * ) list1, n1, ( const unsigned char * ) flag2,
                                ( const int * ) pos2, ( const int * ) expos, p2, ep, mass, W, xs, cnt );
             if ( ! Dn::exact )
-                launch_kernel( queue, &symmetrize_kernel, blocks_for( nn ), BLOCK, 0, n, W );
+                launch_kernel( queue, &symmetrize_kernel, blocks_for( nn ), BLOCK, 0, G, W );
         } );
         exr.nr = 0;
         if ( n1 ) {
             down( &hc, cnt, 1 );
             exhausted = hc.exhausted != 0;
             if ( hc.nx > xs.cap ) { std::fprintf( stderr, "sdot grid solver ( card ): %u faces out of ring 1 for %lld places\n", hc.nx, ( long long ) xs.cap ); exhausted = true; }
-            if ( hc.nx && ! merge_extras( n, std::min<SI>( hc.nx, xs.cap ) ) ) return false;
+            if ( hc.nx && ! merge_extras( G, std::min<SI>( hc.nx, xs.cap ) ) ) return false;
         }
         cuda_check( cudaStreamSynchronize( queue.stream ), "sync ( grid diagram )" );   // ( the timing; the residual reads it back next )
         t_geom += t1 - t0;
@@ -2282,8 +2378,8 @@ struct Solver {
     /// THE DIAGRAM OF `ps` BY THE ZONE CERTIFICATE, fused: ring 1 on every cell ( built, integrated, into the first table ), then the
     /// cells of the bad zones rebuilt a level further, integrated again and into the table of the halves of the bad zones, until no
     /// zone is bad; the faces out of ring 1 merged at the end
-    bool run_zones( int n, const double *ps ) {
-        const SI nn = SI( n ) * n;
+    bool run_zones( const Dims &G, const double *ps ) {
+        const SI nn = G.nn();
         const double t0 = grid_now();
         exhausted = false;
         n1 = 0;
@@ -2296,12 +2392,12 @@ struct Solver {
             cuda_check( cudaStreamSynchronize( queue.stream ), "sync ( zones trace )" );
             const double t = grid_now(); std::printf( "    zones %-12s %8.3f ms\n", w, 1e3 * ( t - tz ) ); std::fflush( stdout ); tz = t;
         };
-        int s = ZONE0, nzs = ( n + s - 1 ) / s;
-        zero_fill( queue, zE, sizeof( double ) * 2 * SI( nzs ) * nzs );
-        const ZoneTable zt0{ double( s ), nzs, nullptr, 0, 1, zE };
+        int s = ZONE0, nza = ZoneTable::count( G.na, s ), nzb = ZoneTable::count( G.nb, s );
+        zero_fill( queue, zE, sizeof( double ) * 2 * SI( nza ) * nzb );
+        const ZoneTable zt0{ double( s ), nza, nzb, nullptr, 0, 1, zE };
         with_density( [&]( const auto &dens ) {
             using Dn = std::decay_t<decltype( dens )>;
-            launch_kernel( queue, &zones1_kernel<Dn>, blocks_for( nn ), BLOCK, 0, n, dens, ps, zt0, zbx, mass, W, zone_predict ? check : nullptr, cnt, zone_f32 );
+            launch_kernel( queue, &zones1_kernel<Dn>, blocks_for( nn ), BLOCK, 0, G, dens, ps, zt0, zbx, mass, W, zone_predict ? check : nullptr, cnt, zone_f32 );
         } );
         lap( "ring 1" );
         down( &hc, cnt, 1 );
@@ -2310,25 +2406,25 @@ struct Solver {
             const SI np = hc.n1;
             if ( SI( 64 ) * np > xs.cap ) {
                 if ( ! grow_extras( std::max( 128 * np, 2 * xs.cap ) ) && ! grow_extras( 64 * np ) ) { exhausted = true; return true; }
-                return run_zones( n, ps );
+                return run_zones( G, ps );
             }
             red( nn, MaxOfFn{ ps }, mx ); launch_kernel( queue, &copy_max, 1, 1, 0, ( const MaxV * ) mx, pmax ); pm = true;
             with_density( [&]( const auto &dens ) {
                 using Dn = std::decay_t<decltype( dens )>;
-                launch_kernel( queue, &zones_rebuild_kernel<Dn>, blocks_for( np ), BLOCK, 0, n, dens, ps, ( const double * ) pmax, ( const int * ) check, np,
+                launch_kernel( queue, &zones_rebuild_kernel<Dn>, blocks_for( np ), BLOCK, 0, G, dens, ps, ( const double * ) pmax, ( const int * ) check, np,
                                eo, rb, lvl, zt0, zbx, mass, W, xs, cnt );
             } );
             lap( "predicted" );
         }
         n1 = hc.n1;
         unsigned char *bad = zbadA, *prev = zbadB;
-        launch_kernel( queue, &zone_bad_kernel, blocks_for( SI( nzs ) * nzs ), BLOCK, 0, n, zt0, bad, cnt );
+        launch_kernel( queue, &zone_bad_kernel, blocks_for( SI( nza ) * nzb ), BLOCK, 0, G, zt0, bad, cnt );
         down( &hc, cnt, 1 );
         lap( "bad 0" );
         zrounds = 0;
         while ( hc.nzbad && zrounds < 64 ) {
             zero( &cnt->nrl ); zero( &cnt->nlive ); zero( &cnt->nzbad );
-            launch_kernel( queue, &zone_touch_kernel, blocks_for( nn ), BLOCK, 0, n, ( const float * ) zbx, double( s ), nzs, ( const unsigned char * ) bad, check, cnt );
+            launch_kernel( queue, &zone_touch_kernel, blocks_for( nn ), BLOCK, 0, G, ( const float * ) zbx, double( s ), nza, nzb, ( const unsigned char * ) bad, check, cnt );
             down( &hc, cnt, 1 );
             const SI nrl = hc.nrl;
             lap( "touch" );
@@ -2337,52 +2433,52 @@ struct Solver {
             const SI need = SI( hc.nx ) + 64 * nrl;
             if ( need > xs.cap ) {
                 if ( ! grow_extras( std::max( 2 * need, 2 * xs.cap ) ) && ! grow_extras( need ) ) { exhausted = true; return true; }
-                return run_zones( n, ps );
+                return run_zones( G, ps );
             }
             if ( ! pm ) { red( nn, MaxOfFn{ ps }, mx ); launch_kernel( queue, &copy_max, 1, 1, 0, ( const MaxV * ) mx, pmax ); pm = true; }
-            const int s2 = s / 2 >= ZMIN ? s / 2 : s, nz2 = ( n + s2 - 1 ) / s2;
-            zero_fill( queue, zE, sizeof( double ) * 2 * SI( nz2 ) * nz2 );
-            const ZoneTable zt{ double( s2 ), nz2, bad, nzs, s / s2, zE };
+            const int s2 = s / 2 >= ZMIN ? s / 2 : s, nz2a = ZoneTable::count( G.na, s2 ), nz2b = ZoneTable::count( G.nb, s2 );
+            zero_fill( queue, zE, sizeof( double ) * 2 * SI( nz2a ) * nz2b );
+            const ZoneTable zt{ double( s2 ), nz2a, nz2b, bad, nzb, s / s2, zE };
             with_density( [&]( const auto &dens ) {
                 using Dn = std::decay_t<decltype( dens )>;
-                launch_kernel( queue, &zones_rebuild_kernel<Dn>, blocks_for( nrl ), BLOCK, 0, n, dens, ps, ( const double * ) pmax, ( const int * ) check, nrl,
+                launch_kernel( queue, &zones_rebuild_kernel<Dn>, blocks_for( nrl ), BLOCK, 0, G, dens, ps, ( const double * ) pmax, ( const int * ) check, nrl,
                                eo, rb, lvl, zt, zbx, mass, W, xs, cnt );
             } );
             lap( "rebuild" );
             std::swap( bad, prev );
-            launch_kernel( queue, &zone_bad_kernel, blocks_for( SI( nz2 ) * nz2 ), BLOCK, 0, n, zt, bad, cnt );
+            launch_kernel( queue, &zone_bad_kernel, blocks_for( SI( nz2a ) * nz2b ), BLOCK, 0, G, zt, bad, cnt );
             down( &hc, cnt, 1 );
             lap( "table" );
             if ( ztrace ) std::printf( "    zones round %d: %lld cells, %u live, %u bad zones\n", zrounds, ( long long ) nrl, hc.nlive, hc.nzbad );
             if ( ztrace && zrounds >= 3 && hc.nzbad ) {      // ( the first bad zones: their sums against their areas )
-                std::vector<unsigned char> hb( SI( nz2 ) * nz2 );
-                std::vector<double> he( 2 * SI( nz2 ) * nz2 );
+                std::vector<unsigned char> hb( SI( nz2a ) * nz2b );
+                std::vector<double> he( 2 * SI( nz2a ) * nz2b );
                 down( hb.data(), bad, SI( hb.size() ) ); down( he.data(), zE, SI( he.size() ) );
                 int shown = 0;
                 for ( SI z = 0; z < SI( hb.size() ) && shown < 6; ++z ) if ( hb[ z ] ) {
-                    std::printf( "      zone ( %lld, %lld ) side %d: sum %.17g, tol scale %.3g\n", ( long long ) ( z / nz2 ), ( long long ) ( z % nz2 ), s2, he[ 2 * z ], he[ 2 * z + 1 ] );
+                    std::printf( "      zone ( %lld, %lld ) side %d: sum %.17g, tol scale %.3g\n", ( long long ) ( z / nz2b ), ( long long ) ( z % nz2b ), s2, he[ 2 * z ], he[ 2 * z + 1 ] );
                     ++shown;
                 }
                 std::vector<int> hr( nrl ); down( hr.data(), check, nrl );
-                std::printf( "      cells:" ); for ( SI q = 0; q < std::min<SI>( nrl, 12 ); ++q ) std::printf( " ( %d, %d )", hr[ q ] / n, hr[ q ] % n ); std::printf( "\n" );
+                std::printf( "      cells:" ); for ( SI q = 0; q < std::min<SI>( nrl, 12 ); ++q ) std::printf( " ( %d, %d )", hr[ q ] / G.nb, hr[ q ] % G.nb ); std::printf( "\n" );
             }
             ++zrounds;
-            if ( hc.exhausted ) { if ( rb < n ) return grow_rings( n ) && run_zones( n, ps ); break; }
+            if ( hc.exhausted ) { if ( rb < std::max( G.na, G.nb ) ) return grow_rings( std::max( G.na, G.nb ) ) && run_zones( G, ps ); break; }
             if ( ! hc.nlive ) break;                     // ( every cell of the bad zones exact: rounding )
-            s = s2; nzs = nz2;
+            s = s2; nza = nz2a; nzb = nz2b;
         }
         exhausted = hc.exhausted != 0;
         nrebuilt = 0;
         with_density( [&]( const auto &dens ) {
             using Dn = std::decay_t<decltype( dens )>;
             if ( ! Dn::exact )
-                launch_kernel( queue, &symmetrize_kernel, blocks_for( nn ), BLOCK, 0, n, W );
+                launch_kernel( queue, &symmetrize_kernel, blocks_for( nn ), BLOCK, 0, G, W );
         } );
         exr.nr = 0;
         if ( hc.nx ) {
             const SI nx = std::min<SI>( hc.nx, xs.cap );
             launch_kernel( queue, &zones_stale_extras, blocks_for( nx ), BLOCK, 0, nx, xs, ( const unsigned char * ) lvl );
-            if ( ! merge_extras( n, nx ) ) return false;
+            if ( ! merge_extras( G, nx ) ) return false;
         }
         lap( "extras" );
         if ( ztrace ) std::printf( "    zones faces out of ring 1: %u\n", hc.nx );
@@ -2398,7 +2494,7 @@ struct Solver {
     /// the faces out of ring 1 as rows ( `exr` ), on the card: the live ones as ( i, j ) keys ( twice when symmetrized ), sorted by
     /// weight then ( stable ) by key -- a fixed order, whatever the order the atomics wrote them in --, then the heads of the rows
     /// scanned. Two reads back: the number of entries, the number of rows
-    bool merge_extras( int n, SI nx ) {
+    bool merge_extras( const Dims &G, SI nx ) {
         const bool sym = kind != 0;
         const SI M = sym ? 2 * nx : nx;
         if ( M > exm_cap || 3 * M + 1 > exr_cap ) {
@@ -2426,8 +2522,8 @@ struct Solver {
         cub::DoubleBuffer<unsigned long long> K( exm_k, exm_k + exm_cap ), W( exm_w, exm_w + exm_cap );
         size_t bytes = exm_tmp_bytes;
         cuda_check( cub::DeviceRadixSort::SortPairs( exm_tmp, bytes, W, K, int( ne ), 0, 64, queue.stream ), "sort of the faces ( weights )" );
-        int top = 1;                                     // ( the bits of the largest index: i, j < n^2 )
-        while ( ( SI( 1 ) << top ) < SI( n ) * n ) ++top;
+        int top = 1;                                     // ( the bits of the largest index: i, j < na nb )
+        while ( ( SI( 1 ) << top ) < G.nn() ) ++top;
         bytes = exm_tmp_bytes;
         cuda_check( cub::DeviceRadixSort::SortPairs( exm_tmp, bytes, K, W, int( ne ), 0, 32 + top, queue.stream ), "sort of the faces ( keys )" );
         int *head = exm_h, *pos = exm_h + exm_cap;
@@ -2441,12 +2537,12 @@ struct Solver {
         int nr = 0;
         down( &nr, ( const int * ) nr_d, 1 );
         exr = ExRows{ rows, beg, cols, exr_w, SI( nr ) };
-        if ( merge_check ) check_merge( n, nx, ne );
+        if ( merge_check ) check_merge( G, nx, ne );
         return true;
     }
 
     /// ( `merge_check` ) the host's former merge of the same faces: per row, sum w, sum w i and sum w j against the card's rows
-    void check_merge( int n, SI nx, SI ne ) {
+    void check_merge( const Dims &G, SI nx, SI ne ) {
         std::vector<int> hi( nx ), hj( nx );
         std::vector<double> hw( nx );
         down( hi.data(), xs.i, nx ); down( hj.data(), xs.j, nx ); down( hw.data(), xs.w, nx );
@@ -2455,11 +2551,11 @@ struct Solver {
         std::vector<double> w( ne );
         down( rows.data(), exr.rows, nr ); down( beg.data(), exr.beg, nr + 1 ); down( cols.data(), exr.cols, ne ); down( w.data(), exr.w, ne );
         const bool sym = kind != 0;
-        std::vector<double> a( 3 * SI( n ) * n, 0.0 ), b( 3 * SI( n ) * n, 0.0 );
+        std::vector<double> a( 3 * G.nn(), 0.0 ), b( 3 * G.nn(), 0.0 );
         for ( SI q = 0; q < nx; ++q ) {
             if ( hi[ q ] < 0 ) continue;
             const double v = sym ? hw[ q ] / 2 : hw[ q ];
-            auto add = [&]( int i, int j ) { a[ 3 * SI( i ) ] += v; a[ 3 * SI( i ) + 1 ] += v * ( j / n ); a[ 3 * SI( i ) + 2 ] += v * ( j % n ); };
+            auto add = [&]( int i, int j ) { a[ 3 * SI( i ) ] += v; a[ 3 * SI( i ) + 1 ] += v * ( j / G.nb ); a[ 3 * SI( i ) + 2 ] += v * ( j % G.nb ); };
             add( hi[ q ], hj[ q ] ); if ( sym ) add( hj[ q ], hi[ q ] );
         }
         bool sorted = true;
@@ -2467,7 +2563,7 @@ struct Solver {
             if ( r && rows[ r ] <= rows[ r - 1 ] ) sorted = false;
             for ( int e = beg[ r ]; e < beg[ r + 1 ]; ++e ) {
                 const int i = rows[ r ], j = cols[ e ];
-                b[ 3 * SI( i ) ] += w[ e ]; b[ 3 * SI( i ) + 1 ] += w[ e ] * ( j / n ); b[ 3 * SI( i ) + 2 ] += w[ e ] * ( j % n );
+                b[ 3 * SI( i ) ] += w[ e ]; b[ 3 * SI( i ) + 1 ] += w[ e ] * ( j / G.nb ); b[ 3 * SI( i ) + 2 ] += w[ e ] * ( j % G.nb );
             }
         }
         double dm = 0, am = 0;
@@ -2481,53 +2577,57 @@ struct Solver {
     TreeLayout tl;
 
     /// the preconditioner of the last diagram's H
-    void build_precond( int n ) {
-        const SI nn = SI( n ) * n;
-        tl = TreeLayout::of( n );
-        launch_kernel( queue, &conductances_kernel, blocks_for( nn ), BLOCK, 0, n, ( const double * ) W, d0, g, tb );
+    void build_precond( const Dims &G ) {
+        const SI nn = G.nn();
+        tl = TreeLayout::of( G.na, G.nb );
+        launch_kernel( queue, &conductances_kernel, blocks_for( nn ), BLOCK, 0, G, ( const double * ) W, d0, g, tb );
         if ( exr.nr )
-            launch_kernel( queue, &ex_conductances_kernel, blocks_for( exr.nr ), BLOCK, 0, n, exr, d0, g, tb );
+            launch_kernel( queue, &ex_conductances_kernel, blocks_for( exr.nr ), BLOCK, 0, G, exr, d0, g, tb );
         launch_kernel( queue, &inverse_kernel, blocks_for( nn ), BLOCK, 0, nn, ( const double * ) d0, id0 );
+        if ( ! tl.coarse() )                             // ( sides of 1 or 2: no coarser grid, Jacobi alone )
+            return;
         for ( double *t : { g, tb } ) {
-            for ( int la = 1; la <= tl.L; ++la )
-                launch_kernel( queue, &restrict_a_kernel, blocks_for( SI( n >> la ) * n ), BLOCK, 0, tl, t, la );
+            for ( int la = 1; la <= tl.La; ++la )
+                launch_kernel( queue, &restrict_a_kernel, blocks_for( SI( tl.sa[ la ] ) * G.nb ), BLOCK, 0, tl, t, la );
             launch_kernel( queue, &pyramid_kernel, int( tl.rows ), BLOCK, 0, tl, t, ( const double * ) nullptr );
         }
-        launch_kernel( queue, &scaling_kernel, blocks_for( tl.total() - tl.off[ 0 ][ 1 ] ), BLOCK, 0, tl, ( const double * ) g, ( const double * ) tb, Di );
+        launch_kernel( queue, &scaling_kernel, blocks_for( tl.total() - tl.first() ), BLOCK, 0, tl, ( const double * ) g, ( const double * ) tb, Di );
     }
 
     /// z += the coarse part of M r ( `g( 0, 0 )` holds r )
-    void apply_precond( int n ) {
-        for ( int la = 1; la <= tl.L; ++la )
-            launch_kernel( queue, &restrict_a_kernel, blocks_for( SI( n >> la ) * n ), BLOCK, 0, tl, g, la );
+    void apply_precond( const Dims &G ) {
+        if ( ! tl.coarse() )
+            return;
+        for ( int la = 1; la <= tl.La; ++la )
+            launch_kernel( queue, &restrict_a_kernel, blocks_for( SI( tl.sa[ la ] ) * G.nb ), BLOCK, 0, tl, g, la );
         launch_kernel( queue, &pyramid_kernel, int( tl.rows ), BLOCK, 0, tl, g, ( const double * ) Di );
         launch_kernel( queue, &prolong_b_kernel, int( tl.rows ), BLOCK, 0, tl, g );
-        for ( int la = tl.L; la >= 2; --la )
-            launch_kernel( queue, &prolong_a_kernel, blocks_for( SI( n >> ( la - 1 ) ) * n ), BLOCK, 0, tl, g, la );
-        launch_kernel( queue, &final_kernel, blocks_for( SI( n ) * n ), BLOCK, 0, tl, ( const double * ) g, z );
+        for ( int la = tl.La; la >= 2; --la )
+            launch_kernel( queue, &prolong_a_kernel, blocks_for( SI( tl.sa[ la - 1 ] ) * G.nb ), BLOCK, 0, tl, g, la );
+        launch_kernel( queue, &final_kernel, blocks_for( G.nn() ), BLOCK, 0, tl, ( const double * ) g, z );
     }
 
     /// PCG on `H x = b` ( `pcg_fused` ): the iterates at zero mean, stopped on `| r | <= rtol | b |`. Returns the iterations.
-    int pcg( int n, const double *b, double rtol, int maxit ) {
-        const SI nn = SI( n ) * n;
+    int pcg( const Dims &G, const double *b, double rtol, int maxit ) {
+        const SI nn = G.nn();
         Sum1 h1;
         red( nn, CgInitFn{ b, id0, x, r, z, p, g }, s1a );
         down( &h1, s1a, 1 );
         const double nb = std::sqrt( h1.s );
         if ( nb == 0 ) return 0;
-        apply_precond( n );
+        apply_precond( G );
         red( nn, CgPassCFn{ r, z }, s3 );
         launch_kernel( queue, &cg_beta_kernel, 1, 1, 0, cs, ( const Sum3 * ) s3, double( nn ), 1 );
         int it = 0;
         for ( ; it < maxit; ++it ) {
             launch_kernel( queue, &cg_direction_kernel, blocks_for( nn ), BLOCK, 0, nn, ( const CgScalars * ) cs, ( const double * ) z, p );
-            red( nn, MatvecFn{ n, W, p, q }, s1a );
+            red( nn, MatvecFn{ G, W, p, q }, s1a );
             if ( exr.nr ) red( exr.nr, MatvecExFn{ exr, p, q }, s1b );
             launch_kernel( queue, &cg_alpha_kernel, 1, 1, 0, cs, ( const Sum1 * ) s1a, ( const Sum1 * ) ( exr.nr ? s1b : nullptr ) );
             red( nn, CgUpdateFn{ cs, p, q, id0, x, r, z, g }, s1a );
             down( &h1, s1a, 1 );
             if ( std::sqrt( h1.s ) <= rtol * nb ) { ++it; break; }
-            apply_precond( n );
+            apply_precond( G );
             red( nn, CgPassCFn{ r, z }, s3 );
             launch_kernel( queue, &cg_beta_kernel, 1, 1, 0, cs, ( const Sum3 * ) s3, double( nn ), 0 );
         }
@@ -2535,18 +2635,18 @@ struct Solver {
     }
 
     // ---- Newton ----------------------------------------------------------------------------------------------------
-    Err err_of( SI nn, const double *t ) {
+    Err err_of( SI nn, const double *t, bool log = false ) {
         Err e;
-        red( nn, ErrFn{ mass, t }, err );
+        red( nn, ErrFn{ mass, t, log }, err );
         down( &e, err, 1 );
-        e.l2 = std::sqrt( e.l2 );
+        e.log = log;
         return e;
     }
 
     /// THE CELLS THAT A START OR A STEP LEFT ( NEARLY ) EMPTY ( `newton::repair` of the CPU ): each one searches its own psi, one
     /// diagram per round ( the state in the CG's vectors, free between two solves ). On return the diagram is that of `ps`
-    bool repair( int n, double *ps, Stats &st ) {
-        const SI nn = SI( n ) * n;
+    bool repair( const Dims &G, double *ps, Stats &st ) {
+        const SI nn = G.nn();
         red( nn, SmallFn{ mass, target }, s1a );
         Sum1 small;
         down( &small, s1a, 1 );
@@ -2561,7 +2661,7 @@ struct Solver {
             down( &moved, s1a, 1 );
             if ( moved.s == 0 )
                 break;
-            if ( ! run( n, ps ) ) return false;
+            if ( ! run( G, ps ) ) return false;
             ++st.nb_diag;
             if ( exhausted )
                 break;
@@ -2572,9 +2672,10 @@ struct Solver {
     /// THE LIMIT OF THE STEP ( `newton::tau_limit` of the CPU, `sdotplan/Bounds.h` ): the trial at `tau` left cells under the floor.
     /// Each one, its edges frozen as in the accepted diagram ( put back for that ), bisected on `tau`: `res` the largest `tau` that
     /// keeps them all above the floor, 0 when they do not fall with their edges frozen. An edge may still appear before: the trial checks
-    bool tau_limit( int n, double tau, double eps0, double &res ) {
-        const SI nn = SI( n ) * n;
-        res = 0;
+    /// ( `res = -1`: none of them falls at `tau` )
+    bool crossing( const Dims &G, double tau, double eps0, double &res ) {
+        const SI nn = G.nn();
+        res = -1;
         zero_fill( queue, cnt, sizeof( Counts ) );
         if ( ! grow_bad( std::max<SI>( nnf / 32, 1024 ) ) ) return false;
         // ( as many as the room: a step that empties more cells than that is left to the damping alone )
@@ -2582,23 +2683,23 @@ struct Solver {
         Sum1 nbs;
         down( &nbs, s1a, 1 );
         const SI nb = SI( nbs.s );
-        if ( nb > bad_cap )
+        if ( nb > bad_cap || nb == 0 )
             return true;
         launch_kernel( queue, &under_floor_kernel, blocks_for( nn ), BLOCK, 0, nn, ( const double * ) mass, eps0, bad, cnt );
-        if ( ! run( n, psi, false ) ) return false;
+        if ( ! run( G, psi, false ) ) return false;
         if ( exhausted )
             return true;
         if ( zones )
-            launch_kernel( queue, &zones_frozen_faces_kernel, blocks_for( nb ), BLOCK, 0, n, psi, ( const double * ) pmax, eo, rb, ( const unsigned char * ) lvl,
+            launch_kernel( queue, &zones_frozen_faces_kernel, blocks_for( nb ), BLOCK, 0, G, psi, ( const double * ) pmax, eo, rb, ( const unsigned char * ) lvl,
                            ( const int * ) bad, nb, faces, nfaces, active );
         else
-            launch_kernel( queue, &frozen_faces_kernel, blocks_for( nb ), BLOCK, 0, n, ( const int * ) bad, nb, ( const unsigned char * ) flag1, ( const unsigned char * ) flag2,
+            launch_kernel( queue, &frozen_faces_kernel, blocks_for( nb ), BLOCK, 0, G, ( const int * ) bad, nb, ( const unsigned char * ) flag1, ( const unsigned char * ) flag2,
                            ( const signed char * ) ow1, ( const int * ) pos2, ( const int * ) expos, p2, ep, faces, nfaces, active );
         auto falling = [&]( double s ) {
             zero_fill( queue, cnt, sizeof( Counts ) );
             with_density( [&]( const auto &dens ) {
                 using Dn = std::decay_t<decltype( dens )>;
-                launch_kernel( queue, &frozen_mass_kernel<Dn>, blocks_for( nb ), BLOCK, 0, n, dens, ( const int * ) bad, nb, ( const int * ) faces, ( const int * ) nfaces,
+                launch_kernel( queue, &frozen_mass_kernel<Dn>, blocks_for( nb ), BLOCK, 0, G, dens, ( const int * ) bad, nb, ( const int * ) faces, ( const int * ) nfaces,
                                ( const double * ) psi, ( const double * ) x, s, eps0, ( const unsigned char * ) active, below, cnt );
             } );
             down( &hc, cnt, 1 );
@@ -2616,15 +2717,41 @@ struct Solver {
         res = lo;
         return true;
     }
+    bool tau_limit( const Dims &G, double tau, double eps0, double &res ) {
+        if ( ! crossing( G, tau, eps0, res ) ) return false;
+        res = std::max( res, 0.0 );
+        return true;
+    }
+    /// `alpha*` along `x` from `psi` ( the diagram of `psi` there ): every cell, frozen ( `AlphaGridFn` ); `tau` when none falls
+    bool alpha_star( const Dims &G, double tau, double eps0, double &res ) {
+        const SI nn = G.nn();
+        with_density( [&]( const auto &dens ) {
+            using Dn = std::decay_t<decltype( dens )>;
+            red( nn, AlphaGridFn<Dn>{ G, dens, psi, x, tau, eps0, zones, pmax, eo, rb, lvl, flag1, flag2, ow1, pos2, expos, p2, ep }, mn );
+        } );
+        Min1 h;
+        down( &h, mn, 1 );
+        res = h.m < tau ? h.m : tau;
+        return true;
+    }
+    double dual_slope( SI nn ) {
+        red( nn, DualSlopeFn{ target, mass, x }, s1b );
+        Sum1 h;
+        down( &h, s1b, 1 );
+        return h.s;
+    }
 
     /// DAMPED NEWTON on level n ( `GridNewton2D.h::newton` ): `target` the masses in index units, `psi` the start and the solution.
     /// `domain`: what the domain holds, from the coarsest level ( a start interpolated across very sharp masses can have cells that a
     /// far seed should cut and that the certificates of the rings let through )
-    void newton( int n, double tol_rel, double tol_abs, double S, const Options &o, Stats &st, double domain = 0 ) {
-        const SI nn = SI( n ) * n;
+    void newton( const Dims &G, double tol_rel, double tol_abs, double S, const Options &o, Stats &st, double domain = 0, bool repair_start = true,
+                 bool at_psi = false ) {
+        const SI nn = G.nn();
         auto done = [&]( const Err &e ) { return e.rel <= tol_rel || e.abs <= tol_abs * S; };
-        if ( ! run( n, psi ) ) { st.failed = true; return; }
-        ++st.nb_diag;
+        if ( ! at_psi ) {                                // ( `at_psi`: the caller has just run the diagram of `psi` )
+            if ( ! run( G, psi ) ) { st.failed = true; return; }
+            ++st.nb_diag;
+        }
         // the targets scaled to what the domain holds ( a density with mass outside of it ), as `sdotplan/Solve.h` does
         {
             Sum2 h2;
@@ -2643,84 +2770,117 @@ struct Solver {
             down( &h1, mn, 1 );
             min_t = h1.m;
         }
-        if ( e.mmin < sp::WarmRepair::LO * min_t ) {
-            if ( ! repair( n, psi, st ) ) { st.failed = true; return; }
+        if ( repair_start && e.mmin < sp::WarmRepair::LO * min_t ) {
+            if ( ! repair( G, psi, st ) ) { st.failed = true; return; }
             e = err_of( nn, target );
             if ( ! ( e.mmin > 0 ) ) {                    // ( too many cells, or a search that failed: the last resort is the Voronoi )
                 zero_fill( queue, psi, SI( sizeof( double ) ) * nn );
-                if ( ! run( n, psi ) ) { st.failed = true; return; }
+                if ( ! run( G, psi ) ) { st.failed = true; return; }
                 ++st.nb_diag;
                 e = err_of( nn, target );
             }
         }
         const double eps0 = 0.5 * std::min( e.mmin, sp::WarmRepair::LO * min_t );
         bool stuck = false;
+        // the residual of each iteration ( `sdotplan/NewtonRules.h` ), the first `tau` of each ( `grid/GridSteps.h` )
+        namespace gs = sdot::grid;
+        sp::ResidualRule rule( o.robust & gs::R_LOG ? o.residual : gs::RES_LIN, gs::NO_START_PHASE, sp::CRUSH_RESIDUAL );
+        gs::GridStep step;
+        step.kind = o.step;
+        step.first.on = o.robust & gs::R_STEP;
         for ( int it = 1; it <= o.max_iter && ! done( e ) && ! exhausted; ++it ) {
+            const int res = rule.choose( e.rel, e.xmin );
+            if ( res == gs::RES_LOG && ! e.log ) e = err_of( nn, target, true );
+            const double nr = e.merit( res );
             const double tl0 = grid_now();
-            build_precond( n );
-            red( nn, RhsFn{ target, mass, rhs }, s1b );
+            build_precond( G );
+            red( nn, RhsFn{ target, mass, rhs, res, e.c() }, s1b );
             launch_kernel( queue, &sub_mean_kernel, blocks_for( nn ), BLOCK, 0, nn, rhs, ( const Sum1 * ) s1b );
-            st.lin_nb_iter += pcg( n, rhs, o.cg_rtol, 20000 );
+            st.lin_nb_iter += pcg( G, rhs, o.cg_rtol, 20000 );
             st.t_lin += grid_now() - tl0;
-            // the damping
-            double tau = 1, tau_min = 1e-6;
+            // the damping ( `grid/GridSteps.h::GridStep` ): each refused trial says where the next one goes
+            double tau_min = 1e-6, alpha = -1;
+            if ( step.wants_alpha( e.xmin ) ) {
+                if ( ! alpha_star( G, step.first.first(), eps0, alpha ) ) { st.failed = true; return; }
+                ++st.nb_alpha;
+            }
+            double tau = step.first_trial( alpha, tau_min );
+            const double g0 = step.dual() ? dual_slope( nn ) : 0.0;
             int limit_rounds = 0;
+            bool redo = false, floor_met = false;
             while ( true ) {
                 launch_kernel( queue, &axpy_kernel, blocks_for( nn ), BLOCK, 0, nn, ( const double * ) psi, tau, ( const double * ) x, trial );
-                if ( ! run( n, trial ) ) { st.failed = true; return; }
+                if ( ! run( G, trial ) ) { st.failed = true; return; }
                 ++st.nb_diag;
-                Err e2 = err_of( nn, target );
-                if ( ! exhausted && e2.mmin <= eps0 && limit_rounds < 8 ) {
-                    ++limit_rounds;
-                    double al;
-                    if ( ! tau_limit( n, tau, eps0, al ) ) { st.failed = true; return; }
-                    if ( al > 0 ) {
-                        tau = 0.9 * al;
-                        tau_min = std::min( tau_min, tau / 64 );
-                    } else
-                        limit_rounds = 8;                // ( no limit: back on the trial and the damping alone )
-                    continue;
-                }
-                // ( a trial whose cells outgrow the exact path is rejected like one that empties a cell )
-                if ( ! exhausted && e2.l2 <= ( 1 - tau / 2 ) * e.l2 ) {
-                    if ( e2.mmin <= eps0 ) {
-                        if ( ! repair( n, trial, st ) ) { st.failed = true; return; }
-                        e2 = err_of( nn, target );
+                Err e2 = err_of( nn, target, res == gs::RES_LOG );
+                const double g1 = step.dual() ? dual_slope( nn ) : 0.0;
+                double t_floor = 1e300;
+                if ( ! exhausted && e2.mmin <= eps0 ) {
+                    floor_met = true;
+                    if ( step.exact_floor() && limit_rounds < 8 ) {
+                        ++limit_rounds;
+                        double al;
+                        if ( ! tau_limit( G, tau, eps0, al ) ) { st.failed = true; return; }
+                        if ( ! ( al > 0 ) ) {
+                            limit_rounds = 8;            // ( no limit: the damping alone -- on the trial again when its merit may let the repair take it )
+                            if ( ! exhausted && e2.merit( res ) <= ( 1 - tau / 2 ) * nr )
+                                continue;
+                        } else
+                            t_floor = al;
                     }
-                    if ( ! exhausted && e2.mmin > eps0 && e2.l2 <= ( 1 - tau / 2 ) * e.l2 ) { e = e2; break; }
                 }
-                tau /= 2;
+                // ( a trial whose cells outgrow the exact path is rejected like one that empties a cell; TRIALS: the floor refuses )
+                const bool floor_refused = t_floor < 1e300 || ( ! step.exact_floor() && e2.mmin <= eps0 );
+                if ( ! floor_refused && ! exhausted && e2.merit( res ) <= ( 1 - tau / 2 ) * nr ) {
+                    if ( e2.mmin <= eps0 ) {
+                        if ( ! repair( G, trial, st ) ) { st.failed = true; return; }
+                        e2 = err_of( nn, target, res == gs::RES_LOG );
+                    }
+                    if ( ! exhausted && e2.mmin > eps0 && e2.merit( res ) <= ( 1 - tau / 2 ) * nr ) { e = e2; break; }
+                }
+                const double tn = step.next( tau, t_floor, g0, g1 );
+                if ( t_floor < 1e300 ) tau_min = std::min( tau_min, tn / 64 );
+                tau = tn;
                 ++st.nb_backtracks;
-                if ( tau < tau_min ) { stuck = true; break; }
+                if ( tau < tau_min ) {
+                    // ( a refused step of the log residual: the iteration again in LIN, `ResidualRule` )
+                    if ( res == gs::RES_LOG ) { rule.refused( e.xmin ); redo = true; }
+                    else stuck = true;
+                    break;
+                }
             }
             // ( no step: the last accepted weights stay, with their outputs )
-            if ( stuck ) {
-                if ( ! run( n, psi ) ) { st.failed = true; return; }
+            if ( stuck || redo ) {
+                if ( ! run( G, psi ) ) { st.failed = true; return; }
                 ++st.nb_diag;
+                if ( redo ) { e = err_of( nn, target ); --it; continue; }
                 break;
             }
+            step.accepted( tau, floor_met );
+            st.nb_log_iter += res == gs::RES_LOG;
             std::swap( psi, trial );
             ++st.nb_iter;
         }
         st.residual = e.abs / S;
+        st.residual_rel = e.rel;
         st.exhausted = st.exhausted || exhausted;
-        st.status = exhausted || stuck ? 6 : done( e ) ? 1 : 2;
+        st.status = sdot::grid::level_status( done( e ), stuck, exhausted, st.residual, st.residual_rel, tol_abs, tol_rel );
     }
 
     /// the moments of the last diagram ( level n ) into `dx` ( bx ), `rhs` ( by ), `trial` ( m2 )
-    void moments( int n ) {
-        const SI nn = SI( n ) * n;
+    void moments( const Dims &G ) {
+        const SI nn = G.nn();
         with_density( [&]( const auto &dens ) {
             using Dn = std::decay_t<decltype( dens )>;
             if ( zones ) {
-                launch_kernel( queue, &zones_moments_kernel<Dn>, blocks_for( nn ), BLOCK, 0, n, dens, ( const double * ) psi, ( const double * ) pmax, eo, rb,
+                launch_kernel( queue, &zones_moments_kernel<Dn>, blocks_for( nn ), BLOCK, 0, G, dens, ( const double * ) psi, ( const double * ) pmax, eo, rb,
                                ( const unsigned char * ) lvl, dx, rhs, trial );
                 return;
             }
-            launch_kernel( queue, &moments1_kernel<Dn>, blocks_for( nn ), BLOCK, 0, n, dens, ( const double * ) vx1, ( const double * ) vy1,
+            launch_kernel( queue, &moments1_kernel<Dn>, blocks_for( nn ), BLOCK, 0, G, dens, ( const double * ) vx1, ( const double * ) vy1,
                            ( const signed char * ) ow1, ( const unsigned char * ) flag1, dx, rhs, trial );
             if ( n1 )
-                launch_kernel( queue, &moments_flagged_kernel<Dn>, blocks_for( n1 ), BLOCK, 0, n, dens, ( const int * ) list1, n1, ( const unsigned char * ) flag2,
+                launch_kernel( queue, &moments_flagged_kernel<Dn>, blocks_for( n1 ), BLOCK, 0, G, dens, ( const int * ) list1, n1, ( const unsigned char * ) flag2,
                                ( const int * ) pos2, ( const int * ) expos, p2, ep, dx, rhs, trial );
         } );
     }
@@ -2728,17 +2888,25 @@ struct Solver {
 };
 
 /// THE SOLVE ( `GridNewton2D.h::solve` ): `nu` the masses of the diracs ( C order ), `w0` a start ( physical weights ) or none,
-/// the outputs physical. Returns the stats.
+/// the outputs physical. Returns the stats. The width continuation as the CPU's ( `grid/GridSteps.h::width_continuation`, on the
+/// finest level ): an image whose Voronoi leaves a cell under `conv_threshold`, a warm start that does the same on more cells than the
+/// repair takes, a finest level that failed ( from its start, the better of the two kept ).
 template<class Alloc,class TFN,class TFW,class TFP,class TFO>
-Stats solve( const CudaQueue &queue, Alloc &allocator, int N, double ox, double oy, double h, const DensityIn &din, Strided<TFP,1> prm,
+Stats solve( const CudaQueue &queue, Alloc &allocator, int Na, int Nb, double ox, double oy, double h, const DensityIn &din, Strided<TFP,1> prm,
              Strided<TFN,1> nu_in, Strided<TFW,1> w0_in, bool has_w0, const Options &o,
              StridedOut<TFO,1> weights, StridedOut<TFO,1> masses, StridedOut<TFO,2> bary, TFO *cost ) {
+    namespace gs = sdot::grid;
     Stats st;
     const double t0 = grid_now();
-    Solver<Alloc> sv( queue, allocator, N );
+    Solver<Alloc> sv( queue, allocator, Na, Nb );
     sv.zones = o.zones;
-    const int n0 = has_w0 ? N : std::min( std::max( o.n0, 32 ), N );
-    if ( ! sv.prepare( n0, din ) ) { st.failed = true; return st; }
+    // THE LEVELS: level l has ceil( Na / 2^l ) x ceil( Nb / 2^l ) cells of side 2^l h over the same box ( `Dims` ), down to a
+    // longest side of n0 or under
+    const int Nm = std::max( Na, Nb ), n0r = has_w0 ? Nm : std::min( std::max( o.n0, 32 ), Nm );
+    std::vector<Dims> lv{ Dims::level( Na, Nb, 0 ) };
+    while ( std::max( lv.back().na, lv.back().nb ) > n0r && int( lv.size() ) < 30 ) lv.push_back( Dims::level( Na, Nb, int( lv.size() ) ) );
+    const double Sh2 = double( Na ) * Nb * h * h;        // ( the area of the box, physical )
+    if ( ! sv.prepare( lv, din ) ) { st.failed = true; return st; }
     auto trace = [&]( const char *what ) {
         if ( ! o.trace ) return;
         cuda_check( cudaStreamSynchronize( queue.stream ), "sync ( trace )" );
@@ -2746,7 +2914,7 @@ Stats solve( const CudaQueue &queue, Alloc &allocator, int N, double ox, double 
         std::fflush( stdout );
     };
     trace( "buffers" );
-    const SI nnf = SI( N ) * N;
+    const SI nnf = SI( Na ) * Nb;
     // the masses of each level: sums over the blocks of the finest ( normalized to 1 ), coarsest last
     const std::vector<double *> &nus = sv.nus;
     {
@@ -2756,67 +2924,158 @@ Stats solve( const CudaQueue &queue, Alloc &allocator, int N, double ox, double 
         sv.red( nnf, SumOf{ f }, sv.s1a );
         sv.down( &h1, sv.s1a, 1 );
         launch_kernel( queue, &scale_kernel, blocks_for( nnf ), BLOCK, 0, nnf, ( const double * ) f, 1 / h1.s, f );
-        for ( int n = N, l = 0; n > n0; n /= 2, ++l )
-            launch_kernel( queue, &coarsen_kernel, blocks_for( SI( n / 2 ) * ( n / 2 ) ), BLOCK, 0, n, ( const double * ) nus[ l ], nus[ l + 1 ] );
+        for ( size_t l = 0; l + 1 < lv.size(); ++l )
+            launch_kernel( queue, &coarsen_kernel, blocks_for( lv[ l + 1 ].nn() ), BLOCK, 0, lv[ l ], ( const double * ) nus[ l ], nus[ l + 1 ] );
     }
     trace( "masses of the levels" );
-    if ( has_w0 )
-        launch_kernel( queue, &read_input<TFW>, blocks_for( nnf ), BLOCK, 0, nnf, w0_in, 1 / ( h * h ), sv.psi );
-    else
-        zero_fill( queue, sv.psi, SI( sizeof( double ) ) * n0 * n0 );
-    auto density = [&]( int n, double hl, double blur ) {
-        if ( din.kind == 1 ) return sv.image_level( din, prm, n, ox, oy, hl );
-        if ( din.kind == 2 ) return sv.gauss_level( din, n, ox, oy, hl, blur );
-        if ( din.kind == 3 ) return sv.image1_level( din, prm, n, ox, oy, hl );
+    auto density = [&]( double hl, double blur ) {
+        if ( din.kind == 1 ) return sv.image_level( din, prm, Sh2, ox, oy, hl, blur );
+        if ( din.kind == 2 ) return sv.gauss_level( din, Sh2, ox, oy, hl, blur );
+        if ( din.kind == 3 ) return sv.image1_level( din, prm, Sh2, ox, oy, hl, blur );
         sv.kind = 0;
         return true;
     };
     auto add = [&]( const Stats &sl ) {
         st.nb_iter += sl.nb_iter; st.nb_diag += sl.nb_diag; st.nb_backtracks += sl.nb_backtracks; st.lin_nb_iter += sl.lin_nb_iter;
-        st.t_lin += sl.t_lin; ++st.nb_levels;
+        st.nb_log_iter += sl.nb_log_iter; st.nb_alpha += sl.nb_alpha; st.t_lin += sl.t_lin; ++st.nb_levels;
         if ( st.residual0 < 0 ) st.residual0 = sl.residual0;
         st.failed = st.failed || sl.failed;
+        st.exhausted = st.exhausted || sl.exhausted;
     };
+    auto level_of = [&]( int l, double blur ) {          // ( the density of level `l` at the width `blur`, its targets in index units )
+        const Dims &G = lv[ l ];
+        if ( ! density( h * double( 1 << l ), blur ) ) { st.failed = true; return false; }
+        launch_kernel( queue, &scale_kernel, blocks_for( G.nn() ), BLOCK, 0, G.nn(), ( const double * ) nus[ l ], G.ha * G.hb, sv.target );
+        return true;
+    };
+    // the smallest ratio mass / target ( the targets scaled to what the domain holds ) of `sv.psi` on level `l` at the width `b`;
+    // `nlo`: the cells under `WarmRepair::LO` of their targets
+    struct Ratio { double r = 0, nlo = 0; };
+    auto ratio_at = [&]( int l, double b ) {
+        Ratio r;
+        const Dims &G = lv[ l ];
+        if ( st.failed || ! level_of( l, b ) || ! sv.run( G, sv.psi ) ) { st.failed = true; return r; }
+        ++st.nb_diag;
+        Sum2 h2;
+        sv.red( G.nn(), Sum2Fn{ sv.mass, sv.target }, sv.s2 );
+        sv.down( &h2, sv.s2, 1 );
+        const Err e = sv.err_of( G.nn(), sv.target );
+        Sum1 small;
+        sv.red( G.nn(), SmallFn{ sv.mass, sv.target }, sv.s1a );
+        sv.down( &small, sv.s1a, 1 );
+        r.r = h2.s0 > 0 ? e.xmin * h2.s1 / h2.s0 : 0.0;
+        r.nlo = small.s;
+        return r;
+    };
+    // THE WIDTH CONTINUATION OF A LEVEL from `sv.psi`, at the tolerances of the finest level ( the weights kept on the host when a
+    // width is tried: the pool of the card has no vector to spare )
+    auto run_blur = [&]( int l ) {
+        const Dims &G = lv[ l ];
+        const double S = G.ha * G.hb;
+        std::vector<double> keep( G.nn() );
+        gs::width_continuation( h * Nm, Solver<Alloc>::blur_min( din ), o.conv_threshold,
+            [&]( double b ) { return ratio_at( l, b ).r; },
+            [&]( double b ) {
+                if ( st.failed || ! level_of( l, b ) ) return false;
+                Stats sl;
+                sv.newton( G, o.tol_rel, o.tol_abs, S, o, sl, 0.0, false );
+                add( sl );
+                if ( o.trace ) std::printf( "  grid card: continuation b %.4e: status %d, %d steps\n", b, sl.status, sl.nb_iter );
+                return sl.status == gs::ST_CONVERGED && ! sl.failed;
+            },
+            [&] { sv.down( keep.data(), ( const double * ) sv.psi, G.nn() ); },
+            [&] { sv.upload( sv.psi, keep.data(), G.nn() ); } );
+    };
+    const bool can_blur = din.kind != 0 && o.conv_threshold > 0;
+    bool blur_cont = false;
+    bool at_psi = false;
+    if ( has_w0 ) {
+        launch_kernel( queue, &read_input<TFW>, blocks_for( nnf ), BLOCK, 0, nnf, w0_in, 1 / ( h * h ), sv.psi );
+        // ( a warm start that leaves cells under `conv_threshold`, more than the repair takes: the width continuation from it; else
+        //   Newton starts from this diagram, `at_psi` )
+        if ( can_blur && ( o.robust & gs::R_WARM ) ) {
+            const Ratio r = ratio_at( 0, 0.0 );
+            blur_cont = r.r < o.conv_threshold && ! sp::WarmRepair::worth( r.nlo, double( nnf ) );
+            at_psi = ! blur_cont && ! st.failed;
+        }
+    } else {
+        // ( an image whose Voronoi leaves a cell under `conv_threshold` of its target: the width continuation on the finest level alone
+        //   -- the levels refined from a coarse solution stall on the jumps as the Voronoi does )
+        if ( can_blur && din.kind != 2 && ( o.robust & gs::R_CARD_IMAGE ) ) {
+            zero_fill( queue, sv.psi, SI( sizeof( double ) ) * nnf );
+            blur_cont = ratio_at( 0, 0.0 ).r < o.conv_threshold;
+            if ( blur_cont ) lv.erase( lv.begin() + 1, lv.end() );
+        }
+        zero_fill( queue, sv.psi, SI( sizeof( double ) ) * lv.back().nn() );
+    }
+    const Dims G0 = lv.back();                           // ( the coarsest level )
     // THE WIDTH CONTINUATION ( gaussians, no start given ): on the coarsest level, the density widened by `b` ( from half the grid
     // down by halves ), then the density itself
     if ( din.kind == 2 && ! has_w0 ) {
-        double smin = din.g[ 2 ];
-        for ( size_t q = 0; q < din.g.size() / 4; ++q ) smin = std::min( smin, din.g[ 4 * q + 2 ] );
-        const double hl = h * N / n0, S = double( n0 ) * n0;
-        for ( double b = h * N / 2; b > smin / 4; b /= 2 ) {
-            if ( ! density( n0, hl, b ) ) { st.failed = true; break; }
-            launch_kernel( queue, &scale_kernel, blocks_for( SI( n0 ) * n0 ), BLOCK, 0, SI( n0 ) * n0, ( const double * ) nus.back(), S, sv.target );
+        const double smin = 4 * Solver<Alloc>::blur_min( din );
+        const double hl = h * double( 1 << ( lv.size() - 1 ) ), S = G0.ha * G0.hb;
+        for ( double b = h * Nm / 2; b > smin / 4; b /= 2 ) {
+            if ( ! density( hl, b ) ) { st.failed = true; break; }
+            launch_kernel( queue, &scale_kernel, blocks_for( G0.nn() ), BLOCK, 0, G0.nn(), ( const double * ) nus[ lv.size() - 1 ], S, sv.target );
             Stats sl;
-            sv.newton( n0, std::max( o.tol_rel, o.ctol ), 0.0, S, o, sl );
+            sv.newton( G0, std::max( o.tol_rel, o.ctol ), 0.0, S, o, sl );
             add( sl );
             trace( "width continuation stage" );
             if ( sl.failed ) break;
         }
     }
+    if ( blur_cont && ! st.failed )
+        run_blur( int( lv.size() ) - 1 );
+    const bool can_fallback = can_blur && ( o.robust & gs::R_FALLBACK );
     double domain = 0;                                   // ( what the domain holds, from the coarsest level )
-    for ( int n = n0, l = int( nus.size() ) - 1; n <= N && ! st.failed; n *= 2, --l ) {
-        if ( n > n0 ) {
-            launch_kernel( queue, &refine_kernel, blocks_for( SI( n ) * n ), BLOCK, 0, n / 2, ( const double * ) sv.psi, sv.trial );
+    for ( int l = int( lv.size() ) - 1; l >= 0 && ! st.failed; --l ) {
+        const Dims &G = lv[ l ];
+        if ( l + 1 < int( lv.size() ) ) {
+            launch_kernel( queue, &refine_kernel, blocks_for( G.nn() ), BLOCK, 0, lv[ l + 1 ], ( const double * ) sv.psi, G, sv.trial );
             std::swap( sv.psi, sv.trial );
         }
-        const double S = double( n ) * n, hl = h * N / n;
-        if ( ! density( n, hl, 0.0 ) ) { st.failed = true; break; }
-        launch_kernel( queue, &scale_kernel, blocks_for( SI( n ) * n ), BLOCK, 0, SI( n ) * n, ( const double * ) nus[ l ], S, sv.target );
+        const double S = G.ha * G.hb;
+        if ( ! at_psi && ! level_of( l, 0.0 ) ) break;  // ( `at_psi`: the warm start's diagram is that of this level, its targets there )
         Stats sl;
-        const bool fine = n == N;
-        sv.newton( n, fine ? o.tol_rel : std::max( o.tol_rel, o.ctol ), fine ? o.tol_abs : 0.0, S, o, sl, domain );
+        const bool fine = l == 0;
+        const double domain_in = domain;
+        std::vector<double> start;
+        if ( fine && can_fallback ) { start.resize( G.nn() ); sv.down( start.data(), ( const double * ) sv.psi, G.nn() ); }
+        sv.newton( G, fine ? o.tol_rel : std::max( o.tol_rel, o.ctol ), fine ? o.tol_abs : 0.0, S, o, sl, domain_in, ! blur_cont, at_psi );
+        at_psi = false;
         domain = sl.domain_mass;
         add( sl );
-        if ( o.trace ) { char w[ 64 ]; std::snprintf( w, 64, "level %d ( %d its )", n, sl.nb_iter ); trace( w ); }
-        st.exhausted = st.exhausted || sl.exhausted;
+        if ( o.trace ) { char w[ 64 ]; std::snprintf( w, 64, "level %d x %d ( %d its )", G.na, G.nb, sl.nb_iter ); trace( w ); }
         if ( sl.failed ) break;
         if ( ! fine ) continue;                          // ( a level that failed still gives a start )
+        // THE FALLBACK: a finest level stuck far from its tolerance, out of iterations or of rings, solved again by the width
+        // continuation from its start; the better of the two kept
+        if ( can_fallback && gs::level_failed( sl.status, sl.residual, sl.residual_rel, o.tol_abs, o.tol_rel ) ) {
+            if ( o.trace ) std::printf( "  grid card: fallback, status %d, residual %.3e ( rel %.3e )\n", sl.status, sl.residual, sl.residual_rel );
+            std::vector<double> best( G.nn() );
+            sv.down( best.data(), ( const double * ) sv.psi, G.nn() );
+            ++st.nb_fallbacks;
+            sv.upload( sv.psi, start.data(), G.nn() );
+            run_blur( 0 );
+            if ( st.failed || ! level_of( 0, 0.0 ) ) break;
+            Stats s2;
+            sv.newton( G, o.tol_rel, o.tol_abs, S, o, s2, domain_in, false );
+            add( s2 );
+            if ( st.failed ) break;
+            if ( s2.status == gs::ST_CONVERGED || s2.residual < sl.residual ) sl = s2;
+            else {
+                sv.upload( sv.psi, best.data(), G.nn() );
+                if ( ! sv.run( G, sv.psi ) ) { st.failed = true; break; }
+                ++st.nb_diag;
+            }
+        }
         st.status = sl.status;
         st.residual = sl.residual;
+        st.residual_rel = sl.residual_rel;
         st.domain_mass = sl.domain_mass;
         // the outputs, physical
-        sv.moments( N );
-        launch_kernel( queue, &outputs_kernel<TFO>, blocks_for( nnf ), BLOCK, 0, N, ox, oy, h, S, ( const double * ) sv.psi, ( const double * ) sv.mass,
+        sv.moments( G );
+        launch_kernel( queue, &outputs_kernel<TFO>, blocks_for( nnf ), BLOCK, 0, G, ox, oy, h, S, ( const double * ) sv.psi, ( const double * ) sv.mass,
                        ( const double * ) sv.dx, ( const double * ) sv.rhs, ( const double * ) sv.trial, weights, masses, bary, sv.q );
         sv.red( nnf, SumOf{ sv.q }, sv.s1a );
         launch_kernel( queue, &write_sum<TFO>, 1, 1, 0, ( const Sum1 * ) sv.s1a, cost );
@@ -2826,6 +3085,7 @@ Stats solve( const CudaQueue &queue, Alloc &allocator, int N, double ox, double 
     if ( st.failed ) st.status = 6;
     cuda_check( cudaStreamSynchronize( queue.stream ), "sync ( grid solver )" );
     st.t_total = grid_now() - t0;
+    if ( o.trace ) std::printf( "  grid card: status %d, %d steps ( %d in log ), %d diagrams, %d fallbacks\n", st.status, st.nb_iter, st.nb_log_iter, st.nb_diag, st.nb_fallbacks );
     return st;
 }
 
@@ -2839,7 +3099,8 @@ void solve_call( const CudaQueue &queue, Alloc &allocator, const auto &nu, const
                         "`gpu/GridNewton2D.cuh` ). Solve a smaller grid, give XLA more of the card ( XLA_PYTHON_CLIENT_MEM_FRACTION ), or solve "
                         "on the CPU ( LOOM_DEVICE=cpu )";
     // the options ( `SdotPlanNd._build_grid_card` ): N, ox, oy, h, tol_abs, tol_rel, ctol, n0, max_iter, cg_rtol, has_w0, kind, the
-    // image's x0, y0, hx, hy, nx, ny, trace
+    // image's x0, y0, hx, hy, nx, ny, trace, Nb ( the grid is N x Nb; N x N without it ), then ( experiment ) zones, then conv_threshold,
+    // residual, robust, step ( `grid/GridSteps.h` )
     const SI no = SI( opts_in.shape( 0 ) ), np = SI( dens_prm.shape( 0 ) );
     std::vector<double> op( no );
     {
@@ -2849,11 +3110,13 @@ void solve_call( const CudaQueue &queue, Alloc &allocator, const auto &nu, const
         launch_kernel( queue, &read_input<TO>, 1, BLOCK, 0, no, strided( opts_in ), 1.0, tmp );
         read_back( queue, op.data(), ( const double * ) tmp, no );
     }
-    const int N = int( op[ 0 ] );
+    const int N = int( op[ 0 ] ), Nb = no > 19 ? int( op[ 19 ] ) : N;
     Options o;
     o.trace = no > 18 && op[ 18 ] != 0;
-    o.zones = no <= 19 || op[ 19 ] != 0;
+    o.zones = no <= 20 || op[ 20 ] != 0;
     o.tol_abs = op[ 4 ]; o.tol_rel = op[ 5 ]; o.ctol = op[ 6 ]; o.n0 = int( op[ 7 ] ); o.max_iter = int( op[ 8 ] ); o.cg_rtol = op[ 9 ];
+    if ( no > 23 ) { o.conv_threshold = op[ 21 ]; o.residual = int( op[ 22 ] ); o.robust = int( op[ 23 ] ); }
+    if ( no > 24 ) o.step = int( op[ 24 ] );
     DensityIn din;
     din.kind = int( op[ 11 ] );
     if ( din.kind == 1 ) {
@@ -2882,7 +3145,7 @@ void solve_call( const CudaQueue &queue, Alloc &allocator, const auto &nu, const
         read_back( queue, h.data(), ( const double * ) tmp, np );
         din.g.assign( h.begin() + 1, h.begin() + 1 + 4 * SI( h[ 0 ] ) );   // ( `prm`: k, then cx, cy, sigma, mass for each )
     }
-    const Stats st = solve( queue, allocator, N, op[ 1 ], op[ 2 ], op[ 3 ], din, strided( dens_prm ), strided( nu ), strided( w0 ), op[ 10 ] != 0, o,
+    const Stats st = solve( queue, allocator, N, Nb, op[ 1 ], op[ 2 ], op[ 3 ], din, strided( dens_prm ), strided( nu ), strided( w0 ), op[ 10 ] != 0, o,
                             strided_out<TFO,1>( weights ), strided_out<TFO,1>( masses ), strided_out<TFO,2>( bary ),
                             const_cast<TFO *>( cost.data().raw ) );
     if ( st.failed && ! st.nb_diag )
@@ -2927,29 +3190,30 @@ void diagram_call( const CudaQueue &queue, Alloc &allocator, const auto &psi_in,
     }
     const int N = int( op[ 0 ] ), reps = std::max( int( op[ 2 ] ), 1 );
     const SI nn = SI( N ) * N;
-    Solver<Alloc> sv( queue, allocator, N );
+    Solver<Alloc> sv( queue, allocator, N, N );
+    const Dims G = Dims::level( N, N, 0 );
     sv.zones = op[ 1 ] != 0;
     if ( no > 4 ) { const int fl = int( op[ 4 ] ); sv.zone_f32 = fl & ( 1 | 32 | 64 ); sv.zone_predict = ! ( fl & 4 ); sv.merge_check = fl & 8; }   // ( experiment flags )
-    if ( ! sv.prepare( N, DensityIn{} ) ) return;
+    if ( ! sv.prepare( { G }, DensityIn{} ) ) return;
     sv.kind = 0;
     using TP = std::remove_const_t<typename std::decay_t<decltype( psi_in )>::TF>;
     launch_kernel( queue, &read_input<TP>, blocks_for( nn ), BLOCK, 0, nn, strided( psi_in ), 1.0, sv.psi );
-    sv.run( N, sv.psi, true );                           // ( warm-up: the lists grow there )
+    sv.run( G, sv.psi, true );                           // ( warm-up: the lists grow there )
     if ( op[ 3 ] != 0 ) {
         cudaFuncAttributes fa{};
         if ( cudaFuncGetAttributes( &fa, ( const void * ) &zones1_kernel<GUnit> ) == cudaSuccess )
             std::printf( "  zones1_kernel<GUnit>: %d registers, %zu bytes of local memory, max %d threads per block\n", fa.numRegs, fa.localSizeBytes, fa.maxThreadsPerBlock );
-        sv.ztrace = true; std::printf( "  traced diagram\n" ); sv.run( N, sv.psi, true ); sv.ztrace = false;
+        sv.ztrace = true; std::printf( "  traced diagram\n" ); sv.run( G, sv.psi, true ); sv.ztrace = false;
     }
     double tg = 1e300, tt = 1e300;
     for ( int r = 0; r < reps; ++r ) {
         cuda_check( cudaStreamSynchronize( queue.stream ), "sync ( grid diagram )" );
         double t0 = grid_now();
-        sv.run( N, sv.psi, false );
+        sv.run( G, sv.psi, false );
         cuda_check( cudaStreamSynchronize( queue.stream ), "sync ( grid diagram )" );
         tg = std::min( tg, grid_now() - t0 );
         t0 = grid_now();
-        sv.run( N, sv.psi, true );
+        sv.run( G, sv.psi, true );
         cuda_check( cudaStreamSynchronize( queue.stream ), "sync ( grid diagram )" );
         tt = std::min( tt, grid_now() - t0 );
     }

@@ -482,18 +482,32 @@ __device__ __forceinline__ void mesh3_cell( const DensMesh3 &m, const double ( &
 
 constexpr double GAUSS3_S2P = 0.79788456080286535588;   ///< sqrt( 2 / pi )
 
-/// `Phi3( x ) / x`, `x >= 0` ( by its series below 0.5, where `erf` and the exponential cancel )
+/// the coefficients of the two series below, `( -1/2 )^k / ( k! ( 2 k + 3 ) )` and `( -1/2 )^k / ( k! ( 2 k + 3 ) ( 2 k + 2 ) )`:
+/// read from a table, not divided at each term ( a division in double is a dozen instructions of the card's slow unit, and these
+/// series are most of the cones' time )
+static __constant__ double gauss3_phi3_coef[ 12 ] = {
+    0.3333333333333333, -0.1, 0.017857142857142856, -0.0023148148148148147, 0.00023674242424242425, -2.0032051282051282e-05,
+    1.4467592592592592e-06, -9.118230625583566e-08, 5.099010547201337e-09, -2.5629947194927355e-10, 1.1700628067249444e-11,
+    -4.892989919031586e-13 };
+static __constant__ double gauss3_psi_coef[ 40 ] = {
+    0.16666666666666666, -0.025, 0.002976190476190476, -0.00028935185185185184, 2.3674242424242424e-05, -1.6693376068376068e-06,
+    1.033399470899471e-07, -5.698894140989729e-09, 2.832783637334076e-10, -1.2814973597463678e-11, 5.318467303295202e-13,
+    -2.038745799596494e-14, 7.260490739303754e-16, -2.4142025857290806e-17, 7.5281586006605745e-19, -2.2099708013302823e-20,
+    6.12849045747053e-22, -1.6103390841701844e-23, 4.0204147175638884e-25, -9.560742316158027e-27, 2.170489673103428e-28,
+    -4.713689694113505e-30, 9.811102508561875e-32, -1.9605519468639802e-33, 3.767335113581766e-35, -6.971483700750002e-37,
+    1.2440694819520206e-38, -2.1436034306817396e-40, 3.570584323461694e-42, -5.755859974979233e-44, 8.988926228206176e-46,
+    -1.3613037316754544e-47, 2.001011817252477e-49, -2.857369815769735e-51, 3.966972178835246e-53, -5.358733346600123e-55,
+    7.048424041474035e-57, -9.033352753085316e-59, 1.1288025997850849e-60, -1.3761636633182363e-62 };
+
+/// `Phi3( x ) / x`, `x >= 0` ( by its series below 0.5, where `erf` and the exponential cancel: 12 terms in `x^2 <= 1/4`,
+/// the last ~ 1e-23 )
 __device__ __forceinline__ double gauss3_phi3_over_x( double x ) {
     if ( x < 0.5 ) {
-        const double y = -x * x / 2;
-        double s = 0, t = 1;
-        for ( int k = 0; k < 30; ++k ) {
-            const double term = t / ( 2 * k + 3 );
-            s += term;
-            if ( fabs( term ) < 1e-18 )
-                break;
-            t *= y / ( k + 1 );
-        }
+        const double y = x * x;                          // ( the table holds the `( -1/2 )^k` already )
+        double s = gauss3_phi3_coef[ 11 ];
+#pragma unroll
+        for ( int k = 10; k >= 0; --k )
+            s = s * y + gauss3_phi3_coef[ k ];
         return GAUSS3_S2P * x * x * s;
     }
     return ( erf( x * 0.70710678118654752440 ) - GAUSS3_S2P * x * exp( -x * x / 2 ) ) / x;
@@ -507,14 +521,14 @@ __device__ __forceinline__ double gauss3_psi_over_rho2( double h, double rho2, d
     if ( R2 <= 4 ) {
         // `Phi3( r ) / r^2 = sqrt( 2 / pi ) sum_k ( -1 / 2 )^k / k! r^( 2 k + 1 ) / ( 2 k + 3 )`, integrated on `[ h, R ]`:
         // `( R^( 2 k + 2 ) - h^( 2 k + 2 ) ) / ( 2 k + 2 ) = rho^2 S_k / ( 2 k + 2 )`, `S_k = sum_i R^( 2 i ) h^( 2 ( k - i ) )`
+        // ( `( R^2 / 2 )^k / k!` past `k = 30`: under 1e-20 of the first term for `R^2 <= 4` )
         const double h2 = h * h;
-        double s = 0, S = 1, h2k = 1, c = 1;
-        for ( int k = 0; k < 60; ++k ) {
-            const double term = c * S / ( ( 2 * k + 3 ) * ( 2 * k + 2 ) );
+        double s = 0, S = 1, h2k = 1;
+        for ( int k = 0; k < 40; ++k ) {
+            const double term = gauss3_psi_coef[ k ] * S;
             s += term;
             if ( k > 2 && fabs( term ) < 1e-18 * fabs( s ) )
                 break;
-            c *= -0.5 / ( k + 1 );
             h2k *= h2;
             S = R2 * S + h2k;
         }
@@ -534,6 +548,27 @@ __device__ __forceinline__ double gauss3_psi_over_rho2( double h, double rho2, d
         return acc / ( 2 * ( R + h ) );
     }
     return ( inf - erf( R * 0.70710678118654752440 ) / R ) / rho2;
+}
+
+/// the longest edge ( unit coordinates ) the cones and the wedges take by 4 points instead of 8 per panel
+constexpr double GAUSS3_SHORT = 0.25;
+
+/// `gpu2d::gauss_wedge_pt` ( the 2D measure of the corners of an edge ), with 4 points on a short edge ( `GAUSS3_SHORT`, as the
+/// cones: the 3D cells of a fine diagram are mostly short edges )
+__device__ __forceinline__ double gauss3_wedge_pt( double p, double t0, double t1 ) {
+    const double ap = fabs( p );
+    if ( ! ( ap > 0 ) || ! ( t1 - t0 <= GAUSS3_SHORT ) || ap >= 8 || t0 < -8 || t1 > 8 )
+        return gpu2d::gauss_wedge_pt( p, t0, t1 );
+    const double gx[ 2 ] = { 0.3399810435848563, 0.8611363115940526 }, gw[ 2 ] = { 0.6521451548625461, 0.3478548451374538 };
+    const double m = ( t0 + t1 ) / 2, hw = ( t1 - t0 ) / 2;
+    double acc = 0;
+    for ( int q = 0; q < 2; ++q )
+        for ( int sg = -1; sg <= 1; sg += 2 ) {
+            const double t = m + sg * hw * gx[ q ];
+            const double r2 = ap * ap + t * t;
+            acc += hw * gw[ q ] * ( 1 - exp( -r2 / 2 ) ) * ap / r2;
+        }
+    return ( p < 0 ? -acc : acc ) * 0.15915494309189533577;   // ( / 2 pi )
 }
 
 /// the edge's share of the cones of a face: `sign( p ) int_t0^t1 |p| Psi( R ) / rho^2 dt` ( unit coordinates, `h >= 0` the
@@ -557,7 +592,17 @@ __device__ __forceinline__ double gauss3_cone_edge( double h, double p, double t
     if ( t1 > tc )
         acc += tail( fmax( t0, tc ), t1 );
     const double c0 = fmax( t0, -tc ), c1 = fmin( t1, tc );
-    if ( c1 > c0 ) {
+    if ( c1 > c0 && c1 - c0 <= GAUSS3_SHORT ) {
+        // a short edge ( a fine diagram ): 4 points, exact to degree 7 -- the rule's error, `L^9 ( 4! )^4 / ( 9 ( 8! )^3 ) f^( 8 )`,
+        // is 1e-20 f^( 8 ) at `L = 1/4`, `f` smooth at the scale of the unit
+        const double gx[ 2 ] = { 0.3399810435848563, 0.8611363115940526 }, gw[ 2 ] = { 0.6521451548625461, 0.3478548451374538 };
+        const double m = ( c0 + c1 ) / 2, hw = ( c1 - c0 ) / 2;
+        for ( int q = 0; q < 2; ++q )
+            for ( int sg = -1; sg <= 1; sg += 2 ) {
+                const double t = m + sg * hw * gx[ q ];
+                acc += hw * gw[ q ] * ap * gauss3_psi_over_rho2( h, p * p + t * t, inf );
+            }
+    } else if ( c1 > c0 ) {
         // composite Gauss-Legendre, 8 points per panel of at most two units ( `Psi / rho^2` is smooth at the scale of the unit: no
         // peak at the foot; measured against panels of one unit, 3e-14 relative on the cells -- four units lose 3e-10 )
         const double gx[ 4 ] = { 0.1834346424956498, 0.5255324099163290, 0.7966664774136267, 0.9602898564975363 };
@@ -661,6 +706,102 @@ __device__ __forceinline__ int gauss3_fill( const DensGauss3 &g, const double ( 
     }
 }
 
+/// A BATCH OF TERMS ON A CELL, THE EDGES SHARED BY THE LANES ( `gauss3_cell` decides ): the half-edge `tau = 3 a + j` ( vertex `a`,
+/// its neighbour `j` ) is lane `tau % 32`'s in round `tau / 32`; `half_edge( tau, f, A, B )` gives its face `f` and its ends,
+/// counterclockwise about the face's outward normal ( `false`: no edge ). Each edge of the cell is two half-edges, one per face:
+/// every lane does ONE edge of one face per round, for each term in turn ( the terms are in the lanes `actm`: `c`, `s`, `w`
+/// read by a shuffle ). The cone of a term is reduced over the warp each round, into its own lane ( its `| sum |` needs the
+/// whole cell ); what is linear in the faces stays in the lanes ( the moments, without the mass ), and the facet of plane `j`
+/// is reduced over the lanes whose edges are on it, round by round ( a lane's face is the same for every term ).
+template<bool MOM,bool FAC,int FL,class HalfEdge>
+__device__ __forceinline__ void gauss3_edges( const double *pl, int nv, int lane, unsigned actm, bool act, const double ( &c )[ 3 ], double s, double w,
+                                              DensSums3 &acc, double *fm, const HalfEdge &half_edge ) {
+    constexpr unsigned FULL = 0xffffffffu;
+    constexpr double inv_4pi = 0.079577471545947667884, inv_sqrt_2pi = 0.39894228040143267794;
+    auto wsum = [&]( double v ) {
+        for ( int d = 16; d; d >>= 1 )
+            v += __shfl_xor_sync( FULL, v, d );
+        return v;
+    };
+    double Wmine = 0;                                    // the cone sum of this lane's term
+    const int nt = 3 * nv, R = ( nt + 31 ) / 32;
+    for ( int r = 0; r < R; ++r ) {
+        // this lane's edge: its face, its line ( `u` along it, `m = u x n` outward in the face ), the offsets of its ends
+        int f = -1;
+        double A[ 3 ], B[ 3 ], nx = 0, ny = 0, nz = 0, off = 0, ux = 0, uy = 0, uz = 0, mx = 0, my = 0, mz = 0, mA = 0, uA = 0, uB = 0;
+        bool ok = 32 * r + lane < nt && half_edge( 32 * r + lane, f, A, B );
+        if ( ok ) {
+            const double nn = sqrt( pl[ 4 * f ] * pl[ 4 * f ] + pl[ 4 * f + 1 ] * pl[ 4 * f + 1 ] + pl[ 4 * f + 2 ] * pl[ 4 * f + 2 ] );
+            const double ex = B[ 0 ] - A[ 0 ], ey = B[ 1 ] - A[ 1 ], ez = B[ 2 ] - A[ 2 ];
+            const double L = sqrt( ex * ex + ey * ey + ez * ez );
+            ok = nn > 0 && L > 0;
+            if ( ok ) {
+                nx = pl[ 4 * f ] / nn; ny = pl[ 4 * f + 1 ] / nn; nz = pl[ 4 * f + 2 ] / nn; off = pl[ 4 * f + 3 ] / nn;
+                ux = ex / L; uy = ey / L; uz = ez / L;
+                mx = uy * nz - uz * ny; my = uz * nx - ux * nz; mz = ux * ny - uy * nx;
+                mA = mx * A[ 0 ] + my * A[ 1 ] + mz * A[ 2 ];
+                uA = ux * A[ 0 ] + uy * A[ 1 ] + uz * A[ 2 ];
+                uB = ux * B[ 0 ] + uy * B[ 1 ] + uz * B[ 2 ];
+            }
+        }
+        double ffr = 0;                                  // `int_face rho dA`, this edge's share, over the terms
+        for ( unsigned bits = actm; bits; bits &= bits - 1 ) {
+            const int t = __ffs( bits ) - 1;
+            const double cx = __shfl_sync( FULL, c[ 0 ], t ), cy = __shfl_sync( FULL, c[ 1 ], t ), cz = __shfl_sync( FULL, c[ 2 ], t );
+            const double st = __shfl_sync( FULL, s, t ), wt = __shfl_sync( FULL, w, t );
+            double cone = 0;
+            if ( ok ) {
+                const double is = 1 / st;
+                const double h = ( off - nx * cx - ny * cy - nz * cz ) * is;
+                const double p = ( mA - mx * cx - my * cy - mz * cz ) * is;
+                const double uc = ux * cx + uy * cy + uz * cz, t0 = ( uA - uc ) * is, t1 = ( uB - uc ) * is;
+                if ( h != 0 )
+                    cone = h * inv_4pi * gauss3_cone_edge( fabs( h ), p, t0, t1 );
+                if constexpr ( FAC || MOM ) {
+                    const double ff = wt * exp( -h * h / 2 ) * inv_sqrt_2pi * is * gauss3_wedge_pt( p, t0, t1 );
+                    ffr += ff;
+                    if constexpr ( MOM ) {
+                        // `u = -s^2 F`, `u2 = 3 s^2 m - s^2 H`, about the seed: `u + c m`, `u2 + 2 c . u + |c|^2 m` ( the `m` terms: the
+                        // term's lane, below )
+                        const double s2 = st * st;
+                        acc.mx -= s2 * nx * ff;
+                        acc.my -= s2 * ny * ff;
+                        acc.mz -= s2 * nz * ff;
+                        acc.m2 -= s2 * ff * ( h * st + 2 * ( cx * nx + cy * ny + cz * nz ) );
+                    }
+                }
+            }
+            const double v = wsum( cone );
+            if ( lane == t )
+                Wmine += v;
+        }
+        if constexpr ( FAC ) {
+            // the faces of this round's edges, word by word ( `fm[ j / 32 ]` of lane `j % 32` )
+            for ( int q = 0; q < FL / 32; ++q ) {
+                unsigned word = ok && ( f >> 5 ) == q ? 1u << ( f & 31 ) : 0u;
+                for ( int d = 16; d; d >>= 1 )
+                    word |= __shfl_xor_sync( FULL, word, d );
+                for ( ; word; word &= word - 1 ) {
+                    const int b = __ffs( word ) - 1;
+                    const double v = wsum( ok && f == 32 * q + b ? ffr : 0.0 );
+                    if ( lane == b )
+                        fm[ q ] += v;
+                }
+            }
+        }
+    }
+    if ( ! act )
+        return;
+    const double m = w * fabs( Wmine );
+    acc.m += m;
+    if constexpr ( MOM ) {
+        acc.mx += c[ 0 ] * m;
+        acc.my += c[ 1 ] * m;
+        acc.mz += c[ 2 ] * m;
+        acc.m2 += ( 3 * s * s + c[ 0 ] * c[ 0 ] + c[ 1 ] * c[ 1 ] + c[ 2 ] * c[ 2 ] ) * m;
+    }
+}
+
 /// A CELL AGAINST THE GAUSSIANS ( see the header ): the planes `pl[ 4 j .. 4 j + 3 ]` ( seed's frame, outward ), the box `[ lo, hi ]`
 /// of the cell ( seed's frame, the same on every lane ), `face_edges( j, f )` visiting the edges of the face on plane `j` as
 /// `f( ax, ay, az, bx, by, bz )`, counterclockwise about its outward normal. Without a tree, a gaussian farther than `9 s` from the
@@ -673,10 +814,15 @@ __device__ __forceinline__ int gauss3_fill( const DensGauss3 &g, const double ( 
 /// lanes visit the faces in the same order -- and ADDED to `fm[ j / 32 ]` of lane `j % 32`: no buffer of `FL` doubles per lane, which
 /// was half of the kernel's stack ( the card reserves the stack of every resident thread when it launches the kernel, outside
 /// XLA's pool: ~2 KB a thread was ~130 MB, which a card shared with another process did not have ).
-template<bool MOM,bool FAC,int FL,class FaceEdges,class HasFace>
-__device__ __forceinline__ void gauss3_cell( const DensGauss3 &g, const double ( &O )[ 3 ], const double *pl, int nc, const double ( &lo )[ 3 ],
+///
+/// FEW TERMS, THE EDGES SHARED INSTEAD ( `gauss3_edges` ): a batch of `T` terms costs each lane `3 nv` edges ( every face of the
+/// cell, `nv` its vertices ) when the lanes share the terms, `T ceil( 3 nv / 32 )` when they share the edges -- the latter as soon
+/// as it is smaller. With 2 gaussians on a cell of 24 vertices, 6 edges per lane instead of 72: the card's double-precision unit
+/// runs a warp instruction in the same 16 cycles whether 2 lanes or 32 work, so the idle lanes cost as much as the busy ones.
+template<bool MOM,bool FAC,int FL,class FaceEdges,class HasFace,class HalfEdge>
+__device__ __forceinline__ void gauss3_cell( const DensGauss3 &g, const double ( &O )[ 3 ], const double *pl, int nc, int nv, const double ( &lo )[ 3 ],
                                              const double ( &hi )[ 3 ], int lane, DensSums3 &acc, double *fm, const FaceEdges &face_edges,
-                                             const HasFace &has_face ) {
+                                             const HasFace &has_face, const HalfEdge &half_edge ) {
     constexpr unsigned FULL = 0xffffffffu;
     constexpr double inv_4pi = 0.079577471545947667884, inv_sqrt_2pi = 0.39894228040143267794;
     auto wsum = [&]( double v ) {
@@ -727,8 +873,13 @@ __device__ __forceinline__ void gauss3_cell( const DensGauss3 &g, const double (
                 act = d2 < 81 * s * s && w != 0;
             }
         }
-        if ( ! __any_sync( FULL, act ) )
+        const unsigned actm = __ballot_sync( FULL, act );
+        if ( ! actm )
             continue;
+        if ( __popc( actm ) * ( ( 3 * nv + 31 ) / 32 ) < 3 * nv ) {
+            gauss3_edges<MOM,FAC,FL>( pl, nv, lane, actm, act, c, s, w, acc, fm, half_edge );
+            continue;
+        }
         const double is = 1 / s;
         double W = 0, Fx = 0, Fy = 0, Fz = 0, H = 0;
         for ( int j = 0; j < nc; ++j ) {
@@ -756,7 +907,7 @@ __device__ __forceinline__ void gauss3_cell( const DensGauss3 &g, const double (
                     if ( h != 0 )
                         cone += gauss3_cone_edge( fabs( h ), p, t0, t1 );
                     if ( FAC || MOM )
-                        wed += gpu2d::gauss_wedge_pt( p, t0, t1 );
+                        wed += gauss3_wedge_pt( p, t0, t1 );
                 } );
                 W += h * inv_4pi * cone;
                 if constexpr ( FAC || MOM )

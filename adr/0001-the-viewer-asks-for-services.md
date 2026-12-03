@@ -306,3 +306,46 @@ scenes that are not power diagrams.
   (`?refresh=1`). Render, Bake and the cells are enabled on `ready` / `running` only, with the reason otherwise. Checked
   in a browser on the seeds store behind an isolated errand: all three `installable`, then sdot.region declared by its
   line → `ready`, a cut of 1508 cells. Not tried: another machine, the copy.
+
+## Amendment, 2026-11-26: the page describes its services, and is given an address (errand ADR 0041)
+
+errand no longer reads `services.json` nor the entry point, and computes no version: the page sends each description in
+full to `POST .errand/srv`, and gets `.errand/srv/<MACHINE>/<NAME>~<HASH>/` or a refusal whose fragment it shows.
+
+- `declare( store )` writes `services.json` in format 3: `base` (the checkout's commit) and, per service, its
+  descriptions as errand ADR 0041 takes them, one per variant: `release`, `source: { git, rev, dir: "src/sdot/viz" }`
+  (`dir` holds `store.py`, which `blender.py` loads), with `package` when the package is not at the top; `dev`,
+  `source: { git, dev: true, dir }` and `version_of` (`errand serve dev github.com/sdot-team/sdot PATH --env ENV` names
+  the checkout); `default`, `dev` when the service's files differ from the commit. Each says `name`, `run`, `tools`,
+  `needs` (`gpus` only: `gpu_kind` and `optional` go; Blender's `"0-1"`, a card where the machine has one, none on the Mac),
+  `idle`. Outside a checkout, only `release`: the Python services
+  say `source: { pip: "sdot==V", index }`, and Blender is not offered.
+- `errand-services.json` stays sdot's own source of the descriptions; the paths in it are relative to `viz/`. The entry
+  point `errand.services` and `version()` are gone.
+- The page: the machine menu from `GET .errand/machines` (`[ { id, name, here } ]`), the choice kept per service in
+  `localStorage` (`sviz.on.<name>`), the `here` machine otherwise; per service *from: commit X / your checkout* (Hugo,
+  2026-11-26: a choice of the interface, kept in `sviz.from.<name>`, the store's `default` otherwise); its state, and when
+  refused errand's `html` as it is, which always holds errand's form *Set it up on M…* (the description posted to errand's
+  window at that moment, `target=_blank`: nothing of a refusal is kept), and *Retry* (one `POST`, nothing polls). The diagnosis, the lines, the path fields and *Copy the
+  store to M* are gone: errand's window does that. A picture from `dev: true` is marked with `base`.
+- Without errand (`.errand/machines` or `.errand/srv` a plain 404), nothing is asked; `?svc.NAME=URL` as before.
+- 2026-11-26, done (uncommitted): the above, `tests/test_viz_services.py` (each description passes errand's check),
+  `test_viz_ao` updated, the viz tests pass. Checked in a browser against a stand-in for errand's API: the three
+  descriptions sent, the fragment and Retry, the machine choice, an occlusion baked through the address. Not tried
+  against the new errand itself (not installed: `make install` in `~/Projects/errand`).
+- 2026-11-26, errand's side done (its session): no refused request kept; the fragment always carries the form, and the
+  window offers to declare the checkout when `dev` has none (`missing`, no more `unavailable`). The page's own stopgap
+  button is gone.
+- 2026-11-26, the panel after Hugo tried it: per card the service's `text` first, then `on` and `from` as two lists
+  in one column, then errand's fragment ( a sentence, what lacks, its form ); one *Retry* for the panel, above the cards,
+  shown while a service is refused, which asks again for each ( the ↻ of the head is gone ).
+- 2026-11-26, the code of a service from several repositories (errand's round 5, accepted by Hugo): `source` goes;
+  `files` ( a repository whose files the service uses, `{file:}`, nothing installed ) and `python.install` ( requirements
+  of the index, or repositories, installed in one `pip install`: a checkout of loom takes the place of PyPI's loom-ffi ).
+  `services.json` is in format 4: `repos`, sdot's checkout and loom's when loom is imported from one ( URL, commit,
+  `pushed`, `package`, `version_of` over the package's sources, `default` `dev` when modified or not pushed ), and the
+  services naming them `{ repo: NAME }` ( Blender: `files` of sdot, `dir: src/sdot/viz`, `version_of` its two files; the
+  Python services: `python.install` sdot, then loom ). The page composes what it sends ( `svcCompose`, the same as
+  `compose()` in Python ). Hugo: the choice is per service, each having its own env: each card has, per repository it
+  uses, *commit X / your checkout* ( Blender: sdot; sdot.ao and sdot.region: sdot, loom ), kept in
+  `sviz.from.<service>.<repo>`, the store's `default` otherwise.

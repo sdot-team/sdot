@@ -69,13 +69,14 @@ class Tuning:
     def __init__( self,
                   # the step, and the linear solver -- `auto` = what § 24.4 concludes
                   step = "auto", linear_solver = "auto",
-                  # the AMG: `auto` = aggregation + spai0 ( the old `newton` default ), `rs_gs`, `sa_gs`; the relative
-                  # tolerance of the iterative solvers ( `None`: 1e-6 for AMG, README § 17.2 )
-                  amg_variant = "auto", linear_tol = None,
-                  # the in-house multigrid ( `linear_solver = "mg"`, `sdotplan/Multigrid.h` ): seeds per aggregate ( a power of 2,
-                  # `None`: 8 ), solutions kept for the start by projection ( `None`: 2 ), solves per hierarchy ( `None`: 4 ),
-                  # coarsening stops under that many unknowns ( `None`: 1000 )
-                  mg_pack = None, mg_recycle = None, mg_rebuild = None, mg_stop = None, mg_nu = None,
+                  # the relative tolerance of the iterative solvers ( `None`: 1e-6 for the multigrid, README § 17.2 )
+                  linear_tol = None,
+                  # the in-house multigrid ( `linear_solver = "auto"` / `"mg"`, `sdotplan/Multigrid.h` ): solutions kept for the start
+                  # by projection ( `None`: 2 ), solves per hierarchy ( `None`: 4 ), coarsening stops under that many unknowns
+                  # ( `None`: 200 ), Chebyshev steps ( `None`: 1 ), levels coarsened aggressively ( `None`: 1 in 3D, 0 in 2D; `1` in
+                  # 2D is the low-memory option: 17-25 % less solver memory, 1.3-1.8x slower ); `mg_pack`: seeds per aggregate of
+                  # the CARD's multigrid only ( a power of 2 )
+                  mg_pack = None, mg_recycle = None, mg_rebuild = None, mg_stop = None, mg_nu = None, mg_agg = None,
                   # ON A CUDA CARD ( `gpu/Linear2D.cuh` ): the levels accelerated by the K-cycle ( `None`: 2 ), and
                   # `linear_host = True` to solve on the host with the CPU solver named by `linear_solver` ( a copy of the
                   # laplacian each way ) instead of the card's multigrid / CG; the card's multigrid: packets of 4, the first
@@ -84,6 +85,12 @@ class Tuning:
                   # recycling 2, a hierarchy per solve; `mg_precision` ( `"float"` / `"double"`, `None`: float ) the
                   # precision of its levels, the outer iteration being in double ( `calibration_lmo_today.md`, GPU step 5 )
                   mg_kcycle = None, linear_host = False, mg_precision = None, mg_smoothed = None,
+                  # ON A CUDA CARD: INEXACT NEWTON ( `sdotplan/NewtonRules.h::ForcingRule` ): the linear tolerance of a direction
+                  # is 1e-4 while the steps are damped, then follows the Newton's convergence ( Eisenstat-Walker ) once they are full,
+                  # down to what the step needs to reach the tolerance ( lmo 2026-12-02: the same Newton iterations, the linear
+                  # part 1.4-1.8x faster ). `None`: on in 2D, off in 3D and when `linear_tol` is given; `False`: off ( every
+                  # solve to `linear_tol` ); `True` or a number: on, the number the loosest relative tolerance ( `True`: 0.1 )
+                  linear_forcing = None,
                   # the scale of the width continuation ( § 9.2 : the ratio sqrt( 2 ) is measured )
                   conv_start = None, conv_ratio = 2 ** 0.5, conv_min = None, conv_threshold = 1e-2,
                   # the damping safeguards ( § 3 : `restart_factor = 4` is measured )
@@ -113,17 +120,18 @@ class Tuning:
                   grid_solver = "auto", grid_n0 = 64, grid_ctol = 1e-2, grid_cg_rtol = 1e-2 ):
         self.step              = step
         self.linear_solver     = linear_solver
-        self.amg_variant       = amg_variant
         self.linear_tol        = linear_tol
         self.mg_pack           = mg_pack
         self.mg_recycle        = mg_recycle
         self.mg_rebuild        = mg_rebuild
         self.mg_stop           = mg_stop
         self.mg_nu             = mg_nu
+        self.mg_agg            = mg_agg
         self.mg_kcycle         = mg_kcycle
         self.linear_host       = bool( linear_host )
         self.mg_precision      = mg_precision
         self.mg_smoothed       = mg_smoothed
+        self.linear_forcing    = linear_forcing
         self.conv_start        = conv_start
         self.conv_ratio        = conv_ratio
         self.conv_min          = conv_min
@@ -491,7 +499,24 @@ class OtProblem:
         # A plan and not weights -- it carries the aggregate, which `w` alone cannot describe
         # ( README § 23.11 ). Passed separately, and not written into `settings` : a settings object that
         # the caller keeps must not start carrying the state of the problem.
-        sol = SdotPlanNd._solve( self, settings, verbose, warm = self._last )
+        warm = self._last
+        try:
+            sol = SdotPlanNd._solve( self, settings, verbose, warm = warm )
+            # ( `on_failure = "ignore"`: the failure is in the status. Stagnation is the caller's to judge: it ends close to the tolerance )
+            # ( a stagnation from a start with an empty cell may leave a cost that is not finite )
+            failed = warm is not None and not loom.is_traced( sol.stats[ "residual" ] ) and \
+                     ( sol.stats[ "status" ] not in ( "converged", "converged (aggregated)", "stagnation" ) or
+                       not np.isfinite( float( loom.ops().stop_gradient( sol.cost.raw if hasattr( sol.cost, "raw" ) else sol.cost ) ) ) )
+        except OtNotConverged:
+            if warm is None:
+                raise
+            failed = True
+        if failed:
+            # A WARM START CAN FAIL WHERE A COLD ONE DOES NOT: the seeds moved, and the previous weights leave cells empty on a
+            # density that is zero over large regions ( black pixels ), where the cold start goes through its continuation
+            if verbose:
+                print( "  the warm start failed: solving again from a cold start" )
+            sol = SdotPlanNd._solve( self, settings, verbose, warm = None )
         self._last = sol
         return sol
 

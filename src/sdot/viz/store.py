@@ -276,22 +276,10 @@ class StoreWriter:
 
 def _say_view( path ):
     """Under errand, the store is a VIEW of the run ( errand ADR 0017 ): named again at each manifest, what changed in
-    it comes back to the side that drives the run while it goes, the manifest after the files it names. Nothing
-    without errand, nor with an errand that does not know directory views."""
-    try:
-        import errand
-    except ImportError:
-        return
-    where = str( Path( path ).absolute() )
-    try:
-        if hasattr( errand, "Static" ):                 # opened as it is: its `index.html`, served beside errand's page
-            errand.view( where, last = "manifest.json", open = errand.Static( "index.html" ) )
-        else:
-            errand.view( where, last = "manifest.json" )
-    except TypeError:
-        pass                                            # ( an older errand: no `last`, and no directory views )
-    except Exception:
-        pass                                            # a view is a courtesy: never the run's failure
+    it comes back to the side that drives the run while it goes, the manifest after the files it names. By hand, errand's Python says
+    what opens it, once."""
+    import errand
+    errand.view( str( Path( path ).absolute() ), last = "manifest.json", open = errand.Static( "index.html" ) )      # as it is: its page, served
 
 
 def _json_default( x ):

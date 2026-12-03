@@ -31,9 +31,11 @@ class Mesh( Distribution ):
 
     = The width continuation
 
-    `spread( k )` is the same mesh with the values spread by the corner averages ( `sdot.corner_averages`: `k = 0` the density
-    itself, then wider and wider, continuous in `k`, the mass and the positivity kept ), `spread_start()` the `k` where the
-    density is flat enough to start from. The solver's continuation of a mesh goes down this path ( `SdotPlanNd._solve_by_spreading` ).
+    The solver's continuation of a mesh is C++ ( `sdotplan/convolved/Mesh.h`, `MeshPath.h` ): at the width `s`, the mixture
+    `( 1 - t ) A_k rho + t c 1_H`, `A_k` the corner averages ( `sdot.corner_averages`, `spread( k )` here: the values spread on the
+    mesh itself, the mass and the positivity kept ) and `H` the CONVEX ENVELOPE of the support, stored here once ( `envelope_data`,
+    `_envelope_data`: the convex hull of the simplices with mass, covered by simplices, with their hierarchy -- empty when the support
+    is convex; the box of the mesh under a periodicity, `periodized` ). A seed in a hole or in a concavity has mass as soon as `t > 0`.
 
     = How a cell meets it
 
@@ -62,6 +64,7 @@ class Mesh( Distribution ):
     nb_corners       : ShapeVar
     nb_bnodes        : ShapeVar
     nb_links         : ShapeVar
+    nb_env           : ShapeVar
     nb_dims          : CtShapeVar
     degree           : CtShapeVar             # 0: a constant per simplex ( the mean of its corners ), 1: affine ( DG1 )
 
@@ -70,6 +73,7 @@ class Mesh( Distribution ):
     num_corner       : Axis[ "nb_corners" ]
     num_bnode        : Axis[ "nb_bnodes" ]
     num_link         : Axis[ "nb_links" ]
+    num_env          : Axis[ "nb_env" ]
     dim              : Axis[ "nb_dims" ]
 
     nodes            : RealTensor[ "num_node", "dim" ]
@@ -80,6 +84,7 @@ class Mesh( Distribution ):
     bvh_lo           : RealTensor[ "num_bnode", "dim" ]
     bvh_hi           : RealTensor[ "num_bnode", "dim" ]
     bvh_links        : IntTensor[ "num_bnode", "num_link", dict( size = 32 ) ]  # left, right, begin, end
+    envelope_data    : RealTensor[ "num_env" ]                                # the convex envelope, packed ( `_envelope_data` )
 
     current_mass     : ComputedAttribute[ RealTensor, ( "values", ) ]
 
@@ -101,6 +106,7 @@ class Mesh( Distribution ):
         kwargs[ "degree" ] = int( degree )
         if "grads" in kwargs:
             self._bbox = kwargs.pop( "bbox" )
+            self._hull_planes = kwargs.pop( "hull_planes", None )
             self.__base_init__( nodes = nodes, simplices = simplices, values = values, target_mass = target_mass, **kwargs )
             return
 
@@ -116,31 +122,20 @@ class Mesh( Distribution ):
         sx = sx.astype( numpy.int64 )
         n_in = len( sx )
 
-        # the geometry: edges from the first corner, the gradients of the barycentric coordinates, the volumes
-        P = nd[ sx ]                                                           # [ E, d + 1, d ]
-        A = P[ :, 1:, : ] - P[ :, :1, : ]
-        det = numpy.linalg.det( A )
-        keep = numpy.abs( det ) > 0                                            # ( a flat simplex has no volume to give )
-        sx, P, A, det = sx[ keep ], P[ keep ], A[ keep ], det[ keep ]
-        keep_perm = numpy.nonzero( keep )[ 0 ]
+        # the geometry ( `_simplices` ): the gradients of the barycentric coordinates, the volumes, the hierarchy, the simplices in the
+        # order of its leaves
+        keep_perm, sx, G, vol, bvh_lo, bvh_hi, links = _simplices( nd, sx )
         if not len( sx ):
             raise ValueError( "Mesh : no simplex of positive volume" )
-        factorial = float( numpy.prod( numpy.arange( 1, d + 1 ) ) )
-        vol = numpy.abs( det ) / factorial
-        G = numpy.empty( ( len( sx ), d + 1, d ) )
-        G[ :, 1:, : ] = numpy.swapaxes( numpy.linalg.inv( A ), 1, 2 )
-        G[ :, 0, : ] = - G[ :, 1:, : ].sum( axis = 1 )
-
-        # the hierarchy, and the simplices in the order of its leaves
-        lo, hi = P.min( axis = 1 ), P.max( axis = 1 )
-        perm, bvh_lo, bvh_hi, links = build_bvh( lo, hi )
-        sx, G, vol = sx[ perm ], G[ perm ], vol[ perm ]
-        keep_perm = keep_perm[ perm ]                                         # ( the input simplex of each stored one )
-        self._bbox = ( lo.min( axis = 0 ), hi.max( axis = 0 ) )
+        P = nd[ sx ]
+        self._bbox = ( P.min( axis = ( 0, 1 ) ), P.max( axis = ( 0, 1 ) ) )
 
         weights = numpy.repeat( ( vol / ( d + 1 ) )[ :, None ], d + 1, axis = 1 )
-        self.__base_init__( nodes = nd, simplices = sx.astype( numpy.int32 ), values = self._corner_values( values, sx, keep_perm, n_in ),
-                            target_mass = target_mass, grads = G, corner_weights = weights, bvh_lo = bvh_lo, bvh_hi = bvh_hi, bvh_links = links.astype( numpy.int32 ), **kwargs )
+        cv = self._corner_values( values, sx, keep_perm, n_in )
+        env, self._hull_planes = _envelope_data( nd, sx, _host_or_none( cv ), vol )
+        self.__base_init__( nodes = nd, simplices = sx.astype( numpy.int32 ), values = cv, target_mass = target_mass, grads = G,
+                            corner_weights = weights, bvh_lo = bvh_lo, bvh_hi = bvh_hi, bvh_links = links.astype( numpy.int32 ),
+                            envelope_data = env, **kwargs )
 
     @staticmethod
     def from_contours( contours, box = None, mesh_size = 0.05, inside = 1.0, outside = 0.0, margin = 0.2 ):
@@ -194,12 +189,12 @@ class Mesh( Distribution ):
             return values[ src ]
         raise ValueError( f"Mesh : `values` has to be [ nb_nodes ] ( P1 ) or [ nb_elems, { k } ] ( DG1 ) ( got { shape } )" )
 
-    # ---- the width continuation ( `SdotPlanNd._solve_by_spreading` ) -------------------------------------------------------------
+    # ---- the width continuation ( C++: `sdotplan/convolved/Mesh.h` ) -----------------------------------------------------------
 
-    #: where the continuation starts: the first power of 2 `k` whose spread density is under this factor times its mean
-    SPREAD_FLATNESS = 3.0
-    #: the relative precision of the Chebyshev series of the spreading ( `sdot.corner_averages` )
+    #: the relative precision of the Chebyshev series of the spreading ( `sdot.corner_averages`, `MeshPath::eps` )
     SPREAD_EPS = 1e-8
+    #: the envelope is stored when the support misses more than this fraction of its convex hull ( a hole, a concavity )
+    ENVELOPE_GAP = 1e-6
 
     def _host_geometry( self ):
         """`( nodes, simplices, values )` on the host, or `None` ( a tracer )"""
@@ -231,33 +226,13 @@ class Mesh( Distribution ):
     def spread( self, k ):
         """= Internals
 
-        the same mesh, the values spread by `k` corner averages ( see the class docstring ); `self` for `k = 0`"""
+        the same mesh, the values spread by `k` corner averages ( `A_k`, see the class docstring: what the C++ continuation computes
+        at each stage, `MeshPath.h` ); `self` for `k = 0`"""
         if k <= 0:
             return self
         from ..corner_averages import corner_averages
         nodes, sx, cv = self._host_geometry()
         return self.with_values( corner_averages( nodes, sx, cv, [ k ], method = "cheb", eps = self.SPREAD_EPS )[ 0 ] )
-
-    def spread_start( self ):
-        """= Internals
-
-        the first power of 2 `k` whose spread density is under `SPREAD_FLATNESS` times its mean -- `None` when the mesh is not
-        readable on the host ( a tracer: no continuation )"""
-        geo = self._host_geometry()
-        if geo is None:
-            return None
-        from ..corner_averages import corner_averages
-        nodes, sx, cv = geo
-        w = numpy.asarray( self.corner_weights, dtype = float )
-        mean = float( ( w * cv ).sum() / w.sum() )
-        if mean <= 0:
-            return None
-        k = 1
-        while k < 1 << 22:
-            if corner_averages( nodes, sx, cv, [ k ], method = "cheb", eps = self.SPREAD_EPS )[ 0 ].max() <= self.SPREAD_FLATNESS * mean:
-                return k
-            k *= 2
-        return k
 
     def with_values( self, values, current_mass = None ):
         """the same mesh ( geometry, hierarchy ) with other DG1 values `[ nb_elems, d + 1 ]`, in the order of `self.simplices`"""
@@ -266,7 +241,9 @@ class Mesh( Distribution ):
             grads = self.grads, corner_weights = self.corner_weights, bvh_lo = self.bvh_lo, bvh_hi = self.bvh_hi, bvh_links = self.bvh_links,
             nb_nodes = self.nb_nodes.value, nb_elems = self.nb_elems.value, nb_corners = self.nb_corners.value,
             nb_bnodes = self.nb_bnodes.value, nb_links = self.nb_links.value, nb_dims = self.nb_dims.value, degree = self.degree.value,
-            batch_axes = self.batch_axes, bbox = self._bbox, **( {} if current_mass is None else dict( current_mass = current_mass ) ),
+            envelope_data = self.envelope_data, nb_env = self.nb_env.value,
+            batch_axes = self.batch_axes, bbox = self._bbox, hull_planes = self.__dict__.get( "_hull_planes" ),
+            **( {} if current_mass is None else dict( current_mass = current_mass ) ),
         )
 
     def bounding_half_spaces( self ):
@@ -290,7 +267,8 @@ class Mesh( Distribution ):
 
         the mesh and its images by the group of a periodicity, as one mesh ( `Distribution.periodized` ): the simplices whose
         image meets the start box of the cells, copied with their nodes, their gradients turned, and a new hierarchy. The values
-        are those of the simplices copied ( an indexing: the derivatives go back to `values` ); the nodes are constants."""
+        are those of the simplices copied ( an indexing: the derivatives go back to `values` ); the nodes are constants. Its
+        envelope is the BOX of the mesh ( what the periodicity repeats ), when the support misses part of it, repeated the same way."""
         nodes, sx = numpy.asarray( self.nodes, dtype = float ), numpy.asarray( self.simplices ).astype( numpy.int64 )
         G, cw = numpy.asarray( self.grads, dtype = float ), numpy.asarray( self.corner_weights, dtype = float )
         n, d = nodes.shape
@@ -318,18 +296,29 @@ class Mesh( Distribution ):
         perm, bvh_lo, bvh_hi, links = build_bvh( P.min( axis = 1 ), P.max( axis = 1 ) )
         sx_all, G_all, src = sx_all[ perm ], G_all[ perm ], src[ perm ]
         values = getattr( self.values, "raw", self.values )
+        lo, hi = self._bbox
+        corners = numpy.array( [ [ ( hi if ( c >> a ) & 1 else lo )[ a ] for a in range( d ) ] for c in range( 1 << d ) ], dtype = float )
+        env, planes = _envelope_data( nodes, sx, _host_or_none( self.values ), cw[ :, 0 ] * ( d + 1 ), hull_points = corners,
+                                      maps = [ a for a in setup.maps_meeting( *self._bbox ) ], start = ( slo, shi ) )
         return Mesh(
             nodes_all, sx_all.astype( numpy.int32 ), values = values[ ..., src, : ], target_mass = self.target_mass, degree = self.degree.value,
             grads = G_all, corner_weights = cw[ src ], bvh_lo = bvh_lo, bvh_hi = bvh_hi, bvh_links = links.astype( numpy.int32 ),
-            batch_axes = self.batch_axes, bbox = ( P.min( axis = ( 0, 1 ) ), P.max( axis = ( 0, 1 ) ) ), current_mass = self.mass,
+            envelope_data = env, batch_axes = self.batch_axes, bbox = ( P.min( axis = ( 0, 1 ) ), P.max( axis = ( 0, 1 ) ) ),
+            hull_planes = planes, current_mass = self.mass,
         )
 
     def inscribed_box( self ):
         """= Internals
 
         the largest cube that fits in ONE simplex where the density is positive ( see `Distribution.inscribed_box` ): a LP per
-        simplex, the best kept. A cube that straddles several simplices could be larger, and this one is always inside"""
+        simplex, the best kept. A cube that straddles several simplices could be larger, and this one is always inside. A support
+        that is not convex: the largest cube in its CONVEX ENVELOPE, where every stage of the continuation is positive ( the
+        similarity start packs the seeds there, `Solve.h` )"""
         from ._inscribed import largest_cube
+        hull = self.__dict__.get( "_hull_planes" )
+        if hull is not None:
+            cube = largest_cube( *hull )
+            return None if cube is None else cube[ :2 ]
         try:
             nodes, sx = numpy.asarray( self.nodes, dtype = float ), numpy.asarray( self.simplices )
             vals = numpy.asarray( self.values, dtype = float ).reshape( sx.shape )
@@ -493,6 +482,87 @@ class Mesh( Distribution ):
 
     def _update_current_mass( self ):
         self.current_mass = ( self.values * self.corner_weights ).sum( axis = self.num_corner ).sum( axis = self.num_elem )
+
+
+def _host_or_none( values ):
+    """`values` as a host array, or `None` ( a tracer )"""
+    try:
+        return numpy.asarray( getattr( values, "raw", values ), dtype = float )
+    except Exception:                                      # ( a tracer of any framework )
+        return None
+
+
+def _simplices( nd, sx ):
+    """the geometry of the simplices `sx` of the nodes `nd`: `( kept, sx, G, vol, bvh_lo, bvh_hi, links )` -- the flat ones dropped
+    ( `kept` the input number of each one kept ), the gradients of the barycentric coordinates ( `[ E, d + 1, d ]` ), the volumes, and a
+    hierarchy ( `build_bvh` ) whose leaves are ranges of the simplices, returned in that order"""
+    d = nd.shape[ 1 ]
+    P = nd[ sx ]                                                           # [ E, d + 1, d ]
+    A = P[ :, 1:, : ] - P[ :, :1, : ]
+    det = numpy.linalg.det( A )
+    keep = numpy.abs( det ) > 0                                            # ( a flat simplex has no volume to give )
+    sx, P, A, det = sx[ keep ], P[ keep ], A[ keep ], det[ keep ]
+    kept = numpy.nonzero( keep )[ 0 ]
+    if not len( sx ):
+        return kept, sx, numpy.zeros( ( 0, d + 1, d ) ), numpy.zeros( 0 ), numpy.zeros( ( 0, d ) ), numpy.zeros( ( 0, d ) ), numpy.zeros( ( 0, 4 ), int )
+    factorial = float( numpy.prod( numpy.arange( 1, d + 1 ) ) )
+    vol = numpy.abs( det ) / factorial
+    G = numpy.empty( ( len( sx ), d + 1, d ) )
+    G[ :, 1:, : ] = numpy.swapaxes( numpy.linalg.inv( A ), 1, 2 )
+    G[ :, 0, : ] = - G[ :, 1:, : ].sum( axis = 1 )
+    perm, bvh_lo, bvh_hi, links = build_bvh( P.min( axis = 1 ), P.max( axis = 1 ) )
+    return kept[ perm ], sx[ perm ], G[ perm ], vol[ perm ], bvh_lo, bvh_hi, links
+
+
+def _envelope_data( nodes, sx, cv, vol, hull_points = None, maps = None, start = None ):
+    """THE CONVEX ENVELOPE of a mesh, packed for the C++ ( `sdotplan/convolved/MeshPath.h`, `MeshEnvelope` ):
+
+        [ fill, Nh, H, Bh, nodes [ Nh, d ], simplices [ H, d + 1 ], grads [ H, d + 1, d ], bvh_lo [ Bh, d ], bvh_hi [ Bh, d ], bvh_links [ Bh, 4 ] ]
+
+    and its half-spaces `( dirs, offs )` ( `inscribed_box` ), or `[ 1, 0, 0, 0 ]` and `None` when the support is convex ( up to
+    `Mesh.ENVELOPE_GAP` ) or not readable ( `cv` is `None`: a tracer, every simplex counted ). The envelope is the convex hull of the
+    simplices with mass ( `hull_points` instead: of these points -- the box of the mesh under a periodicity ), covered by a Delaunay of
+    its vertices; `fill` the volume of the mesh ( `vol`, per simplex ) over the hull's. With `maps` ( `[ d, d + 1 ]` affine maps of a
+    periodicity ) and `start` ( `( lo, hi )` ), its images meeting the start box, as `Mesh.periodized` repeats the simplices."""
+    from scipy.spatial import ConvexHull, Delaunay
+    d = nodes.shape[ 1 ]
+    none = ( numpy.array( [ 1.0, 0, 0, 0 ] ), None )
+    pos = numpy.ones( len( sx ), bool ) if cv is None or cv.shape != sx.shape else cv.max( axis = 1 ) > 0
+    if not pos.any():
+        return none
+    pts = hull_points if hull_points is not None else nodes[ numpy.unique( sx[ pos ] ) ]
+    try:
+        hull = ConvexHull( pts )
+    except Exception:                                      # ( a flat support: no hull of positive volume )
+        return none
+    if hull.volume <= float( vol[ pos ].sum() ) * ( 1 + Mesh.ENVELOPE_GAP ):
+        return none
+    hp = pts[ hull.vertices ]
+    hs = Delaunay( hp ).simplices
+    planes = ( hull.equations[ :, :d ], -hull.equations[ :, d ] )
+    if maps is not None:                                   # ( the images of the envelope that meet the start box )
+        slo, shi = start
+        P = hp[ hs ]
+        ec, eh = ( P.min( axis = 1 ) + P.max( axis = 1 ) ) / 2, ( P.max( axis = 1 ) - P.min( axis = 1 ) ) / 2
+        all_nodes, all_sx = [], []
+        for a in maps:
+            L, sh = a[ :, :d ], a[ :, d ]
+            c, h = ec @ L.T + sh, eh @ numpy.abs( L ).T
+            keep = numpy.nonzero( ( ( c - h < shi ) & ( c + h > slo ) ).all( axis = 1 ) )[ 0 ]
+            if len( keep ):
+                all_sx.append( hs[ keep ] + len( all_nodes ) * len( hp ) )
+                all_nodes.append( hp @ L.T + sh )
+        if not all_sx:
+            return none
+        fill = float( vol.sum() ) / float( hull.volume )
+        hp, hs = numpy.concatenate( all_nodes ), numpy.concatenate( all_sx )
+    else:
+        fill = float( vol.sum() ) / float( hull.volume )
+    _, hs, G, _, blo, bhi, links = _simplices( hp, hs )
+    if not len( hs ):
+        return none
+    data = numpy.concatenate( [ [ fill, len( hp ), len( hs ), len( blo ) ], hp.ravel(), hs.ravel(), G.ravel(), blo.ravel(), bhi.ravel(), links.ravel() ] )
+    return data.astype( float ), planes
 
 
 def _merge_blocks( blocks, nodes, seam ):

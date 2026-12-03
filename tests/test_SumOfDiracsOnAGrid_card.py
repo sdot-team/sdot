@@ -7,7 +7,7 @@ The images: constant pixels, and their bilinear interpolations ( `SplineGrid( de
 1 )` ) -- the stripes of contrast 10 are a hard case for constant pixels ( coarse to fine fails, on the CPU as here ), not for their
 interpolation.
 
-    errand run --no-queue --env lmo-jax 'sdot-ffi/tests/test_SumOfDiracsOnAGrid_card.py::*'
+    errand run --env lmo-jax --gpus 1 'sdot-ffi/tests/test_SumOfDiracsOnAGrid_card.py::*'
 """
 
 from errand import test
@@ -76,6 +76,52 @@ if test( "the_card_solves_the_grid_as_the_generic_newton" ):
             assert numpy.allclose( _host( p.cell_masses ), _host( ref.cell_masses ), atol = 1e-11 ), ( kind, n0 )
             assert numpy.allclose( _host( p.barycenters ), _host( ref.barycenters ), atol = 1e-8 ), ( kind, n0, numpy.abs( _host( p.barycenters ) - _host( ref.barycenters ) ).max() )
             assert numpy.isclose( float( _host( p.cost ) ), float( _host( ref.cost ) ), rtol = 1e-8 ), ( kind, n0 )
+
+if test( "the_card_grid_solver_takes_any_N" ):
+    import numpy
+    from sdot.distributions.SumOfDiracsOnAGrid import SumOfDiracsOnAGrid
+    from sdot.OtProblem import Iterative, OtProblem, Tuning
+    _on_card()
+    # N not a power of two: the tents of odd sizes, coarse levels of odd sizes ( 75 -> 38 -> 19 ), against the generic Newton
+    for N in ( 40, 75 ):
+        m = _grid_masses( N )
+        for kind, target in _targets():
+            if "degree 1" in kind or "stripes" in kind:
+                continue
+            ref = OtProblem( SumOfDiracsOnAGrid( ( N, N ), weights = m ), target() ).solve( Iterative( tol = 1e-12, tuning = Tuning( grid_solver = "cells" ) ) )
+            for n0 in ( N, 32 ):
+                p = OtProblem( SumOfDiracsOnAGrid( ( N, N ), weights = m ), target() ).solve( Iterative( tol = 1e-12, tuning = Tuning( grid_n0 = n0 ) ) )
+                assert p.converged and p.stats[ "grid_solver" ].startswith( "dedicated card" ), ( N, kind, p.stats )
+                w, wr = _host( p.weights ), _host( ref.weights )
+                assert numpy.allclose( w - w[ 0 ], wr - wr[ 0 ], atol = 1e-9 ), ( N, kind, n0, numpy.abs( ( w - w[ 0 ] ) - ( wr - wr[ 0 ] ) ).max() )
+                assert numpy.allclose( _host( p.cell_masses ), _host( ref.cell_masses ), atol = 1e-11 ), ( N, kind, n0 )
+
+if test( "the_card_grid_solver_takes_rectangles" ):
+    import numpy
+    from sdot.distributions.Image import Image
+    from sdot.distributions.SumOfGaussians import SumOfGaussians
+    from sdot.distributions.SumOfDiracsOnAGrid import SumOfDiracsOnAGrid
+    from sdot.OtProblem import Iterative, OtProblem, Tuning
+    _on_card()
+    # Na x Nb, any sizes ( sides under 32, a row ): coarse levels of ceil( n / 2^l ) cells over the same box ( odd counts: cells
+    # past the box, seeds outside it ); against the generic Newton on the positions
+    for shape in ( ( 40, 75 ), ( 75, 40 ), ( 7, 50 ), ( 1, 24 ), ( 3, 3 ) ):
+        L = numpy.array( shape, dtype = float ) / max( shape )      # ( the box of the grid: its longest side 1 )
+        u, v = ( numpy.arange( 24 ) + 0.5 ) / 24, ( numpy.arange( 17 ) + 0.5 ) / 17
+        targets = ( ( "image", lambda: Image( values = 1 + 0.5 * numpy.sin( 5 * u[ :, None ] ) * numpy.cos( 3 * v[ None, : ] ), frame = L ) ),
+                    ( "gaussians", lambda: SumOfGaussians( numpy.array( [ [ 0.3, 0.4 ], [ 0.7, 0.6 ] ] ) * L, numpy.array( [ 0.2, 0.25 ] ),
+                                                           weights = numpy.array( [ 1.0, 0.7 ] ), support_box = ( [ 0.0, 0.0 ], L ) ) ) )
+        a, b = numpy.meshgrid( ( numpy.arange( shape[ 0 ] ) + 0.5 ) / shape[ 0 ], ( numpy.arange( shape[ 1 ] ) + 0.5 ) / shape[ 1 ], indexing = "ij" )
+        m = ( numpy.exp( -( ( a - 0.35 ) ** 2 + ( b - 0.6 ) ** 2 ) / 0.08 ) + 0.3 ).ravel()
+        m /= m.sum()
+        for kind, target in targets:
+            ref = OtProblem( SumOfDiracsOnAGrid( shape, weights = m ), target() ).solve( Iterative( tol = 1e-12, tuning = Tuning( grid_solver = "cells" ) ) )
+            p = OtProblem( SumOfDiracsOnAGrid( shape, weights = m ), target() ).solve( Iterative( tol = 1e-12, tuning = Tuning( grid_n0 = 32 ) ) )
+            assert p.converged and p.stats[ "grid_solver" ] == f"dedicated card ( { kind } )", ( shape, p.stats )
+            w, wr = _host( p.weights ), _host( ref.weights )
+            assert numpy.allclose( w - w[ 0 ], wr - wr[ 0 ], atol = 1e-9 ), ( shape, kind, numpy.abs( ( w - w[ 0 ] ) - ( wr - wr[ 0 ] ) ).max() )
+            assert numpy.allclose( _host( p.cell_masses ), _host( ref.cell_masses ), atol = 1e-11 ), ( shape, kind )
+            assert numpy.allclose( _host( p.barycenters ), _host( ref.barycenters ), atol = 1e-8 ), ( shape, kind )
 
 _CPU_SOLVE = """
 import pickle, sys, numpy
@@ -165,11 +211,9 @@ if test( "what_the_card_grid_solver_does_not_take_goes_to_the_positions" ):
     from sdot.distributions.SumOfDiracsOnAGrid import SumOfDiracsOnAGrid
     from sdot.OtProblem import Iterative, OtProblem
     _on_card()
-    # not N x N with N a power of two; a target that is not on the box of the grid
-    for g, target in ( ( SumOfDiracsOnAGrid( ( 24, 24 ) ), Box( [ 0.0, 0.0 ], [ 1.0, 1.0 ] ) ),
-                       ( SumOfDiracsOnAGrid( ( 32, 32 ), frame = [ 0.5, 0.5 ] ), Box( [ 0.0, 0.0 ], [ 1.0, 1.0 ] ) ) ):
-        p = OtProblem( g, target ).solve( Iterative( tol = 1e-10 ) )
-        assert p.converged and "grid_solver" not in p.stats, p.stats
+    # a target that is not on the box of the grid
+    p = OtProblem( SumOfDiracsOnAGrid( ( 32, 32 ), frame = [ 0.5, 0.5 ] ), Box( [ 0.0, 0.0 ], [ 1.0, 1.0 ] ) ).solve( Iterative( tol = 1e-10 ) )
+    assert p.converged and "grid_solver" not in p.stats, p.stats
 
 
 if test( "the_card_grid_solver_takes_sharp_targets" ):
@@ -220,3 +264,53 @@ if test( "the_card_grid_solver_takes_sharp_masses" ):
     p = OtProblem( SumOfDiracsOnAGrid( ( N, N ), weights = m ), Box( [ 0.0, 0.0 ], [ 1.0, 1.0 ] ) ).solve( Iterative( tol = 1e-9, tuning = Tuning( grid_solver = "dedicated" ) ) )
     assert p.converged, p.stats
     assert numpy.allclose( _host( p.cell_masses ), m, rtol = 0, atol = 1e-8 )
+
+
+if test( "the_card_grid_solver_blurs_a_contrasted_image_first" ):
+    import numpy
+    from matplotlib.path import Path
+    from sdot.distributions.Image import Image
+    from sdot.distributions.SumOfDiracsOnAGrid import SumOfDiracsOnAGrid
+    from sdot.OtProblem import Iterative, OtProblem, Tuning
+    _on_card()
+    # the white star on black of the CPU's test, as an image of degree 0 and of degree 1: the width continuation of the card
+    # ( `gpu/GridNewton2D.cuh::solve`, the CPU's `grid/GridSteps.h::width_continuation`, the values blurred on the host )
+    P, N = 256, 32
+    t = ( numpy.arange( P + 1 ) + 0.5 ) / P
+    x, y = numpy.meshgrid( t, t, indexing = "ij" )
+    k = numpy.arange( 10 )
+    r, a = numpy.where( k % 2 == 0, 0.42, 0.17 ), numpy.pi / 2 + k * numpy.pi / 5
+    star = Path( numpy.stack( [ 0.5 + r * numpy.cos( a ), 0.5 + r * numpy.sin( a ) ], axis = 1 ) )
+    v = numpy.maximum( star.contains_points( numpy.stack( [ x.ravel(), y.ravel() ], axis = 1 ) ).reshape( P + 1, P + 1 ).astype( float ), 1e-3 )
+    for img in ( Image( v[ :-1, :-1 ].copy() ), Image( values = numpy.stack( [ v[ :-1, :-1 ], v[ :-1, 1: ], v[ 1:, :-1 ], v[ 1:, 1: ] ], -1 ), degree = 1 ) ):
+        p = OtProblem( SumOfDiracsOnAGrid( ( N, N ) ), img ).solve( Iterative( tol = 1e-9, max_iter = 100, on_failure = "ignore",
+                                                                                tuning = Tuning( grid_solver = "dedicated" ) ) )
+        print( { k: p.stats[ k ] for k in ( "status", "nb_iter", "nb_backtracks", "nb_continuation_steps", "residual", "grid_solver" ) } )
+        assert p.converged and "card" in p.stats[ "grid_solver" ] and int( p.stats[ "nb_continuation_steps" ] ) > 1, p.stats
+        assert numpy.abs( _host( p.cell_masses ) - 1 / N ** 2 ).max() < 1e-9
+
+if test( "every_step_of_the_card_grid_solver_reaches_the_same_plan" ):
+    import numpy
+    from matplotlib.path import Path
+    from sdot.distributions.Image import Image
+    from sdot.distributions.SumOfDiracsOnAGrid import SumOfDiracsOnAGrid
+    from sdot.OtProblem import Iterative, OtProblem, Tuning
+    _on_card()
+    # the steps of `grid/GridSteps.h::GridStep` on the card ( `alpha*` by `AlphaGridFn`, the crossings by `tau_limit`, the dual by
+    # `DualSlopeFn` ): the CPU's test `every_step_of_the_grid_solver_reaches_the_same_plan`
+    P, N = 256, 32
+    t = ( numpy.arange( P ) + 0.5 ) / P
+    x, y = numpy.meshgrid( t, t, indexing = "ij" )
+    k = numpy.arange( 10 )
+    r, a = numpy.where( k % 2 == 0, 0.42, 0.17 ), numpy.pi / 2 + k * numpy.pi / 5
+    star = Path( numpy.stack( [ 0.5 + r * numpy.cos( a ), 0.5 + r * numpy.sin( a ) ], axis = 1 ) )
+    v = numpy.maximum( star.contains_points( numpy.stack( [ x.ravel(), y.ravel() ], axis = 1 ) ).reshape( P, P ).astype( float ), 1e-3 )
+    p = { s: OtProblem( SumOfDiracsOnAGrid( ( N, N ) ), Image( v ) ).solve( Iterative( tol = 1e-9, max_iter = 100, on_failure = "ignore",
+                                                                                       tuning = Tuning( grid_solver = "dedicated", step = s ) ) )
+          for s in ( "trials", "limits", "search", "optimal" ) }
+    print( { s: { k: q.stats[ k ] for k in ( "status", "nb_iter", "nb_diag", "nb_backtracks" ) } for s, q in p.items() } )
+    for s, q in p.items():
+        assert q.converged and "card" in q.stats[ "grid_solver" ], ( s, q.stats )
+        assert numpy.allclose( _host( q.weights ) - _host( q.weights )[ 0 ], _host( p[ "trials" ].weights ) - _host( p[ "trials" ].weights )[ 0 ], atol = 1e-6 ), s
+    nd = { s: int( q.stats[ "nb_diag" ] ) for s, q in p.items() }
+    assert nd[ "search" ] <= nd[ "trials" ] and nd[ "optimal" ] <= nd[ "limits" ], nd

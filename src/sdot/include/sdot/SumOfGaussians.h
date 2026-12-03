@@ -176,7 +176,13 @@ struct SumOfGaussians {
     //     width from the invariances, as in 2D.
     //
     // A gaussian farther than `9 s` from the tetrahedron is nothing ( `far3` ).
-    struct Face3 { TF n[ 3 ]; TF e1[ 3 ]; TF e2[ 3 ]; TF h; TF phi1; TF cone; TF M[ 10 ]; TF lam[ 3 ][ 3 ]; int vid[ 3 ]; };
+    //
+    // On a THIN face ( `Face3::width`, the smallest height, below `thin_width` ), the barycentric coordinates `lam` have coefficients
+    // `1 / width`, and the closed form of `Int_f p phi lambda_k` cancels as `eps / width^2`: a face 1e-7 wide ( a cell cut corners
+    // first has such faces ) gave the vertices of its tetrahedra 1e-6 of the gradient. There the adjoint integrates across the width by
+    // quadrature instead ( `detail::g3_thin_face` ), the barycentric coordinates exact.
+    struct Face3 { TF n[ 3 ]; TF e1[ 3 ]; TF e2[ 3 ]; TF h; TF phi1; TF cone; TF M[ 10 ]; TF lam[ 3 ][ 3 ]; int vid[ 3 ]; TF q[ 3 ][ 2 ]; TF width; };
+    static constexpr TF thin_width = 0.05;              ///< ( standard units: the closed form loses `eps / width^2`, 4e-14 here )
     HD void face3( const TF ( &Y )[ 4 ][ 3 ], int opp, int deg, Face3 &f ) const;
     HD void tet3( SI i, const auto &pts, int deg, TF ( &Y )[ 4 ][ 3 ], Face3 ( &F )[ 4 ], TF &Mt, TF ( &Nv )[ 3 ], TF &Y2 ) const;
     HD bool far3( SI i, const auto &pts ) const;

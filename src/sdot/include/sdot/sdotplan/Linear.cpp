@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <tuple>
 #include <cstdio>
+#include <cstdlib>
 #include <cstdint>
 #if defined( __APPLE__ )
 #  include <sys/types.h>
@@ -62,12 +63,12 @@ struct Cg : LinearSolver {
         nb = std::sqrt( nb );
         last_residual = nb;
         if ( ! ( nb > 0 ) || nb <= floor ) { st.t_res += now() - t0; return true; }   // ( `floor`: see `LinearSolver` )
-        const double rtol = std::max( tol, floor / nb );
+        const double rtol = std::max( rel_tol > 0 ? rel_tol : tol, floor / nb );
         double rz = 0;
         for ( SI i = 1; i < n; ++i ) { z[ i ] = r[ i ] / L.dia[ i ]; p[ i ] = z[ i ]; rz += r[ i ] * z[ i ]; }
         double err = 1;
         int it = 0;
-        for ( ; it < maxit; ++it ) {
+        for ( ; it < ( max_iter > 0 ? max_iter : maxit ); ++it ) {
             product( p, q );
             double pq = 0;
             for ( SI i = 1; i < n; ++i ) pq += p[ i ] * q[ i ];
@@ -150,6 +151,151 @@ struct Cholesky : LinearSolver {
 };
 #endif
 
+// ---- the components of the graph ------------------------------------------------------------------
+
+/// THE LAGUERRE GRAPH MAY FALL APART: a cell whose facets all cross a region where the density is zero ( an island of lit pixels
+/// in the black, image correlation 2026-11-27 ) has no coupling left, and so has a group of cells that only touch each other. The
+/// laplacian then has one constant per COMPONENT in its kernel, not one in all, and the mass of such a component does not move with
+/// its weights: a right-hand side that is not zero on it has no solution. The multigrid, which takes the constants as the kernel,
+/// diverged there ( NaN derivatives ), the Cholesky and the CG returned a meaningless value for the island.
+///
+/// This wrapper finds the components ( `c_ij > 0` ) at each solve, in one pass. One component: the solver of the method, as is. More:
+/// the solver of the method on the component of seed 0 ( the gauge `d_0 = 0` stays its own ), renumbered; each other component on
+/// its own, its right-hand side made consistent ( its mean removed: the least squares solution ) and its mean set to zero ( its
+/// weights are known up to a constant, which changes no cell ) -- by a Jacobi CG, an isolated cell getting `d = 0`.
+struct ByComponents : LinearSolver {
+    std::unique_ptr<LinearSolver> inner;
+    std::vector<SI>     rank_of;                     ///< ( `order` ) the tree ranks of the whole system
+    std::vector<SI>     inner_ranks;                 ///< what `inner` was last ordered with
+    std::vector<SI>     parent, comp, sub;
+    Laplacian           Lm, Ls;                      ///< the component of seed 0, and the current other one
+    std::vector<double> bs, ds;
+    const double       *src = nullptr;               ///< the values of the last matrix whose components were found ...
+    SI                  src_n = -1;                  ///< ... its size
+    bool                src_one = true;              ///< ... and whether it was one component
+
+    explicit ByComponents( std::unique_ptr<LinearSolver> s ) : inner( std::move( s ) ) {}
+    const char *name() const override { return inner->name(); }
+    void order( const std::vector<SI> &r ) override { rank_of = r; inner_ranks = r; inner->order( r ); }
+    bool wants_rank( SI n ) const override { return inner->wants_rank( n ); }
+
+    SI find( SI i ) { while ( parent[ i ] != i ) i = parent[ i ] = parent[ parent[ i ] ]; return i; }
+
+    /// `out`, the laplacian of the seeds `ids` ( increasing ), renumbered `0 .. size - 1` ( `sub` holds the new numbers ). Its arrays
+    /// are NEW ones, allocated before the old ones are freed: the multigrid knows a correction of the same matrix by their address
+    void restrict_to( const Laplacian &L, const std::vector<SI> &ids, Laplacian &out ) {
+        const SI m = SI( ids.size() );
+        std::vector<SI> row( m + 1, 0 ), col;
+        std::vector<double> c, dia( m );
+        for ( SI a = 0; a < m; ++a ) {
+            const SI i = ids[ a ];
+            double s = 0;
+            for ( SI k = L.row[ i ]; k < L.row[ i + 1 ]; ++k ) {
+                const SI j = L.col[ k ];
+                if ( j < 0 || j >= L.n || ! ( L.c[ k ] > 0 ) ) continue;
+                col.push_back( sub[ j ] );
+                c.push_back( L.c[ k ] );
+                s += L.c[ k ];
+            }
+            row[ a + 1 ] = SI( col.size() );
+            dia[ a ] = s > 0 ? s : 1;
+        }
+        out.n = m;
+        out.row.swap( row ); out.col.swap( col ); out.c.swap( c ); out.dia.swap( dia );
+    }
+
+    bool solves( const Laplacian &L, const std::vector<double> &b, std::vector<double> &d ) override {
+        const SI n = L.n;
+        // a correction ( under a `floor` ) solves again the matrix of the solve it corrects ( the sweeps of `Groups.h`, as `Mg::solves`
+        // knows it ): its components are those of the last pass. Otherwise one union-find pass, each edge once ( the pattern is
+        // symmetric: `Laplacian::symmetrize` )
+        bool one;
+        if ( floor > 0 && L.c.data() == src && n == src_n )
+            one = src_one;
+        else {
+            parent.resize( n );
+            for ( SI i = 0; i < n; ++i ) parent[ i ] = i;
+            for ( SI i = 0; i < n; ++i )
+                for ( SI k = L.row[ i ]; k < L.row[ i + 1 ]; ++k ) {
+                    const SI j = L.col[ k ];
+                    if ( j <= i || j >= n || ! ( L.c[ k ] > 0 ) ) continue;
+                    const SI a = find( i ), e = find( j );
+                    if ( a != e ) parent[ std::max( a, e ) ] = std::min( a, e );
+                }
+            one = true;
+            for ( SI i = 0; i < n && one; ++i ) one = find( i ) == 0;
+            src = L.c.data(); src_n = n; src_one = one;
+        }
+
+        inner->floor = floor;
+        inner->rel_tol = rel_tol;
+        inner->max_iter = max_iter;
+        bool ok;
+        if ( one ) {
+            if ( inner_ranks != rank_of ) { inner_ranks = rank_of; inner->order( rank_of ); }
+            ok = inner->solves( L, b, d );
+        } else {
+            // the component of seed 0, with the solver of the method
+            // ( a laplacian BY RANK, `Laplacian::rk`: its rows are ranks, read by seed through `seed_of`; the rows of a component in
+            // increasing order are then already in the tree order )
+            comp.resize( n );
+            for ( SI i = 0; i < n; ++i ) comp[ i ] = find( i );
+            const SI c0 = comp[ L.row_of( 0 ) ];       // the component of seed 0
+            std::vector<SI> ids;
+            sub.assign( n, -1 );
+            for ( SI i = 0; i < n; ++i ) if ( comp[ i ] == c0 ) { sub[ i ] = SI( ids.size() ); ids.push_back( i ); }
+            restrict_to( L, ids, Lm );
+            if ( L.rk ) {
+                std::vector<SI> ranks( ids.size() );
+                for ( SI a = 0; a < SI( ids.size() ); ++a ) ranks[ a ] = a;
+                if ( ranks != inner_ranks ) { inner_ranks = ranks; inner->order( ranks ); }
+            } else if ( ! rank_of.empty() ) {            // ( the tree order of its seeds, renumbered `0 ..`: the aggregation of the multigrid )
+                std::vector<SI> by_rank( ids.size() ), ranks( ids.size() );
+                for ( SI a = 0; a < SI( ids.size() ); ++a ) by_rank[ a ] = a;
+                std::sort( by_rank.begin(), by_rank.end(), [&]( SI x, SI y ) { return rank_of[ ids[ x ] ] < rank_of[ ids[ y ] ]; } );
+                for ( SI r = 0; r < SI( ids.size() ); ++r ) ranks[ by_rank[ r ] ] = r;
+                if ( ranks != inner_ranks ) { inner_ranks = ranks; inner->order( ranks ); }
+            }
+            bs.resize( ids.size() );
+            for ( SI a = 0; a < SI( ids.size() ); ++a ) bs[ a ] = b[ L.seed_of( ids[ a ] ) ];
+            ok = inner->solves( Lm, bs, ds );
+            d.assign( n, 0.0 );
+            // the gauge is seed 0's ( by rank, its row is not the first of the component: shifted, a constant of the component's kernel )
+            const double g0 = L.rk ? ds[ sub[ L.row_of( 0 ) ] ] : 0.0;
+            for ( SI a = 0; a < SI( ids.size() ); ++a ) d[ L.seed_of( ids[ a ] ) ] = ds[ a ] - g0;
+
+            // the other components, one by one ( an isolated cell: `d = 0` )
+            std::vector<std::vector<SI>> others;
+            std::vector<SI> slot( n, -1 );
+            for ( SI i = 0; i < n; ++i ) {
+                if ( comp[ i ] == c0 ) continue;
+                SI &s = slot[ comp[ i ] ];
+                if ( s < 0 ) { s = SI( others.size() ); others.emplace_back(); }
+                others[ s ].push_back( i );
+            }
+            Cg cg;
+            for ( const auto &o : others ) {
+                if ( o.size() < 2 ) continue;
+                for ( SI a = 0; a < SI( o.size() ); ++a ) sub[ o[ a ] ] = a;
+                restrict_to( L, o, Ls );
+                double mean = 0;
+                for ( SI i : o ) mean += b[ L.seed_of( i ) ];
+                mean /= double( o.size() );
+                bs.resize( o.size() );
+                for ( SI a = 0; a < SI( o.size() ); ++a ) bs[ a ] = b[ L.seed_of( o[ a ] ) ] - mean;
+                if ( ! cg.solves( Ls, bs, ds ) ) ok = false;
+                double dm = 0;
+                for ( double v : ds ) dm += v;
+                dm /= double( o.size() );
+                for ( SI a = 0; a < SI( o.size() ); ++a ) d[ L.seed_of( o[ a ] ) ] = ds[ a ] - dm;
+            }
+        }
+        st = inner->st;
+        last_residual = inner->last_residual;
+        return ok;
+    }
+};
+
 // ---- the choice -----------------------------------------------------------------------------------
 
 int available_linear_methods() {
@@ -202,27 +348,20 @@ static bool cholesky_fits( SI n, int dim ) {
 #endif
 }
 
-std::unique_ptr<LinearSolver> linear_solver( Lin method, SI n, int dim, const LinearOptions &opts ) {
-    // AUTO. 3D: the in-house multigrid ( `Multigrid.h` ) -- the Cholesky takes minutes there ( 4 s against 800 s of linear algebra at
-    // n = 1e5 ). 2D: the Cholesky ON ONE THREAD only, up to the crossover below and if its factor fits in the memory; the multigrid
-    // otherwise. The Cholesky is sequential, the multigrid is not ( node20, Xeon Gold 5220, whole Newton solves, linear part,
-    // Cholesky / multigrid ): uniform 1e5 1.81 / 2.35 s on 1 thread, 1.81 / 0.83 on 4, 1.81 / 0.65 on 8; uniform 3e5 9.4 / 14.0 on 1,
-    // 9.6 / 2.6 on 8; lines 1e5 2.4 / 9.5 on 1, 2.5 / 2.3 on 8; uniform 1e6 74 / 69 on 1, 76 / 7.9 on 16. Its factor weighs
-    // ~35 bytes x n log2 n ( 0.7 GB over the multigrid at 1e6 ). Since the fused passes, the spinning pool and the compact matrices
-    // ( `Multigrid.h` ), the multigrid's linear part, uniform 1e5: 0.53 / 0.43 / 0.39 s on 8 / 16 / 36 threads; 1e6: 9.5 / 5.6 / 4.5.
-    constexpr SI CHOLESKY_MAX_AUTO_2D = 600000;
+static std::unique_ptr<LinearSolver> bare_linear_solver( Lin method, SI n, int dim, const LinearOptions &opts ) {
+    // AUTO = THE MULTIGRID, any dimension, size and thread count ( lmo, 2026-12-01, whole 2D solves on ONE thread, linear part,
+    // Cholesky / multigrid: n = 1e4 within +-0.24 s either way, 3e4 0.81-0.92, 1e5 0.46-0.79, 3e5 0.22-0.54, 6e5 0.07-0.39, its peak
+    // RSS 4-17 % lower; the Cholesky won only on the dumped `lines` 1e5 system, by 28 %; on several threads and in 3D the multigrid
+    // wins by far ). The Cholesky stays an option: exact, for tiny systems and tests.
     if ( method == Lin::AUTO )
-        method = dim >= 3 || n > CHOLESKY_MAX_AUTO_2D || cpu_thread_pool().nb_workers() > 1 ? Lin::MG : Lin::CHOLESKY;
-    // `AMG` was AMGCL, which is gone: its place is taken by the multigrid ( `LinearOptions::amg_variant` is ignored )
-    if ( method == Lin::AMG )
         method = Lin::MG;
     if ( method == Lin::CHOLESKY && ! cholesky_fits( n, dim ) )
         method = Lin::MG;
     if ( method == Lin::MG ) {
         auto res = std::make_unique<Mg>();
-        if ( dim >= 3 ) res->nu = 1;                     // measured: a 15-entry row carries information far enough ( see `Multigrid.h` )
+        // ONE AGGRESSIVE LEVEL in 3D: the same time and a third less memory ( `Multigrid.h` ); in 2D an option ( slower, lighter )
+        res->agg_levels = opts.mg_agg >= 0 ? opts.mg_agg : dim >= 3 ? 1 : 0;
         if ( opts.tol > 0 ) res->tol = opts.tol;
-        if ( opts.mg_pack > 0 ) res->pack = opts.mg_pack;
         if ( opts.mg_recycle >= 0 ) res->recycle = opts.mg_recycle;
         if ( opts.mg_nu > 0 ) res->nu = opts.mg_nu;
         if ( opts.mg_stop > 0 ) res->stop = opts.mg_stop;
@@ -235,6 +374,11 @@ std::unique_ptr<LinearSolver> linear_solver( Lin method, SI n, int dim, const Li
     auto res = std::make_unique<Cg>();
     if ( opts.tol > 0 ) res->tol = opts.tol;
     return res;
+}
+
+/// the solver of `method`, behind `ByComponents` ( a graph that falls apart )
+std::unique_ptr<LinearSolver> linear_solver( Lin method, SI n, int dim, const LinearOptions &opts ) {
+    return std::make_unique<ByComponents>( bare_linear_solver( method, n, dim, opts ) );
 }
 
 } // namespace sdotplan

@@ -6,6 +6,8 @@
 #include "HexZones.h"
 #include "HexMG.h"
 #include "HexTensor.h"
+#include "HexFourier.h"
+#include "HexLines.h"
 #include "HexGMG.h"
 #include "HexGMG2.h"
 #include "lanczos.h"
@@ -39,6 +41,9 @@ struct Solver {
     std::vector<std::array<int,2>> frame_axes;
     std::string prec_kind = "mg";                   // mg ( Galerkin V-cycle ) | bpx ( additive tent blurs ) | jacobi
     hexgrid::HexMG mg;
+    hexgrid::HexFourier four;                       // ( PREC=dct )
+    hexgrid::HexLines lines;                        // ( PREC=lines | tensor_lines: recursive filters along the 3 line directions )
+    std::vector<T> zl_;
 #ifdef TENS_DOUBLE
     hexgrid::HexTensor tens;
 #else
@@ -95,6 +100,12 @@ struct Solver {
     void setup_mg() {
         auto t0 = clk::now();
         if( prec_kind == "frames" ) { setup_frames(); t_setup += secs( t0 ); return; }
+        if( prec_kind == "dct" ) { four.build( R, Wc, dg ); t_setup += secs( t0 ); return; }
+        if( prec_kind == "lines" || prec_kind == "tensor_lines" ) {
+            if( const char *a = std::getenv( "LINES_A" ) ) { lines.alphas.clear(); for( std::string v = a; ! v.empty(); ) { const size_t c = v.find_first_of( ",;" ); lines.alphas.push_back( std::atof( v.substr( 0, c ).c_str() ) ); v = c == std::string::npos ? "" : v.substr( c + 1 ); } }
+            lines.build( n, nb, Ws, dg );
+            if( prec_kind == "lines" ) { t_setup += secs( t0 ); return; }
+        }
         if( prec_kind == "gmg2" ) {
             if( ! gmg_ready ) { if( const char *nu_ = std::getenv( "GMG_NU" ) ) gmg2.nu = std::atoi( nu_ ); if( const char *r2 = std::getenv( "GMG_R2" ) ) gmg2.ring2_planes_ratio = std::atof( r2 ); if( const char *ch = std::getenv( "GMG_CHEB" ) ) gmg2.cheb = std::atoi( ch ); if( const char *al = std::getenv( "GMG_ALPHA" ) ) gmg2.cheb_alpha = std::atof( al ); gmg2.wfloat = ! std::getenv( "GMG_DOUBLE" ); gmg2.fused = ! std::getenv( "GMG_UNFUSED" ); gmg2.lag = std::getenv( "GMG_LAG" ) != nullptr; gmg2.setup_levels( R, Wc ); gmg_ready = true; }
             gmg2.setup_ops( Ws, ex );
@@ -133,7 +144,7 @@ struct Solver {
             t_setup += secs( t0 );
             return;
         }
-        if( prec_kind == "tensor" ) { // conductances along the rows ( dr^2 ) and the G columns ( di^2, di = 2 dx )
+        if( prec_kind == "tensor" || prec_kind == "tensor_lines" ) { // conductances along the rows ( dr^2 ) and the G columns ( di^2, di = 2 dx )
             std::vector<T> ka( n, 0 ), kb( n, 0 );
             const bool ax = tens.mode == 1;          // ( axial: the column offset is dq; checkerboard: di = 2 dx )
             const bool off = tens.mode == 3;         // ( offset rows: the column offset is the physical dx )
@@ -335,6 +346,13 @@ struct Solver {
                     for( auto &H : frames ) { H.apply( Wc, r.data(), zf.data() ); for( int i = 0; i < n; ++i ) z_[ i ] += zf[ i ] / T( frames.size() ); }
                 }
                 else if( prec_kind == "gmg" ) gmg.apply( r.data(), z_.data() );
+                else if( prec_kind == "dct" ) four.apply( r.data(), z_.data() );
+                else if( prec_kind == "lines" ) lines.apply( n, r.data(), z_.data() );
+                else if( prec_kind == "tensor_lines" ) { // the tensor blur with its fine Jacobi term replaced by the line filters
+                    tens.apply( Wc, r.data(), z_.data() ); zl_.resize( n ); lines.apply( n, r.data(), zl_.data() );
+                    static const T lw = std::getenv( "LINES_W" ) ? std::atof( std::getenv( "LINES_W" ) ) : 1;
+                    for( int i = 0; i < n; ++i ) z_[ i ] += lw * zl_[ i ] - ( dg[ i ] > 0 ? r[ i ] / dg[ i ] : 0 );
+                }
                 else if( prec_kind == "bpx" ) mg.apply_bpx( r.data(), z_.data() ); else if( prec_kind == "tensor" ) tens.apply( Wc, r.data(), z_.data() ); else mg.apply( r.data(), z_.data() ); T mz = 0; for( T v : z_ ) mz += v; mz /= n; for( T &v : z_ ) v -= mz; }
             else for( int i = 0; i < n; ++i ) z_[ i ] = dg[ i ] > 0 ? r[ i ] / dg[ i ] : 0;
         };

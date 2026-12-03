@@ -116,11 +116,22 @@ solve: no criterion reads the weights, so no pair can turn up closer than expect
 
 A cloud without aggregates takes the ordinary path, unchanged to the bit. The card's solver ( 2D and 3D ) runs the same Newton:
 the cells of the members are made by a pass of their own ( one warp each, their planes in double in the seed's frame ), the
-roots' system is assembled and solved on the card, and the small blocks of the aggregates on the host. A periodicity and
-`step = "limits"` ( the 2D limits of the step do not know the groups ) keep the aggregation, which merges what the doubles
-cannot separate; each cluster then becomes a root aggregate ( with the separations of scales inside it as nested ones ), split
-by a Newton on its virtual weights. On the degenerate clouds of the tests, `stats[ "residual_full" ]` drops from about `1e-6`
-( relative, for a pair `1e-9` apart ) to the tolerance on every path, the nested pair included.
+roots' system is assembled and solved on the card, and the small blocks of the aggregates on the host.
+
+* **A periodicity**: the tree is that of the seeds as the diagram folds them. The images of the members are ordinary seeds for
+  them ( only the seeds themselves are joined by the planes of a group ). Two seeds close through the torus only, on either side
+  of the edge of the fold, are found on the seeds moved by half a period, and their group is folded in one piece with the map of
+  its representative ( a member then sits a little outside the support; `stats[ "groups" ]` says so ).
+* **Partial transport** ( a sink ), on the CPU and on the card ( 2D ): the same tree, the sink being one more neighbour of the roots
+  ( and of the members, in the blocks of their aggregates ); its weight is the gauge, so no seed's is fixed.
+* `step = "limits"` ( the 2D limits of the step do not know the groups ) and a **radial integrand** ( `radial_func`: the
+  tree's Newton does not know the radial factor ) keep the aggregation, which merges what the doubles cannot separate. Each
+  cluster then becomes a root aggregate ( with the separations of scales inside it as nested ones ), split by a Newton on its
+  virtual weights. With a radial integrand the members integrate the factor with the outer weight of their root: the virtual
+  weights only split the merged cell.
+
+On the degenerate clouds of the tests, `stats[ "residual_full" ]` drops from about `1e-6` ( relative, for a pair `1e-9` apart )
+to the tolerance on every path, the nested pair included.
 
 ![The same plan, merged and split](/guide/img/duplicates-solver.png)
 
@@ -166,7 +177,14 @@ masses, the merged barycentre for every member ), and the derivatives are those 
 
 ### Limits
 
-* The aggregates are found on readable positions only. Under `jax.jit` they are not looked for ( give a `Groups` ), and a
-  duplicate is then degenerate, as before.
-* There are no groups with a periodicity yet. On the card, the dedicated cells take them in the solve and in `laplacian_solve`:
-  a grouped `PowerDiagram`'s other calls take the generic kernels.
+* The aggregates are found on readable positions only. Under `jax.jit` with **traced positions** the solver neither builds the
+  tree nor looks for exact duplicates ( `stats[ "duplicates" ]`: "not checked" ), and `OtProblem.solve` takes no `Groups`:
+  close pairs are still merged by the aggregation, at the floor of the doubles, and an exact duplicate is degenerate ( its
+  cell overlaps its twin's ). Keep the positions out of the trace when the cloud may hold twins ( a constant of the jitted
+  function: the weights, the masses and the density can stay traced, and the tree is then found ), or remove the duplicates
+  first. A `PowerDiagram` takes a `Groups` under `jax.jit` ( `groups = find_groups( positions )` built outside ).
+* The card's solve with a **sink** ( partial transport ) has the tree but not the aggregation: with `aggregate = False`, or
+  traced positions, twins stay at the floor of the doubles ( an exact duplicate degenerate ).
+* With a periodicity, the derivatives of a plan with groups follow the same path as without one, but are not covered by a test
+  yet. On the card, the dedicated cells take the groups in the solve and in `laplacian_solve`: a grouped `PowerDiagram`'s other
+  calls take the generic kernels.

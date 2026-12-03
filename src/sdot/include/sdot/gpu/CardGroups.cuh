@@ -7,9 +7,11 @@
 // ordinary seed ( its true position, its OUTER weight: the cells of the others are unchanged ), and between two members the
 // plane is the bisector of their virtual diracs in the frame of their lowest common aggregate, at its scale. On the card:
 //
-//   * the cells of the MEMBERS are made by a pass of their own ( `Cell2D.cuh::group_pass`, one warp each ): the planes of the
-//     other members of their root first ( `plane`, in double, in the seed's frame ), then the tree's walk, which leaves the
-//     members of the root out;
+//   * the cells of the MEMBERS are made by a pass of their own ( `Cell2D.cuh::group_pass`, one warp each ). In a SMALL root
+//     ( `cell/GroupWalk.h`, the CPU's rule ): the planes of the other members of their root first ( `plane`, in double, in the
+//     seed's frame ), then the tree's walk, which leaves the members of the root out. In a LARGE one ( `met_by_walk` ): the walk
+//     meets the other members like any seed and cuts them by `plane`, a node the float test lets through tested again in double
+//     ( `WarpCell::members_may_cut`, `cell/PruningTol.h` ); the members' cells in small slots first ( `group_pass` );
 //   * a facet between a member and a seed outside its root is written by the MEMBER ( both sides, whatever the ranks ): a cell
 //     outside sees exact duplicates through planes that coincide and keeps one of them, the member's cell sees its own facet;
 //   * each facet's coefficient is with respect to its own weights: the outer ones, or in the frame of the lowest common
@@ -18,6 +20,9 @@
 // Every array is indexed by RANK ( the tree's order ), the aggregates by their number ( a parent before its children ).
 // `root == nullptr`: no groups.
 // =====================================================================================
+
+#include "../cell/GroupWalk.h"
+#include "../cell/PruningTol.h"
 
 namespace sdot::gpu {
 
@@ -38,6 +43,22 @@ struct CardGroups {
     __device__ __forceinline__ bool member( TR k ) const { return root && root[ k ] >= 0; }
     __device__ __forceinline__ bool same( TR k0, TR k1 ) const { return root && k0 != k1 && root[ k0 ] >= 0 && root[ k0 ] == root[ k1 ]; }
     __device__ __forceinline__ double scale_of( int a ) const { return a < 0 ? 1.0 : agg_scale[ a ]; }
+
+    /// `next` as a function ( `member_met_by_walk` )
+    struct NextOf { const TR *next; HD TR operator()( TR k ) const { return next[ k ]; } };
+
+    /// whether the cell of `k` meets the other members of its root through the walk ( `cell/GroupWalk.h`, the CPU's rule: a
+    /// root of more than `small_group` members, `k` not in a site of duplicates ), and not all of them first. Why the walk's
+    /// pruning sees them: the nodes' majorants are of the OUTER weights, a member's being its true weight `W_root + s^2 v`
+    /// rounded, and the plane between two members ( `plane` ) is the true power bisector of these; both tests of a node keep a
+    /// margin above these roundings ( the majorant constant raised by 1e-6 of its scale, `AaBsp._weight_majorant`; the float
+    /// test 1e-6 of its terms, `vertex_may_go`; the double one 64 eps, `cell/PruningTol.h`, as the CPU's `can_cut_tol` ).
+    __device__ __forceinline__ bool met_by_walk( TR k ) const {
+        if ( ! member( k ) )
+            return false;
+        const int a = parent[ k ];
+        return member_met_by_walk( k, NextOf{ next }, a >= 0 && agg_outer[ a ] == 0 );
+    }
 
     /// the weight of `k` in the frame of `L` ( `diagram/Common.h::frame_weight` )
     __device__ double frame_weight( TR k, int L ) const {

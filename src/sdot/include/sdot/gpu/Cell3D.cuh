@@ -81,8 +81,36 @@ using gpu2d::TIOf;
 using gpu2d::ERROR_KIND_FAILURE;
 using gpu2d::DensConst;
 
-/// the variant, the same parameters as in 2D ( `PowerDiagram_Bsp.card_variant_for` )
-template<class TK,class TR,class TN,int MAX_HEIGHT> using Variant = gpu2d::Variant<TK,TR,TN,MAX_HEIGHT>;
+/// THE PROBE, an experiment's variant only ( `Variant< TK, TR, TN, H, 1 >`, never chosen by `card_variant_for` ): counters and
+/// clocks per pass, read back and printed by `Card::run` ( `PROBE3 ...` lines ). The default variant compiles none of it.
+template<class V> struct Probe3 : V { static constexpr bool PROBE = true; };
+template<class V> constexpr bool probed3 = requires { V::PROBE; };
+
+/// the variant, the same parameters as in 2D ( `PowerDiagram_Bsp.card_variant_for` ); `PROBE`: see `Probe3`
+template<class TK,class TR,class TN,int MAX_HEIGHT,int PROBE = 0>
+using Variant = std::conditional_t<PROBE != 0,Probe3<gpu2d::Variant<TK,TR,TN,MAX_HEIGHT>>,gpu2d::Variant<TK,TR,TN,MAX_HEIGHT>>;
+
+/// what the probe counts per pass ( `P3_CY_*`: SM cycles, lane 0's clock, summed over the cells )
+enum : int { P3_CELLS, P3_NODES, P3_OPEN, P3_LEAVES, P3_PLANES, P3_CUTS, P3_EMPTY, P3_FACES, P3_SEED_FACES, P3_VERTS,
+             P3_CY_CELL, P3_CY_START, P3_CY_WALK, P3_CY_PLANES, P3_CY_NONE, P3_CY_DONE, P3_CY_RESOLVE, P3_CY_FINISH, P3_NB };
+constexpr int P3_SPREAD = 32;                            ///< copies of the counters ( fewer atomics on one address )
+struct Probe3Stats { unsigned long long c[ 3 ][ P3_SPREAD ][ P3_NB ]; };
+
+/// the probe of one cell: counter `i` held by lane `i` ( one register: the warp's values are uniform )
+struct NoProbe3 { static constexpr bool ON = false; };
+struct OnProbe3 {
+    static constexpr bool ON = true;
+    unsigned acc = 0;
+    __device__ __forceinline__ void add( int i, unsigned x ) { acc += ( int( threadIdx.x & 31 ) == i ) ? x : 0u; }
+    __device__ __forceinline__ void flush( Probe3Stats *st, int pass, unsigned long long gwarp ) {
+        const int lane = threadIdx.x & 31;
+        if ( lane < P3_NB && acc )
+            atomicAdd( &st->c[ pass ][ gwarp % P3_SPREAD ][ lane ], ( unsigned long long ) acc );
+        acc = 0;
+    }
+};
+template<class Pr> constexpr bool probe_on = std::decay_t<Pr>::ON;
+__device__ __forceinline__ long long probe_clock() { return clock64(); }
 
 /// what a cell gives ( the bits of `gpu2d::Out` )
 constexpr unsigned MEASURES = gpu2d::MEASURES, FACETS = gpu2d::FACETS, VJP = gpu2d::VJP, MOMENTS = gpu2d::MOMENTS;
@@ -191,37 +219,129 @@ __device__ __forceinline__ void widen( Plane<TK> &p, TK L ) {
 
 // ---- the tree, as the kernel reads it ( see `Cell2D.cuh` ) --------------------------------------------------------------
 
-/// ONE NODE, one aligned record in float: 32 bytes for a Voronoi node, 48 weighted ( `int` slices )
+/// ONE NODE, one aligned record in float: 32 bytes for a Voronoi node, 48 weighted ( `int` slices ).
+///
+/// THE SIDES CARRY A RESIDUAL ( `Cell2D.cuh::Node` ): `lo` / `hi` the float sides rounded outward, and in the word `rc`
+/// four bits per side, the rest in units of `|side| / 2^27` ( `node_unit` ), toward the true side ( still outward ): an
+/// ulp of the coordinate / 8 to / 16 instead of a whole one. Float sides alone are off by an ulp of the COORDINATE
+/// ( 6e-8 near 0.5 ): a spike whose central cells are 1e-8 wide prunes nothing near them ( 21 400 planes per cell for
+/// 15 faces at 1e6 seeds ). There is no padding to hold them in 3D, so `rc` takes the place of the slice's end:
+///
+///   * bits 0-3   the number of seeds, saturated at 15: the inner nodes only ask "empty or not", a leaf holds
+///                `max_seeds_per_leaf` ( 10 ) -- more only for seeds at one place, and then 15 says "read the end as the
+///                next node's `beg`" ( preorder: the next node starts where a leaf ends; the last one ends at `n` );
+///   * bits 4-15  the residuals of `lo[ 0, 1, 2 ]`, 16-27 those of `hi[ 0, 1, 2 ]`;
+///   * bits 28-31 ( weighted ) the residual of `b`, rounded up the same way.
+///
+/// THE MAJORANT is `w( q ) <= a . ( q - lo ) + b` ( `lo` the float corner, exact ): the constant is the weight NEAR the
+/// node, not at the origin, so its rounding and the kernel's float products stay relative to the node's own scale --
+/// counted from the origin, `b` and `a . p0` were two large numbers whose difference made the pruning ( a spike's trial
+/// weights: every cell proposed 12 200 planes ).
 template<bool W,class TR> struct alignas( 16 ) Node;
-template<class TR> struct alignas( 16 ) Node<false,TR> { float lo[ 3 ], hi[ 3 ]; TR beg, end; };
-template<class TR> struct alignas( 16 ) Node<true,TR>  { float lo[ 3 ], hi[ 3 ], a[ 3 ], b; TR beg, end; };
+template<class TR> struct alignas( 16 ) Node<false,TR> { float lo[ 3 ], hi[ 3 ]; unsigned rc; TR beg; };
+template<class TR> struct alignas( 16 ) Node<true,TR>  { float lo[ 3 ], hi[ 3 ]; unsigned rc; float a[ 3 ], b; TR beg; };
+static_assert( sizeof( Node<false,int> ) == 32 && sizeof( Node<true,int> ) == 48, "the 3D card nodes keep their sizes" );
 
 /// the first bytes of a node: what the ordering of two children reads
 struct Box { float lo[ 3 ], hi[ 3 ]; };
+struct BoxR { float lo[ 3 ], hi[ 3 ]; unsigned rc; };        ///< ... with the residuals ( a fine cell: `proximity` )
 
-/// a node seen from the seed: its box in the seed's frame, the majorant's slopes and constant `c = w0 - b - a . p0`
+/// the unit of a residual: `|x| / 2^27` ( a power-of-two scaling: exact )
+__host__ __device__ __forceinline__ float node_unit( float x ) { return fabsf( x ) * 7.450580596923828e-09f; }
+
+/// field `k` of a node's word ( see `Node` ): 0 the count, 1 + d the low side `d`, 4 + d the high one, 7 the constant
+__device__ __forceinline__ unsigned node_field( unsigned rc, int k ) { return ( rc >> ( 4 * k ) ) & 15u; }
+
+/// ... as a float ( `2^23 + r` by its bits, less `2^23`: exact, and no conversion instruction )
+__device__ __forceinline__ float node_res( unsigned rc, int k ) { return __int_as_float( 0x4b000000u | node_field( rc, k ) ) - 8388608.f; }
+
+/// the residual toward `v` of `x`, `v` rounded to `x`: how many units fit in `|x - v|`, at most 15
+__device__ __forceinline__ unsigned node_residual( float x, double v ) {
+    const double u = double( node_unit( x ) ), r = fabs( double( x ) - v ) / u;
+    return u > 0 && r == r && r < 1e30 ? unsigned( fmin( 15.0, floor( r ) ) ) : 0u;
+}
+
+/// THE BOX AND THE SLICE of a node ( see `Node` ), from the double sides
+template<class ND>
+__device__ __forceinline__ void set_node3( ND &nd, const double ( &lo )[ 3 ], const double ( &hi )[ 3 ], long long beg, long long end ) {
+    unsigned rc = unsigned( end - beg >= 15 ? 15 : ( end > beg ? end - beg : 0 ) );
+    for ( int d = 0; d < 3; ++d ) {
+        nd.lo[ d ] = __double2float_rd( lo[ d ] );
+        nd.hi[ d ] = __double2float_ru( hi[ d ] );
+        rc |= node_residual( nd.lo[ d ], lo[ d ] ) << ( 4 * ( 1 + d ) );
+        rc |= node_residual( nd.hi[ d ], hi[ d ] ) << ( 4 * ( 4 + d ) );
+    }
+    nd.rc  = rc;
+    nd.beg = decltype( nd.beg )( beg );
+}
+
+/// THE MAJORANT of a node whose box is set ( `set_node3` ): `w( q ) <= a . q + b0` for every seed `q` of the node, `a` the
+/// slopes the kernel reads ( floats, exactly ), `b0` an exact bound for these slopes ( the tightening is the caller's ),
+/// written as `a . ( q - lo ) + b`, `b = b0 + a . lo` rounded up with its residual
+template<class ND>
+__device__ __forceinline__ void set_majorant3( ND &nd, const float ( &a )[ 3 ], double b0 ) {
+    double b = b0, mag = fabs( b0 );
+    for ( int d = 0; d < 3; ++d ) {
+        nd.a[ d ] = a[ d ];
+        const double t = double( a[ d ] ) * double( nd.lo[ d ] );
+        b += t;
+        mag += fabs( t );
+    }
+    b += 4e-16 * mag;                                    // ( the roundings of the four double additions )
+    nd.b  = __double2float_ru( b );
+    nd.rc = ( nd.rc & 0x0fffffffu ) | ( node_residual( nd.b, b ) << 28 );
+}
+
+/// a node's side seen from the seed, `( x - fh ) + s - fl`, without its residual
+__device__ __forceinline__ float side_raw( float x, float fh, float fl, float s ) { return ( ( x - fh ) + s ) - fl; }
+
+/// a node seen from the seed: its box in the seed's frame, the majorant's slopes and constant `c = w0 - b + a . L`
+/// ( `L` the float corner in the seed's frame: `w( y ) <= a . y + w0 - c` )
 struct CBox { float lo[ 3 ], hi[ 3 ], a[ 3 ], c; };
 
 /// `s`: the translation of an IMAGE of the tree ( periodicity, zero otherwise ), the majorant rewritten for the translated seeds
-template<bool W,class TR>
+template<bool RES,bool W,class TR>
 __device__ __forceinline__ CBox centred( const Node<W,TR> &nd, const SeedF &f, float sx = 0.f, float sy = 0.f, float sz = 0.f ) {
     CBox B;
-    B.lo[ 0 ] = ( ( nd.lo[ 0 ] - f.xh ) + sx ) - f.xl;
-    B.lo[ 1 ] = ( ( nd.lo[ 1 ] - f.yh ) + sy ) - f.yl;
-    B.lo[ 2 ] = ( ( nd.lo[ 2 ] - f.zh ) + sz ) - f.zl;
-    B.hi[ 0 ] = ( ( nd.hi[ 0 ] - f.xh ) + sx ) - f.xl;
-    B.hi[ 1 ] = ( ( nd.hi[ 1 ] - f.yh ) + sy ) - f.yl;
-    B.hi[ 2 ] = ( ( nd.hi[ 2 ] - f.zh ) + sz ) - f.zl;
+    const unsigned rc = nd.rc;
+    // the box is rounded OUTWARD ( `set_node3` ), and its distance to the seed is taken on both halves of the seed, the
+    // residual added ( `RES` ): an error relative to that distance, not to the coordinates. The residuals are at most 1.1e-7
+    // of a coordinate: only a cell much smaller than that reads them ( `local_radius3`; elsewhere they would cost 12 % of a
+    // uniform sweep for nothing, the work per node being the warp's alone )
+    const float L0 = side_raw( nd.lo[ 0 ], f.xh, f.xl, sx ), L1 = side_raw( nd.lo[ 1 ], f.yh, f.yl, sy ), L2 = side_raw( nd.lo[ 2 ], f.zh, f.zl, sz );
+    B.lo[ 0 ] = L0; B.lo[ 1 ] = L1; B.lo[ 2 ] = L2;
+    B.hi[ 0 ] = side_raw( nd.hi[ 0 ], f.xh, f.xl, sx );
+    B.hi[ 1 ] = side_raw( nd.hi[ 1 ], f.yh, f.yl, sy );
+    B.hi[ 2 ] = side_raw( nd.hi[ 2 ], f.zh, f.zl, sz );
+    if constexpr ( RES ) {
+        B.lo[ 0 ] += node_res( rc, 1 ) * node_unit( nd.lo[ 0 ] );
+        B.lo[ 1 ] += node_res( rc, 2 ) * node_unit( nd.lo[ 1 ] );
+        B.lo[ 2 ] += node_res( rc, 3 ) * node_unit( nd.lo[ 2 ] );
+        B.hi[ 0 ] -= node_res( rc, 4 ) * node_unit( nd.hi[ 0 ] );
+        B.hi[ 1 ] -= node_res( rc, 5 ) * node_unit( nd.hi[ 1 ] );
+        B.hi[ 2 ] -= node_res( rc, 6 ) * node_unit( nd.hi[ 2 ] );
+    }
+    float ms = 0.f;
     if ( sx != 0.f || sy != 0.f || sz != 0.f ) {         // ( a translation widens the box by a few ulps of itself )
-        const float m = 4e-7f * ( fabsf( sx ) + fabsf( sy ) + fabsf( sz ) );
+        ms = fabsf( sx ) + fabsf( sy ) + fabsf( sz );
+        const float m = 4e-7f * ms;
         for ( int d = 0; d < 3; ++d ) { B.lo[ d ] -= m; B.hi[ d ] += m; }
     }
     if constexpr ( W ) {
         B.a[ 0 ] = nd.a[ 0 ];
         B.a[ 1 ] = nd.a[ 1 ];
         B.a[ 2 ] = nd.a[ 2 ];
-        // the margin of `b` ( 1e-6 of the scale ) is far above these roundings
-        B.c = ( ( f.wh - nd.b ) + f.wl ) - ( nd.a[ 0 ] * ( f.xh - sx ) + nd.a[ 1 ] * ( f.yh - sy ) + nd.a[ 2 ] * ( f.zh - sz ) );
+        // `w0 - b` on the two halves of the weight, the residual of `b` added, then `a . L`: every rounding is relative to
+        // these terms ( the node's scale ), and taken off `c` -- the test must not prune more than the exact one
+        // ( and the roundings of the vertex test, `vertex_may_go`: of `c` itself and of `a . y`, `y` in the box )
+        // ( `|a . L| <= ay` and `|c| <= |wd| + ay` up to these roundings: 1.5e-6 ( |wd| + ay ) covers 5e-7 of each term )
+        const float wd = f.wh - nd.b;
+        const float ay = fabsf( nd.a[ 0 ] ) * fmaxf( fabsf( B.lo[ 0 ] ), fabsf( B.hi[ 0 ] ) ) + fabsf( nd.a[ 1 ] ) * fmaxf( fabsf( B.lo[ 1 ] ), fabsf( B.hi[ 1 ] ) )
+                       + fabsf( nd.a[ 2 ] ) * fmaxf( fabsf( B.lo[ 2 ] ), fabsf( B.hi[ 2 ] ) );
+        float c = wd + f.wl;
+        if constexpr ( RES ) c += node_res( rc, 7 ) * node_unit( nd.b );
+        c += ( nd.a[ 0 ] * L0 + nd.a[ 1 ] * L1 ) + nd.a[ 2 ] * L2;
+        B.c = c - 1.5e-6f * ( fabsf( wd ) + ay ) - 5e-7f * ( fabsf( nd.a[ 0 ] ) + fabsf( nd.a[ 1 ] ) + fabsf( nd.a[ 2 ] ) ) * ms;
     } else {
         B.a[ 0 ] = B.a[ 1 ] = B.a[ 2 ] = B.c = 0;
     }
@@ -255,7 +375,7 @@ __device__ __forceinline__ bool vertex_may_go( const CBox &B, float vx, float vy
     const float ux = yx - vx, uy = yy - vy, uz = yz - vz;
     float s = ux * ux + uy * uy + uz * uz - ( vx * vx + vy * vy + vz * vz );
     if constexpr ( W )
-        s += B.c - ( B.a[ 0 ] * yx + B.a[ 1 ] * yy + B.a[ 2 ] * yz );
+        s += B.c - ( B.a[ 0 ] * yx + B.a[ 1 ] * yy + B.a[ 2 ] * yz );   // ( the roundings of these terms: taken off `c`, `centred` )
     return s <= 0.f;
 }
 
@@ -283,11 +403,24 @@ __device__ __forceinline__ bool vertex_may_go( const CBox &B, double vxd, double
     return s <= 1e-6f * t;
 }
 
-/// the squared distance from the seed to a box: the ORDER of two children, not a test
-__device__ __forceinline__ float proximity( const Box &b, const SeedF &f, float sx = 0.f, float sy = 0.f, float sz = 0.f ) {
-    const float ex = fmaxf( fmaxf( b.lo[ 0 ] + sx - f.xh, f.xh - b.hi[ 0 ] - sx ), 0.f );
-    const float ey = fmaxf( fmaxf( b.lo[ 1 ] + sy - f.yh, f.yh - b.hi[ 1 ] - sy ), 0.f );
-    const float ez = fmaxf( fmaxf( b.lo[ 2 ] + sz - f.zh, f.zh - b.hi[ 2 ] - sz ), 0.f );
+/// the squared distance from the seed to a box: the ORDER of two children, not a test. `RES` ( a fine cell, `local_radius3` ): the
+/// sides with their residuals, from both halves of the seed -- the order matters there ( `Cell2D.cuh::proximity` ); elsewhere the
+/// plain sides ( the residuals would cost some 15 % of a uniform sweep's descent and change nothing )
+template<bool RES,class ND>
+__device__ __forceinline__ float proximity( const ND &n, const SeedF &f, float sx = 0.f, float sy = 0.f, float sz = 0.f ) {
+    if constexpr ( RES ) {
+        const unsigned rc = n.rc;
+        const float ex = fmaxf( fmaxf( side_raw( n.lo[ 0 ], f.xh, f.xl, sx ) + node_res( rc, 1 ) * node_unit( n.lo[ 0 ] ),
+                                       node_res( rc, 4 ) * node_unit( n.hi[ 0 ] ) - side_raw( n.hi[ 0 ], f.xh, f.xl, sx ) ), 0.f );
+        const float ey = fmaxf( fmaxf( side_raw( n.lo[ 1 ], f.yh, f.yl, sy ) + node_res( rc, 2 ) * node_unit( n.lo[ 1 ] ),
+                                       node_res( rc, 5 ) * node_unit( n.hi[ 1 ] ) - side_raw( n.hi[ 1 ], f.yh, f.yl, sy ) ), 0.f );
+        const float ez = fmaxf( fmaxf( side_raw( n.lo[ 2 ], f.zh, f.zl, sz ) + node_res( rc, 3 ) * node_unit( n.lo[ 2 ] ),
+                                       node_res( rc, 6 ) * node_unit( n.hi[ 2 ] ) - side_raw( n.hi[ 2 ], f.zh, f.zl, sz ) ), 0.f );
+        return ex * ex + ey * ey + ez * ez;
+    }
+    const float ex = fmaxf( fmaxf( n.lo[ 0 ] + sx - f.xh, f.xh - n.hi[ 0 ] - sx ), 0.f );
+    const float ey = fmaxf( fmaxf( n.lo[ 1 ] + sy - f.yh, f.yh - n.hi[ 1 ] - sy ), 0.f );
+    const float ez = fmaxf( fmaxf( n.lo[ 2 ] + sz - f.zh, f.zh - n.hi[ 2 ] - sz ), 0.f );
     return ex * ex + ey * ey + ez * ez;
 }
 
@@ -313,6 +446,8 @@ struct Problem {
     const SeedT      *seeds;                             ///< the seeds in tree order, in the kernel's form
     Strided<TF,2>     pos64;                             ///< the seeds as given, `[ n, 3 ]`, tree order
     Strided<TF,1>     w64;                               ///< the weights as given ( W only )
+    Strided<TF,3>     node_box64;                        ///< GROUPS: the tree's boxes as built ( `[ nodes, 2, 3 ]` ), read in double by the
+                                                         ///< walk of a member of a LARGE root ( `MemCell::members_may_cut` )
     Strided<TF,1>     box_min, box_max;                  ///< the domain
     Cuts<TF>          cuts;                              ///< ... and its other half-spaces ( a convex polytope ), identifiers `-7 - j`
     Strided<TI,1>     ids;                               ///< rank -> the user's index
@@ -342,6 +477,9 @@ struct Problem {
     StridedOut<TF,1>  grad_w;                            ///< ... -> the weights, rank order ( may be null )
     StridedOut<TF,2>  bary;                              ///< MOMENTS: the barycentre ( the seed if empty )
     StridedOut<TF,1>  cost;                              ///< ... and `rho int_cell |x - p|^2`
+
+    // ---- THE PROBE ( `Probe3`: an experiment's variant only; empty otherwise )
+    [[no_unique_address]] std::conditional_t<probed3<V>,Probe3Stats *,NoProbe3> probe{};
 
     __device__ __forceinline__ double density() const { return rho_dev ? double( *rho_dev ) : rho; }
     __device__ __forceinline__ SI user( TR k ) const { return user_order ? SI( ids( k ) ) : SI( k ); }
@@ -488,6 +626,18 @@ struct RegCell {
     int      nv, nc, lane, state;
 
     __device__ __forceinline__ int su_v() const { return ( nv + 31 ) >> 5; }
+
+    /// whether a vertex lies on one of the sides `am` of the start box `b` ( `local_box3` ): bits 0-2 the low sides, 3-5
+    /// the high ones. A vertex on a side keeps its coordinate exactly ( interpolated between two vertices that have it )
+    __device__ __forceinline__ bool touches( const TK ( &b )[ 6 ], unsigned am ) const {
+        bool t = false;
+#pragma unroll
+        for ( int s = 0; s < S; ++s )
+            if ( s * 32 + lane < nv )
+                t |= ( ( am & 1u ) && x[ s ] <= b[ 0 ] ) || ( ( am & 2u ) && y[ s ] <= b[ 1 ] ) || ( ( am & 4u ) && z[ s ] <= b[ 2 ] )
+                  || ( ( am & 8u ) && x[ s ] >= b[ 3 ] ) || ( ( am & 16u ) && y[ s ] >= b[ 4 ] ) || ( ( am & 32u ) && z[ s ] >= b[ 5 ] );
+        return __any_sync( FULL, t );
+    }
 
     /// THE BOX `b = ( x0, y0, z0, x1, y1, z1 )` ( seed's frame ): vertex `v < 8` on lane `v`, its bits the sides it is on;
     /// cut `2 a + h` is the side `h` of axis `a`, identifier `-1 - ( 2 a + h )`
@@ -754,15 +904,21 @@ struct RegCell {
 
     /// A LEAF AT ONCE: the lanes read its seeds together and compute their planes, the cuts take them from the lanes in
     /// rank order. `false` when the walk must stop ( the cell is empty, or overflowed: `state` )
-    template<class Pb>
-    __device__ __forceinline__ bool cut_leaf( const Pb &pb, const Seed<TK> &f, TR beg, TR end, TR off = 0 ) {
+    template<class Pb,class Pr = NoProbe3>
+    __device__ __forceinline__ bool cut_leaf( const Pb &pb, const Seed<TK> &f, TR beg, TR end, TR off = 0, Pr &&pr = Pr{} ) {
         for ( TR q0 = beg; q0 < end; q0 += 32 ) {
+            [[maybe_unused]] long long c0 = 0;
+            if constexpr ( probe_on<Pr> ) c0 = probe_clock();
             Plane<TK> P{};
             if ( q0 + lane < end ) {
                 P = off ? pb.plane_of( f, q0 + lane + off ) : bisector<Pb::W>( f, pb.seeds[ q0 + lane ] );
                 widen( P, L );
             }
             const int nq = int( min( TR( 32 ), TR( end - q0 ) ) );
+            if constexpr ( probe_on<Pr> ) {
+                pr.add( P3_CY_PLANES, unsigned( probe_clock() - c0 ) );
+                pr.add( P3_PLANES, unsigned( nq ) );
+            }
             for ( int j = 0; j < nq; ++j ) {
                 Plane<TK> pj;
                 pj.dx = __shfl_sync( FULL, P.dx, j );
@@ -770,7 +926,15 @@ struct RegCell {
                 pj.dz = __shfl_sync( FULL, P.dz, j );
                 pj.off = __shfl_sync( FULL, P.off, j );
                 pj.tol = __shfl_sync( FULL, P.tol, j );
+                [[maybe_unused]] long long c1 = 0;
+                if constexpr ( probe_on<Pr> ) c1 = probe_clock();
                 const int r = cut( pj, TR( q0 + j + off ) );
+                if constexpr ( probe_on<Pr> ) {
+                    const unsigned dt = unsigned( probe_clock() - c1 );
+                    pr.add( r == CUT_NONE ? P3_CY_NONE : P3_CY_DONE, dt );
+                    pr.add( P3_CUTS, r == CUT_DONE );
+                    pr.add( P3_EMPTY, r == CUT_EMPTY );
+                }
                 if ( r == CUT_EMPTY || r == CUT_OVERFLOW ) {
                     state = r;
                     return false;
@@ -792,6 +956,9 @@ template<class TK,class TR>
 struct MemCell {
     const TR *skip = nullptr;                            ///< GROUPS: the roots of the ranks, the walk leaving out those of ...
     TR        skip_root = -1;                            ///< ... this root ( their planes are cut before, `group_pass3` )
+    TR        walk_root = -1;                            ///< GROUPS, a LARGE root ( `CardGroups::met_by_walk` ): the walk cuts its members ...
+    TR        self = -1;                                 ///< ... other than the cell's own seed ...
+    double    p0[ 3 ];                                   ///< ... ( its position as given ) by their group plane ( `CardGroups::plane` )
     TK     *X[ 2 ], *Y[ 2 ], *Z[ 2 ], *s;
     int    *K[ 2 ], *N[ 2 ], *ren, *aux, *cnt;
     TR     *cid;
@@ -828,6 +995,16 @@ struct MemCell {
         aux = reinterpret_cast<int *>( next( SI( 4 ) * capc ) );
         cnt = reinterpret_cast<int *>( next( SI( 4 ) * capc ) );
         pl  = reinterpret_cast<double *>( next( SI( 32 ) * capc ) );
+    }
+
+    /// see `RegCell::touches`
+    __device__ __forceinline__ bool touches( const TK ( &b )[ 6 ], unsigned am ) const {
+        bool t = false;
+        const TK *x = X[ cur ], *y = Y[ cur ], *z = Z[ cur ];
+        for ( int v = lane; v < nv; v += 32 )
+            t |= ( ( am & 1u ) && x[ v ] <= b[ 0 ] ) || ( ( am & 2u ) && y[ v ] <= b[ 1 ] ) || ( ( am & 4u ) && z[ v ] <= b[ 2 ] )
+              || ( ( am & 8u ) && x[ v ] >= b[ 3 ] ) || ( ( am & 16u ) && y[ v ] >= b[ 4 ] ) || ( ( am & 32u ) && z[ v ] >= b[ 5 ] );
+        return __any_sync( FULL, t );
     }
 
     __device__ __forceinline__ void init( int l, const TK ( &b )[ 6 ] ) {
@@ -881,6 +1058,40 @@ struct MemCell {
         for ( int i = lane; i < nv; i += 32 )
             res |= vertex_may_go<W>( B, X[ cur ][ i ], Y[ cur ][ i ], Z[ cur ][ i ] );
         return __any_sync( FULL, res );
+    }
+
+    /// GROUPS, a LARGE root ( `walk_root >= 0` ): the node `n` once the float test let it through, in double with the roundings
+    /// on the side of "maybe" ( `cell/PruningTol.h`; why: `Cell2D.cuh::WarpCell::members_may_cut` ): the tree's box in double, the
+    /// node record's majorant ( refreshed for these weights, `w( q ) <= a . ( q - lo ) + b`, `set_majorant3` )
+    template<bool W,class Pb,class ND>
+    __device__ __forceinline__ bool members_may_cut( const Pb &pb, const Seed<TK> &f, SI n, const ND &nd ) const {
+        if constexpr ( std::is_same_v<TK,double> ) {
+            sdot::Box<double,3> B;
+            double w0 = 0, wm = 0;
+            for ( int d = 0; d < 3; ++d ) {
+                B.lo[ d ] = __dsub_rd( double( pb.node_box64( n, 0, d ) ), p0[ d ] );
+                B.hi[ d ] = __dsub_ru( double( pb.node_box64( n, 1, d ) ), p0[ d ] );
+            }
+            if constexpr ( W ) {                         // ( `w( q ) <= a . ( q - lo ) + b`, `q = y + p0`: the rest moves to `w0` )
+                w0 = f.w;
+                wm = fabs( f.w );
+                for ( int d = 0; d < 3; ++d ) {
+                    B.a[ d ] = double( nd.a[ d ] );
+                    const double t = B.a[ d ] * ( p0[ d ] - double( nd.lo[ d ] ) );
+                    w0 -= t;
+                    wm += fabs( t );
+                }
+                B.b = double( nd.b );
+            }
+            const double z[ 3 ] = { 0, 0, 0 };
+            bool res = false;
+            for ( int i = lane; i < nv && ! res; i += 32 ) {
+                const double v[ 3 ] = { X[ cur ][ i ], Y[ cur ][ i ], Z[ cur ][ i ] };
+                res = sdot::vertex_may_go_tol<W,double,3>( [&]( int d ) { return v[ d ]; }, z, w0, wm, B );
+            }
+            return __any_sync( FULL, res );
+        } else
+            return true;
     }
 
     TK      tol;                                         ///< the current cut's ( `widen` )
@@ -1066,17 +1277,30 @@ struct MemCell {
         return CUT_DONE;
     }
 
-    template<class Pb>
-    __device__ __forceinline__ bool cut_leaf( const Pb &pb, const Seed<TK> &f, TR beg, TR end, TR off = 0 ) {
+    template<class Pb,class Pr = NoProbe3>
+    __device__ __forceinline__ bool cut_leaf( const Pb &pb, const Seed<TK> &f, TR beg, TR end, TR off = 0, Pr &&pr = Pr{} ) {
         for ( TR q0 = beg; q0 < end; q0 += 32 ) {
+            [[maybe_unused]] long long c0 = 0;
+            if constexpr ( probe_on<Pr> ) c0 = probe_clock();
             Plane<TK> P{};
             int own = 0;
             if ( q0 + lane < end ) {
-                P = off ? pb.plane_of( f, q0 + lane + off ) : bisector<Pb::W>( f, pb.seeds[ q0 + lane ] );
+                const TR q = q0 + lane;
+                if ( ! off && walk_root >= 0 && q != self && pb.grp.root[ q ] == walk_root ) {     // ( GROUPS: a member, its group plane )
+                    const double p1[ 3 ] = { double( pb.pos64( q, 0 ) ), double( pb.pos64( q, 1 ) ), double( pb.pos64( q, 2 ) ) };
+                    double pl[ 4 ], d2;
+                    pb.grp.plane( self, q, p0, p1, pl, pl[ 3 ], d2 );
+                    P.dx = TK( pl[ 0 ] ); P.dy = TK( pl[ 1 ] ); P.dz = TK( pl[ 2 ] ); P.off = TK( pl[ 3 ] );
+                } else
+                    P = off ? pb.plane_of( f, q + off ) : bisector<Pb::W>( f, pb.seeds[ q ] );
                 widen( P, L );
-                own = skip_root >= 0 && skip[ q0 + lane ] == skip_root;
+                own = skip_root >= 0 && skip[ q ] == skip_root;
             }
             const int nq = int( min( TR( 32 ), TR( end - q0 ) ) );
+            if constexpr ( probe_on<Pr> ) {
+                pr.add( P3_CY_PLANES, unsigned( probe_clock() - c0 ) );
+                pr.add( P3_PLANES, unsigned( nq ) );
+            }
             for ( int j = 0; j < nq; ++j ) {
                 if ( __shfl_sync( FULL, own, j ) )
                     continue;
@@ -1086,7 +1310,15 @@ struct MemCell {
                 pj.dz = __shfl_sync( FULL, P.dz, j );
                 pj.off = __shfl_sync( FULL, P.off, j );
                 pj.tol = __shfl_sync( FULL, P.tol, j );
+                [[maybe_unused]] long long c1 = 0;
+                if constexpr ( probe_on<Pr> ) c1 = probe_clock();
                 const int r = cut( pj, TR( q0 + j + off ) );
+                if constexpr ( probe_on<Pr> ) {
+                    const unsigned dt = unsigned( probe_clock() - c1 );
+                    pr.add( r == CUT_NONE ? P3_CY_NONE : P3_CY_DONE, dt );
+                    pr.add( P3_CUTS, r == CUT_DONE );
+                    pr.add( P3_EMPTY, r == CUT_EMPTY );
+                }
                 if ( r == CUT_EMPTY || r == CUT_OVERFLOW || r == CUT_BROKEN ) {
                     state = r;
                     return false;
@@ -1101,16 +1333,32 @@ struct MemCell {
 
 /// THE DESCENT ( `Cell2D.cuh::walk`, the whole warp on the same path: every value here is uniform ): depth first, the
 /// nearest child first, a node pruned when it is reached, the stack indexed by height
-template<class Pb,class Cell>
-__device__ __forceinline__ void walk3( const Pb &pb, const typename Pb::SeedT &f, Cell &cell ) {
+template<class Pb,class Cell,class Pr = NoProbe3>
+__device__ __forceinline__ void walk3( const Pb &pb, const typename Pb::SeedT &f, Cell &cell, Pr &&pr = Pr{}, bool fine = false ) {
+    // ( `fine`: a cell much smaller than its coordinates, which reads the residuals of the nodes: `local_radius3` )
+    if ( fine ) {
+        for ( int t = 0; t < pb.nimg; ++t )
+            if ( ! walk3_image<true>( pb, f, cell, t, pr ) )
+                return;
+        return;
+    }
     // PERIODICITY: the tree once per image, its boxes translated, its seeds the cuts `q + n t`
     for ( int t = 0; t < pb.nimg; ++t )
-        if ( ! walk3_image( pb, f, cell, t ) )
+        if ( ! walk3_image<false>( pb, f, cell, t, pr ) )
             return;
 }
 
-template<class Pb,class Cell>
-__device__ __forceinline__ bool walk3_image( const Pb &pb, const typename Pb::SeedT &f, Cell &cell, int t ) {
+/// GROUPS: the second test of a node for the cell of a member of a LARGE root ( `MemCell::members_may_cut` ), `true` elsewhere
+template<class Pb,class Cell,class FR,class ND>
+__device__ __forceinline__ bool members_may_cut3( const Pb &pb, const Cell &cell, const FR &f, SI n, const ND &nd, int t ) {
+    if constexpr ( requires { cell.walk_root; } )
+        return t != 0 || cell.walk_root < 0 || cell.template members_may_cut<Pb::W>( pb, f, n, nd );
+    else
+        return true;
+}
+
+template<bool RES,class Pb,class Cell,class Pr = NoProbe3>
+__device__ __forceinline__ bool walk3_image( const Pb &pb, const typename Pb::SeedT &f, Cell &cell, int t, Pr &&pr = Pr{} ) {
     using TN   = typename Pb::TN;
     using TR   = typename Pb::TR;
     using Mask = typename Pb::V::Mask;
@@ -1123,15 +1371,24 @@ __device__ __forceinline__ bool walk3_image( const Pb &pb, const typename Pb::Se
     int  h = pb.depth;
     while ( true ) {
         const Node<Pb::W,TR> nd = pb.nodes[ n ];
-        if ( nd.beg < nd.end && cell.template may_be_cut_by<Pb::W>( centred( nd, pf, sx, sy, sz ) ) ) {
+        if constexpr ( probe_on<Pr> ) pr.add( P3_NODES, 1u );
+        const unsigned cnt = node_field( nd.rc, 0 );
+        if ( cnt && cell.template may_be_cut_by<Pb::W>( centred<RES>( nd, pf, sx, sy, sz ) ) && members_may_cut3( pb, cell, f, SI( n ), nd, t ) ) {
+            if constexpr ( probe_on<Pr> ) pr.add( P3_OPEN, 1u );
             if ( h <= 1 ) {
-                if ( ! cell.cut_leaf( pb, f, nd.beg, nd.end, off ) )
+                if constexpr ( probe_on<Pr> ) pr.add( P3_LEAVES, 1u );
+                // ( 15: a leaf of seeds at one place, that ends where the next node in preorder begins -- see `Node` )
+                TR end = nd.beg + TR( cnt );
+                if ( __builtin_expect( cnt == 15, 0 ) )
+                    end = n + 1 < ( TN( 1 ) << pb.depth ) - 1 ? pb.nodes[ n + 1 ].beg : pb.n;
+                if ( ! cell.cut_leaf( pb, f, nd.beg, end, off, pr ) )
                     return false;
             } else {
                 const TN lc = n + 1, rc = n + ( TN( 1 ) << ( h - 1 ) );
-                const Box bl = *reinterpret_cast<const Box *>( pb.nodes + lc );
-                const Box br = *reinterpret_cast<const Box *>( pb.nodes + rc );
-                const bool left_first = proximity( bl, pf, sx, sy, sz ) <= proximity( br, pf, sx, sy, sz );
+                using BX = std::conditional_t<RES,BoxR,Box>;
+                const BX bl = *reinterpret_cast<const BX *>( pb.nodes + lc );
+                const BX br = *reinterpret_cast<const BX *>( pb.nodes + rc );
+                const bool left_first = proximity<RES>( bl, pf, sx, sy, sz ) <= proximity<RES>( br, pf, sx, sy, sz );
                 --h;
                 stack[ h ] = left_first ? rc : lc;
                 pending |= Mask( 1 ) << h;
@@ -1461,7 +1718,26 @@ __device__ __forceinline__ void finish_warp( const Pb &pb, typename Pb::TR k, co
                         }
                     }
                 };
-                gpu3d::gauss3_cell<MOM,FAC,FAC ? FL : 0>( pb.dens, O, c.pl, c.nc, lo, hi, lane, dtot, fmine, face_edges, has_face );
+                // the half-edge `tau = 3 a + j`: the edge from vertex `a` to its neighbour `j`, on the two planes of `a` other than its
+                // cut `j`; the lower vertex takes the lower plane, the upper one the other ( each edge of each face once ), turned
+                // counterclockwise about the plane's normal by `n_f x n_g` ( `g` the edge's other plane, as for several cycles above )
+                auto half_edge = [&]( int tau, int &f, double ( &A )[ 3 ], double ( &B )[ 3 ] ) {
+                    const int a = tau / 3, j = tau - 3 * a, b = c.topo.nbr( a, j );
+                    if ( b < 0 || b >= c.nv || b == a )
+                        return false;
+                    const int f1 = c.topo.cut( a, j == 0 ? 1 : 0 ), f2 = c.topo.cut( a, j == 2 ? 1 : 2 );
+                    f = ( a < b ) == ( f1 < f2 ) ? f1 : f2;
+                    const int gf = f == f1 ? f2 : f1;
+                    const double nx = c.pl[ 4 * f ], ny = c.pl[ 4 * f + 1 ], nz = c.pl[ 4 * f + 2 ];
+                    const double mx = c.pl[ 4 * gf ], my = c.pl[ 4 * gf + 1 ], mz = c.pl[ 4 * gf + 2 ];
+                    const double dx = ny * mz - nz * my, dy = nz * mx - nx * mz, dz = nx * my - ny * mx;
+                    const double dir = ( c.vx[ b ] - c.vx[ a ] ) * dx + ( c.vy[ b ] - c.vy[ a ] ) * dy + ( c.vz[ b ] - c.vz[ a ] ) * dz;
+                    const int p = dir >= 0 ? a : b, q = dir >= 0 ? b : a;
+                    A[ 0 ] = c.vx[ p ]; A[ 1 ] = c.vy[ p ]; A[ 2 ] = c.vz[ p ];
+                    B[ 0 ] = c.vx[ q ]; B[ 1 ] = c.vy[ q ]; B[ 2 ] = c.vz[ q ];
+                    return true;
+                };
+                gpu3d::gauss3_cell<MOM,FAC,FAC ? FL : 0>( pb.dens, O, c.pl, c.nc, c.nv, lo, hi, lane, dtot, fmine, face_edges, has_face, half_edge );
             } else
                 gpu3d::mesh3_cell<MOM,FAC,FAC ? FL : 0>( pb.dens, O, G, c.pl, c.nc, lo, hi, L, lane, dtot, fl, face, has_face );
         }
@@ -1652,8 +1928,9 @@ constexpr int reg_shared_bytes() {
 }
 
 /// THE END OF A REGISTER CELL: its planes and ( re-solved ) vertices to the warp's shared memory `sh`, then `finish_warp`
-template<class Pb,int S>
-__device__ __forceinline__ void finish_regs( const Pb &pb, typename Pb::TR k, const RegCell<typename Pb::TK,typename Pb::TR,S> &cell, unsigned char *sh ) {
+template<class Pb,int S,class Pr = NoProbe3>
+__device__ __forceinline__ void finish_regs( const Pb &pb, typename Pb::TR k, const RegCell<typename Pb::TK,typename Pb::TR,S> &cell, unsigned char *sh,
+                                             Pr &&pr = Pr{} ) {
     using TK = typename Pb::TK;
     using TR = typename Pb::TR;
     constexpr int V = 32 * S;
@@ -1661,8 +1938,39 @@ __device__ __forceinline__ void finish_regs( const Pb &pb, typename Pb::TR k, co
     unsigned *kk = reinterpret_cast<unsigned *>( pl + 4 * V ), *nn = kk + V;
     TR       *cid = reinterpret_cast<TR *>( nn + V );
     const int lane = cell.lane;
+    [[maybe_unused]] long long c0 = 0;
+    if constexpr ( probe_on<Pr> ) c0 = probe_clock();
     const Origin o = origin3( pb, k );
     const int nv = cell.state == CUT_EMPTY ? 0 : cell.nv, nc = nv ? cell.nc : 0;
+    if constexpr ( probe_on<Pr> ) {                      // the live cuts ( `RegCell::compact`'s masks ): the faces
+        unsigned m[ S ];
+#pragma unroll
+        for ( int r = 0; r < S; ++r ) {
+            unsigned loc = 0;
+#pragma unroll
+            for ( int s = 0; s < S; ++s )
+                if ( s * 32 + lane < nv )
+#pragma unroll
+                    for ( int f = 0; f < 3; ++f ) {
+                        const int c = byte_of( cell.k[ s ], f );
+                        loc |= ( c >> 5 ) == r ? 1u << ( c & 31 ) : 0u;
+                    }
+#pragma unroll
+            for ( int q = 16; q; q /= 2 ) loc |= __shfl_xor_sync( FULL, loc, q );
+            m[ r ] = loc;
+        }
+        int faces = 0, seed_faces = 0;
+#pragma unroll
+        for ( int s = 0; s < S; ++s ) {
+            const int c = s * 32 + lane;
+            const bool live = c < nc && has_bit( m, c );
+            faces += live;
+            seed_faces += live && cell.cid[ s ] >= 0;
+        }
+        pr.add( P3_FACES, unsigned( warp_sum( faces ) ) );
+        pr.add( P3_SEED_FACES, unsigned( warp_sum( seed_faces ) ) );
+        pr.add( P3_VERTS, unsigned( nv ) );
+    }
 #pragma unroll
     for ( int s = 0; s < S; ++s ) {
         const int c = s * 32 + lane;
@@ -1687,16 +1995,25 @@ __device__ __forceinline__ void finish_regs( const Pb &pb, typename Pb::TR k, co
         }
     }
     __syncwarp();
+    [[maybe_unused]] long long c1 = 0;
+    if constexpr ( probe_on<Pr> ) c1 = probe_clock();
     finish_warp( pb, k, Fin<TR,PackedTopo>{ vx, vy, vz, PackedTopo{ kk, nn }, pl, cid, nullptr, nullptr, nv, nc }, lane, o );
     __syncwarp();                                        // ( the shared memory is the next cell's )
+    if constexpr ( probe_on<Pr> ) {
+        const long long c2 = probe_clock();
+        pr.add( P3_CY_RESOLVE, unsigned( c1 - c0 ) );
+        pr.add( P3_CY_FINISH, unsigned( c2 - c1 ) );
+    }
 }
 
 /// THE END OF A GLOBAL-MEMORY CELL, the same in its slot
-template<class Pb>
-__device__ __forceinline__ void finish_mem( const Pb &pb, typename Pb::TR k, MemCell<typename Pb::TK,typename Pb::TR> &cell ) {
+template<class Pb,class Pr = NoProbe3>
+__device__ __forceinline__ void finish_mem( const Pb &pb, typename Pb::TR k, MemCell<typename Pb::TK,typename Pb::TR> &cell, Pr &&pr = Pr{} ) {
     using TK = typename Pb::TK;
     using TR = typename Pb::TR;
     const int lane = cell.lane;
+    [[maybe_unused]] long long c0 = 0;
+    if constexpr ( probe_on<Pr> ) c0 = probe_clock();
     const Origin o = origin3( pb, k );
     const int nv = cell.state == CUT_EMPTY ? 0 : cell.nv, nc = nv ? cell.nc : 0;
     for ( int c = lane; c < nc; c += 32 ) {
@@ -1719,8 +2036,26 @@ __device__ __forceinline__ void finish_mem( const Pb &pb, typename Pb::TR k, Mem
         atomicAdd( cell.cnt + q, 1 );
     }
     __syncwarp();
+    [[maybe_unused]] long long c1 = 0;
+    if constexpr ( probe_on<Pr> ) {
+        int faces = 0, seed_faces = 0;
+        for ( int c = lane; c < nc; c += 32 ) {
+            const bool live = cell.cnt[ c ] > 0;
+            faces += live;
+            seed_faces += live && cell.cid[ c ] >= 0;
+        }
+        pr.add( P3_FACES, unsigned( warp_sum( faces ) ) );
+        pr.add( P3_SEED_FACES, unsigned( warp_sum( seed_faces ) ) );
+        pr.add( P3_VERTS, unsigned( nv ) );
+        c1 = probe_clock();
+    }
     finish_warp( pb, k, Fin<TR,WideTopo>{ cell.vx, cell.vy, cell.vz, WideTopo{ K, cell.N[ cell.cur ] }, cell.pl, cell.cid, cell.aux, cell.cnt, nv, nc }, lane, o );
     __syncwarp();
+    if constexpr ( probe_on<Pr> ) {
+        const long long c2 = probe_clock();
+        pr.add( P3_CY_RESOLVE, unsigned( c1 - c0 ) );
+        pr.add( P3_CY_FINISH, unsigned( c2 - c1 ) );
+    }
 }
 
 // ---- the kernels --------------------------------------------------------------------------------------------------
@@ -1735,6 +2070,65 @@ __device__ __forceinline__ void start3( const Pb &pb, typename Pb::TR k, typenam
         b[ 3 + d ] = TK( double( pb.box_max( d ) ) - p );
     }
 }
+
+/// A LOCAL START BOX for the float kernel: a float vertex carries the rounding of the corners it was interpolated from,
+/// `eps L` with `L` the farthest corner of the start box ( `widen` ), and a cell much smaller than that ( the centre of a spike:
+/// 1e-8 in a unit box, a band of 8e-7 ) can neither be cut consistently nor pruned. Such a cell starts from the domain box
+/// clipped to `[ -R, R ]^3`; a cell found EMPTY there or touching a clipped side ( `RegCell::touches` ) is redone with `R`
+/// 4 times larger, up to the domain box ( `local_box3` ). `local_radius3` ( a warp, uniform result ): the first `R`, eight
+/// times the farthest of the 32 seeds around the cell in rank order ( its leaf and the next ones ), or 0 when the domain box
+/// itself is fine ( the double kernel, a start polyhedron, a cell within a thousandth of `L` -- uniform clouds never get here )
+template<class Pb>
+__device__ __forceinline__ float local_radius3( const Pb &pb, typename Pb::TR k, int lane, const typename Pb::TK ( &b )[ 6 ] ) {
+    using TR = typename Pb::TR;
+    // ( the packed seeds: one coalesced read, the lines the neighbouring warps read too; two floats a coordinate in float )
+    const TR q = k - TR( 16 ) + TR( lane );
+    float d2 = 0;
+    if ( q >= 0 && q < pb.n && q != k ) {
+        const auto &a = pb.seeds[ k ], &c = pb.seeds[ q ];
+        float dx, dy, dz;
+        if constexpr ( std::is_same_v<typename Pb::TK,float> ) {
+            dx = ( c.xh - a.xh ) + ( c.xl - a.xl ); dy = ( c.yh - a.yh ) + ( c.yl - a.yl ); dz = ( c.zh - a.zh ) + ( c.zl - a.zl );
+        } else {
+            dx = float( c.x - a.x ); dy = float( c.y - a.y ); dz = float( c.z - a.z );
+        }
+        d2 = dx * dx + dy * dy + dz * dz;
+    }
+#pragma unroll
+    for ( int o = 16; o; o /= 2 ) d2 = fmaxf( d2, __shfl_xor_sync( FULL, d2, o ) );
+    const float R = 8 * sqrtf( d2 );
+    return R > 0 && 1024 * R < float( corner( b ) ) ? R : 0.f;
+}
+
+/// the start box of attempt `lvl` ( see `local_radius3` ): `b` clipped to `R 4^lvl`, the sides clipped returned ( bits 0-2 low,
+/// 3-5 high ); 0 once the box is the domain's ( or `R = 0` )
+template<class TK>
+__device__ __forceinline__ unsigned local_box3( float R, int lvl, TK ( &b )[ 6 ] ) {
+    if constexpr ( ! std::is_same_v<TK,float> )        // ( the double kernel's band is 1e-14 of the box: no need )
+        return 0u;
+    if ( R == 0.f )
+        return 0u;
+    R = ldexpf( R, 2 * lvl );
+    if ( 16 * R >= corner( b ) )
+        return 0u;
+    unsigned am = 0;
+    for ( int d = 0; d < 3; ++d ) {
+        if ( b[ d ] < -R )    { b[ d ] = TK( -R );    am |= 1u << d; }
+        if ( b[ 3 + d ] > R ) { b[ 3 + d ] = TK( R ); am |= 8u << d; }
+    }
+    return am;
+}
+
+/// whether the tree has nodes smaller than 2^-12 of their coordinates ( `make_nodes`: the record past the last node ): then
+/// every cell reads the residuals -- a cell of ordinary size may still have its vertices among such nodes ( a Newton trial
+/// of a spike moves the cells far from their seeds )
+template<class Pb>
+__device__ __forceinline__ bool fine_tree( const Pb &pb ) {
+    return ( pb.nodes[ ( typename Pb::TN( 1 ) << pb.depth ) - 1 ].rc & 1u ) != 0;
+}
+
+/// A CELL whose local box was too small, as the lists of the next passes hold it: `-1 - k` ( the next pass starts at `lvl = 1` )
+template<class TR> __device__ __forceinline__ TR redo3( TR k ) { return TR( -1 ) - k; }
 
 /// THE DOMAIN'S OTHER CUTS ( `Cuts` ), before the walk: the box is cut by each half-space, identifier `-7 - j`. `false` when the cell
 /// is empty or overflowed past them ( `state` says which; nothing to walk )
@@ -1781,27 +2175,71 @@ __device__ __forceinline__ void reg_cells( const Pb &pb, const typename Pb::TR *
     const int lane = threadIdx.x & 31;
     const unsigned long long gwarp = ( SI( blockIdx.x ) * blockDim.x + threadIdx.x ) >> 5, nwarps = ( SI( gridDim.x ) * blockDim.x ) >> 5;
     for ( unsigned long long i = gwarp; i < count; i += nwarps ) {
-        const TR k = list ? list[ i ] : TR( i );
+        const TR kl = list ? list[ i ] : TR( i ), k = kl < 0 ? redo3( kl ) : kl;   // ( `kl < 0`: a local box too small before, `redo3` )
         if ( pb.grp.member( k ) )                        // ( GROUPS: a member's cell is `group_pass3`'s )
             continue;
         if ( pb.only_global ) {
             if ( lane == 0 )
-                ovf[ atomicAdd( &pb.counters->ovf[ ovf_counter ], 1ull ) ] = k;
+                ovf[ atomicAdd( &pb.counters->ovf[ ovf_counter ], 1ull ) ] = kl;
             continue;
         }
+        [[maybe_unused]] std::conditional_t<probed3<typename Pb::V>,OnProbe3,NoProbe3> pr;
+        [[maybe_unused]] long long c0 = 0, c1 = 0;
+        if constexpr ( probe_on<decltype( pr )> ) c0 = probe_clock();
         const typename Pb::SeedT f = pb.seeds[ k ];
-        TK b[ 6 ];
-        start3( pb, k, b );
+        float R;
+        {
+            TK b[ 6 ];
+            start3( pb, k, b );
+            R = local_radius3( pb, k, lane, b );
+        }
+        const float Rb = pb.cuts.nsv > 0 ? 0.f : R;      // ( a start polyhedron: no local box )
         RegCell<TK,TR,S> cell;
-        cell.init( lane, b );
-        if ( start_or_cut3( pb, k, cell ) )
-            walk3( pb, f, cell );
+        int lvl = kl < 0;
+        while ( true ) {                                 // ( a local box first, larger while the cell needs it: `local_radius3` )
+            unsigned am;
+            {
+                TK b[ 6 ];
+                start3( pb, k, b );
+                am = local_box3( Rb, lvl, b );
+                cell.init( lane, b );
+            }
+            if ( start_or_cut3( pb, k, cell ) ) {
+                if constexpr ( probe_on<decltype( pr )> ) c1 = probe_clock();
+                walk3( pb, f, cell, pr, R > 0.f || fine_tree( pb ) );
+            } else if constexpr ( probe_on<decltype( pr )> )
+                c1 = probe_clock();
+            if ( ! am || cell.state == CUT_OVERFLOW )
+                break;
+            if ( cell.state != CUT_EMPTY ) {             // ( the box again rather than kept through the walk: registers )
+                TK b[ 6 ];
+                start3( pb, k, b );
+                local_box3( Rb, lvl, b );
+                if ( ! cell.touches( b, am ) )
+                    break;
+            }
+            ++lvl;
+        }
+        if constexpr ( probe_on<decltype( pr )> ) {
+            const long long c2 = probe_clock();
+            pr.add( P3_CELLS, 1u );
+            pr.add( P3_CY_START, unsigned( c1 - c0 ) );
+            pr.add( P3_CY_WALK, unsigned( c2 - c1 ) );
+        }
         if ( cell.state == CUT_OVERFLOW ) {
             if ( lane == 0 )
-                ovf[ atomicAdd( &pb.counters->ovf[ ovf_counter ], 1ull ) ] = k;
+                ovf[ atomicAdd( &pb.counters->ovf[ ovf_counter ], 1ull ) ] = lvl ? redo3( k ) : k;
+            if constexpr ( probe_on<decltype( pr )> ) {
+                pr.add( P3_CY_CELL, unsigned( probe_clock() - c0 ) );
+                pr.flush( pb.probe, ovf_counter, gwarp );
+            }
             continue;
         }
-        finish_regs<Pb,S>( pb, k, cell, sh );
+        finish_regs<Pb,S>( pb, k, cell, sh, pr );
+        if constexpr ( probe_on<decltype( pr )> ) {
+            pr.add( P3_CY_CELL, unsigned( probe_clock() - c0 ) );
+            pr.flush( pb.probe, ovf_counter, gwarp );
+        }
     }
 }
 
@@ -1834,15 +2272,34 @@ __global__ void __launch_bounds__( BLOCK ) third_pass( Pb pb, const typename Pb:
     unsigned char *mine = slots + gwarp * MemCell<TK,TR>::bytes_for( capv, capc );
     const unsigned long long m = pb.counters->ovf[ 1 ];
     for ( unsigned long long i = gwarp; i < m; i += nwarps ) {
-        const TR k = list[ i ];
+        const TR kl = list[ i ], k = kl < 0 ? redo3( kl ) : kl;   // ( `kl < 0`: a local box too small before, `redo3` )
+        [[maybe_unused]] std::conditional_t<probed3<typename Pb::V>,OnProbe3,NoProbe3> pr;
+        [[maybe_unused]] long long c0 = 0, c1 = 0;
+        if constexpr ( probe_on<decltype( pr )> ) c0 = probe_clock();
         const typename Pb::SeedT f = pb.seeds[ k ];
-        TK b[ 6 ];
-        start3( pb, k, b );
         MemCell<TK,TR> cell;
         cell.attach( mine, capv, capc );
-        cell.init( lane, b );
-        if ( start_or_cut3( pb, k, cell ) )
-            walk3( pb, f, cell );
+        TK b[ 6 ];
+        start3( pb, k, b );
+        const float R = local_radius3( pb, k, lane, b ), Rb = pb.cuts.nsv > 0 ? 0.f : R;
+        for ( int lvl = kl < 0; ; ++lvl ) {             // ( a local box first, larger while the cell needs it: `local_radius3` )
+            start3( pb, k, b );
+            const unsigned am = local_box3( Rb, lvl, b );
+            cell.init( lane, b );
+            if ( start_or_cut3( pb, k, cell ) ) {
+                if constexpr ( probe_on<decltype( pr )> ) c1 = probe_clock();
+                walk3( pb, f, cell, pr, R > 0.f || fine_tree( pb ) );
+            } else if constexpr ( probe_on<decltype( pr )> )
+                c1 = probe_clock();
+            if ( ! am || cell.state == CUT_OVERFLOW || cell.state == CUT_BROKEN || ( cell.state != CUT_EMPTY && ! cell.touches( b, am ) ) )
+                break;
+        }
+        if constexpr ( probe_on<decltype( pr )> ) {
+            const long long c2 = probe_clock();
+            pr.add( P3_CELLS, 1u );
+            pr.add( P3_CY_START, unsigned( c1 - c0 ) );
+            pr.add( P3_CY_WALK, unsigned( c2 - c1 ) );
+        }
         if ( cell.state == CUT_OVERFLOW || cell.state == CUT_BROKEN ) {
             if ( lane == 0 ) {
                 failed3( pb, k );
@@ -1850,22 +2307,34 @@ __global__ void __launch_bounds__( BLOCK ) third_pass( Pb pb, const typename Pb:
                     errors.record( ERROR_KIND_FAILURE, cell.state == CUT_OVERFLOW ? FAIL_TOO_MANY_VERTICES : FAIL_TOPOLOGY, SI( pb.ids( k ) ) );
             }
             __syncwarp();
+            if constexpr ( probe_on<decltype( pr )> ) pr.flush( pb.probe, 2, ( unsigned long long ) gwarp );
             continue;
         }
-        finish_mem( pb, k, cell );
+        finish_mem( pb, k, cell, pr );
+        if constexpr ( probe_on<decltype( pr )> ) {
+            pr.add( P3_CY_CELL, unsigned( probe_clock() - c0 ) );
+            pr.flush( pb.probe, 2, ( unsigned long long ) gwarp );
+        }
     }
 }
 
 /// THE GROUP PASS ( `CardGroups.cuh`, `Cell2D.cuh::group_pass` ): the cells of the MEMBERS of the roots, a warp each in the third
 /// pass's slots ( after it ): the domain, the planes of the other members of the root ( in double, in the seed's frame ), then the
-/// walk without them. `list`: the members' ranks, `m` of them.
+/// walk without them -- or, in a root of more than `small_group` members ( `cell/GroupWalk.h` ), the walk alone, which meets them
+/// like any seed ( `MemCell::cut_leaf` ). `list`: the members' ranks, `m` of them.
+///
+/// TWO STAGES ( `Cell2D.cuh::group_pass` ): `retry != nullptr`, the slots' bytes cut in SMALL slots, a cell that does not fit goes to
+/// `retry` ( `counters->group_retry` of them ); then `count != nullptr`, the list `retry` in the full slots.
 template<class Pb,class EB>
-__global__ void __launch_bounds__( BLOCK ) group_pass3( Pb pb, const typename Pb::TR *list, SI m, unsigned char *slots, int capv, int capc, EB errors ) {
+__global__ void __launch_bounds__( BLOCK ) group_pass3( Pb pb, const typename Pb::TR *list, SI m, const unsigned long long *count,
+                                                       typename Pb::TR *retry, unsigned char *slots, int capv, int capc, EB errors ) {
     using TK = typename Pb::TK;
     using TR = typename Pb::TR;
     const int lane = threadIdx.x & 31;
     const SI gwarp = ( SI( blockIdx.x ) * blockDim.x + threadIdx.x ) >> 5, nwarps = ( SI( gridDim.x ) * blockDim.x ) >> 5;
     unsigned char *mine = slots + gwarp * MemCell<TK,TR>::bytes_for( capv, capc );
+    if ( count )
+        m = SI( *count );
     for ( SI i = gwarp; i < m; i += nwarps ) {
         const TR k = list[ i ];
         const typename Pb::SeedT f = pb.seeds[ k ];
@@ -1876,7 +2345,10 @@ __global__ void __launch_bounds__( BLOCK ) group_pass3( Pb pb, const typename Pb
         cell.init( lane, b );
         bool alive = start_or_cut3( pb, k, cell );
         const double p0[ 3 ] = { double( pb.pos64( k, 0 ) ), double( pb.pos64( k, 1 ) ), double( pb.pos64( k, 2 ) ) };
-        for ( TR j = pb.grp.next[ k ]; alive && j != k; j = pb.grp.next[ j ] ) {
+        // a LARGE root ( `cell/GroupWalk.h` ): the other members met by the walk, cut by their group plane ( `MemCell::cut_leaf`;
+        // double kernel: the float one keeps the members first ); a small one: all of them first, then the walk without them
+        const bool by_walk = std::is_same_v<TK,double> && pb.grp.met_by_walk( k );
+        for ( TR j = pb.grp.next[ k ]; ! by_walk && alive && j != k; j = pb.grp.next[ j ] ) {
             const double p1[ 3 ] = { double( pb.pos64( j, 0 ) ), double( pb.pos64( j, 1 ) ), double( pb.pos64( j, 2 ) ) };
             double pl[ 4 ], d2;
             pb.grp.plane( k, j, p0, p1, pl, pl[ 3 ], d2 );
@@ -1887,9 +2359,21 @@ __global__ void __launch_bounds__( BLOCK ) group_pass3( Pb pb, const typename Pb
             if ( r == CUT_EMPTY || r == CUT_OVERFLOW || r == CUT_BROKEN ) { cell.state = r; alive = false; }
         }
         if ( alive ) {
-            cell.skip = pb.grp.root;
-            cell.skip_root = pb.grp.root[ k ];
+            if ( by_walk ) {                             // ( their planes: `MemCell::cut_leaf`; their boxes: `members_may_cut` )
+                cell.walk_root = pb.grp.root[ k ];
+                cell.self = k;
+                for ( int d = 0; d < 3; ++d ) cell.p0[ d ] = p0[ d ];
+            } else {
+                cell.skip = pb.grp.root;
+                cell.skip_root = pb.grp.root[ k ];
+            }
             walk3( pb, f, cell );
+        }
+        if ( cell.state == CUT_OVERFLOW && retry ) {     // a small slot: the full ones will have it
+            if ( lane == 0 )
+                retry[ atomicAdd( &pb.counters->group_retry, 1ull ) ] = k;
+            __syncwarp();
+            continue;
         }
         if ( cell.state == CUT_OVERFLOW || cell.state == CUT_BROKEN ) {
             if ( lane == 0 ) {
@@ -1911,20 +2395,28 @@ __global__ void __launch_bounds__( BLOCK ) make_nodes( SI nb_nodes, Strided<TB,3
     const SI i = SI( blockIdx.x ) * blockDim.x + threadIdx.x;
     if ( i >= nb_nodes )
         return;
-    auto down = []( TB v ) -> float { if constexpr ( ! std::is_same_v<TB,float> ) return __double2float_rd( v ); else return v; };
-    auto up   = []( TB v ) -> float { if constexpr ( ! std::is_same_v<TB,float> ) return __double2float_ru( v ); else return v; };
     Node<W,TR> nd;
-    for ( int d = 0; d < 3; ++d ) {
-        nd.lo[ d ] = down( box( i, 0, d ) );
-        nd.hi[ d ] = up  ( box( i, 1, d ) );
-    }
+    const double lo[ 3 ] = { double( box( i, 0, 0 ) ), double( box( i, 0, 1 ) ), double( box( i, 0, 2 ) ) };
+    const double hi[ 3 ] = { double( box( i, 1, 0 ) ), double( box( i, 1, 1 ) ), double( box( i, 1, 2 ) ) };
+    set_node3( nd, lo, hi, ( long long ) beg( i ), ( long long ) end( i ) );
+    // THE TREE'S FLAG ( `fine_tree`, the record past the last node, zeroed before ): a node smaller than 2^-12 of its coordinates
+    double ext = 0, mag = 0;
+    for ( int d = 0; d < 3; ++d ) { ext = fmax( ext, hi[ d ] - lo[ d ] ); mag = fmax( mag, fmax( fabs( lo[ d ] ), fabs( hi[ d ] ) ) ); }
+    if ( end( i ) > beg( i ) && ext > 0 && ext < 2.44140625e-4 * mag )   // ( seeds at one place: a point, nothing to gain )
+        atomicOr( &out[ nb_nodes ].rc, 1u );
     if constexpr ( W ) {
-        for ( int d = 0; d < 3; ++d )
-            nd.a[ d ] = float( wa( i, d ) );
-        nd.b = up( wb( i ) );
+        // `w <= wa . q + wb` ( the tree's tensors, margin included ): with the float slopes, `wb` grows by what they
+        // lose over the box, `|wa - a| . max( |lo|, |hi| )`
+        float a[ 3 ];
+        double b0 = double( wb( i ) ), mag = fabs( b0 );
+        for ( int d = 0; d < 3; ++d ) {
+            a[ d ] = float( wa( i, d ) );
+            const double t = fabs( double( wa( i, d ) ) - double( a[ d ] ) ) * fmax( fabs( lo[ d ] ), fabs( hi[ d ] ) );
+            b0 += t;
+            mag += t;
+        }
+        set_majorant3( nd, a, b0 + 4e-16 * mag );
     }
-    nd.beg = TR( beg( i ) );
-    nd.end = TR( end( i ) );
     out[ i ] = nd;
 }
 
@@ -2046,7 +2538,7 @@ struct Card {
         if ( ! slots.ptr && ! slots.template take_from<TK,TR>( allocator ) )
             return false;
         auto *nodes = share.nodes ? static_cast<Node<W,TR> *>( const_cast<void *>( share.nodes ) )
-                                  : static_cast<Node<W,TR> *>( take( allocator, SI( sizeof( Node<W,TR> ) ) * std::max<SI>( nb_nodes, 1 ) ) );
+                                  : static_cast<Node<W,TR> *>( take( allocator, SI( sizeof( Node<W,TR> ) ) * ( nb_nodes + 1 ) ) );   // ( + the tree's flag, `fine_tree` )
         auto *seeds = share.seeds ? static_cast<SeedT *>( const_cast<void *>( share.seeds ) )
                                   : static_cast<SeedT *>( take( allocator, SI( sizeof( SeedT ) ) * std::max<SI>( n, 1 ) ) );
         lists    = share.lists ? share.lists : static_cast<TR *>( take( allocator, SI( sizeof( TR ) ) * 2 * std::max<SI>( n, 1 ) ) );
@@ -2101,9 +2593,12 @@ struct Card {
             wa = strided( pd.tree.node_wa );
             wb = strided( pd.tree.node_wb );
         }
-        if ( nodes )
+        pb.node_box64 = strided( pd.tree.node_box );
+        if ( nodes ) {
+            zero_fill( queue, const_cast<Node<W,TR> *>( pb.nodes ) + nb_nodes, SI( sizeof( Node<W,TR> ) ) );
             launch_kernel( queue, &make_nodes<W,TR,TB,TJ>, blocks_for( nb_nodes ), BLOCK, 0, nb_nodes, strided( pd.tree.node_box ), wa, wb,
                            strided( pd.tree.node_begin ), strided( pd.tree.node_end ), const_cast<Node<W,TR> *>( pb.nodes ) );
+        }
         if ( seeds )
             launch_kernel( queue, &pack_seeds<TK,W,TF>, blocks_for( SI( pb.n ) ), BLOCK, 0, SI( pb.n ), pb.pos64, pb.w64,
                            const_cast<SeedT *>( pb.seeds ) );
@@ -2118,13 +2613,60 @@ struct Card {
             return;
         TR *list1 = lists, *list2 = lists + n;
         constexpr int W1 = reg_shared_bytes<TR,S1>() * ( BLOCK / 32 ), W2 = reg_shared_bytes<TR,S2>() * ( BLOCK / 32 );
+        [[maybe_unused]] cudaEvent_t ev[ 4 ] = {};
+        if constexpr ( probed3<V> ) {                    // THE PROBE ( `Probe3` ): its counters, and an event between the passes
+            static Probe3Stats *dev = nullptr;
+            if ( ! dev && cudaMalloc( &dev, sizeof( Probe3Stats ) ) != cudaSuccess )
+                throw std::runtime_error( "sdot::gpu3d: the probe's counters" );
+            cudaMemsetAsync( dev, 0, sizeof( Probe3Stats ), queue.stream );
+            pb.probe = dev;
+            for ( auto &e : ev ) cudaEventCreate( &e );
+            cudaEventRecord( ev[ 0 ], queue.stream );
+        }
         launch_kernel( queue, &first_pass<Pb>, int( ( n + BLOCK / 32 - 1 ) / ( BLOCK / 32 ) ), BLOCK, W1, pb, list1 );
+        if constexpr ( probed3<V> ) cudaEventRecord( ev[ 1 ], queue.stream );
         static const int grid2 = resident_grid( &second_pass<Pb>, BLOCK, W2 );
         launch_kernel( queue, &second_pass<Pb>, grid2, BLOCK, W2, pb, ( const TR * ) list1, list2 );
+        if constexpr ( probed3<V> ) cudaEventRecord( ev[ 2 ], queue.stream );
         launch_kernel( queue, &third_pass<Pb,EB>, slots.warps * 32 / BLOCK, BLOCK, 0, pb, ( const TR * ) list2, slots.ptr, slots.capv, slots.capc, errors );
-        if ( group_members && nb_group_members > 0 )     // GROUPS: the members' cells, in the same slots
-            launch_kernel( queue, &group_pass3<Pb,EB>, slots.warps * 32 / BLOCK, BLOCK, 0, pb, group_members, nb_group_members,
-                           slots.ptr, slots.capv, slots.capc, errors );
+        if constexpr ( probed3<V> ) {
+            cudaEventRecord( ev[ 3 ], queue.stream );
+            cudaEventSynchronize( ev[ 3 ] );
+            float ms[ 3 ];
+            for ( int p = 0; p < 3; ++p ) cudaEventElapsedTime( ms + p, ev[ p ], ev[ p + 1 ] );
+            for ( auto &e : ev ) cudaEventDestroy( e );
+            static Probe3Stats host;
+            read_back( queue, &host, pb.probe, 1 );
+            Counters c;
+            read_back( queue, &c, counters, 1 );
+            std::printf( "PROBE3 tk %s out %u n %lld ms %.4f %.4f %.4f ovf %llu %llu failed %llu", sizeof( TK ) == 4 ? "float" : "double", OUT,
+                         ( long long ) n, ms[ 0 ], ms[ 1 ], ms[ 2 ], c.ovf[ 0 ], c.ovf[ 1 ], c.nb_failed );
+            for ( int p = 0; p < 3; ++p ) {
+                std::printf( " |" );
+                for ( int i = 0; i < P3_NB; ++i ) {
+                    unsigned long long s = 0;
+                    for ( int r = 0; r < P3_SPREAD; ++r ) s += host.c[ p ][ r ][ i ];
+                    std::printf( " %llu", s );
+                }
+            }
+            std::printf( "\n" );
+            std::fflush( stdout );
+        }
+        // GROUPS: the members' cells, in the same bytes: small slots first, as many as the card holds warps, when that makes more of
+        // them; the cells that do not fit ( in `list1`, free after the third pass ) in the full slots ( `group_pass3` )
+        if ( group_members && nb_group_members > 0 ) {
+            constexpr int GCAPV = 512, GCAPC = GCAPV / 2 + 64;
+            static const int grid_g = resident_grid( &group_pass3<Pb,EB>, BLOCK );
+            const SI small_blocks = std::min<SI>( grid_g, slots.bytes / ( MemCell<TK,TR>::bytes_for( GCAPV, GCAPC ) * ( BLOCK / 32 ) ) );
+            if ( slots.capv > GCAPV && small_blocks > slots.warps * 32 / BLOCK ) {
+                launch_kernel( queue, &group_pass3<Pb,EB>, int( small_blocks ), BLOCK, 0, pb, group_members, nb_group_members,
+                               ( const unsigned long long * ) nullptr, list1, slots.ptr, GCAPV, GCAPC, errors );
+                launch_kernel( queue, &group_pass3<Pb,EB>, slots.warps * 32 / BLOCK, BLOCK, 0, pb, ( const TR * ) list1, SI( 0 ),
+                               ( const unsigned long long * ) &counters->group_retry, ( TR * ) nullptr, slots.ptr, slots.capv, slots.capc, errors );
+            } else
+                launch_kernel( queue, &group_pass3<Pb,EB>, slots.warps * 32 / BLOCK, BLOCK, 0, pb, group_members, nb_group_members,
+                               ( const unsigned long long * ) nullptr, ( TR * ) nullptr, slots.ptr, slots.capv, slots.capc, errors );
+        }
 
         static const bool stats = std::getenv( "SDOT_CARD_STATS" ) && *std::getenv( "SDOT_CARD_STATS" ) != '0';
         if ( stats ) {

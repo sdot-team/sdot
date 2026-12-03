@@ -217,10 +217,7 @@ __global__ void __launch_bounds__( BLOCK ) majorant_write( SI nb_nodes, Strided<
 
     if ( out ) {                                         // ( no records: the tree's own tensors only, `refresh_majorants` )
         Node<true,TR> nd;
-        for ( int d = 0; d < 2; ++d ) {
-            nd.lo[ d ] = __double2float_rd( double( box( i, 0, d ) ) );
-            nd.hi[ d ] = __double2float_ru( double( box( i, 1, d ) ) );
-        }
+        set_box( nd, double( box( i, 0, 0 ) ), double( box( i, 0, 1 ) ), double( box( i, 1, 0 ) ), double( box( i, 1, 1 ) ) );
         nd.a[ 0 ] = float( a0 );
         nd.a[ 1 ] = float( a1 );
         nd.b = __double2float_ru( wb );

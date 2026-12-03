@@ -212,6 +212,83 @@ struct Averager {
             s += m[ n ] * v[ n ];
         return s;
     }
+
+    /// THE STATES OF THE PATH ( see the header ) of the DG1 values `cv( e, i )`: `write( s, e, i, value )` for `k = k_of( s )`, `s` in
+    /// `[ 0, S )` ( `method` 0: the powers, 1: Chebyshev, `eps` its precision ). What `run` and the continuation of a mesh
+    /// ( `sdotplan/convolved/Mesh.h` ) call
+    void states( const auto &cv, SI S, auto &&k_of, int method, double eps, auto &&write ) {
+        // v1 = N A cv
+        par_for( queue, E, [&]( SI e ) {
+            double s = 0;
+            for ( int i = 0; i < K; ++i )
+                s += double( cv( e, i ) );
+            me[ e ] = s / K;
+        } );
+        std::vector<double> v1;
+        to_nodes( v1 );
+        const double total = mass( v1 );
+        double vol = 0, vmax = 0;
+        for ( SI e = 0; e < E; ++e ) vol += K * w[ e ];
+        for ( SI n = 0; n < N; ++n ) vmax = std::max( vmax, std::fabs( v1[ n ] ) );
+
+        auto put = [&]( SI s, double k, const std::vector<double> &v ) {
+            const double a = std::min( k, 1.0 );                    // ( below 1: the mix with the original )
+            par_for( queue, E, [&]( SI e ) {
+                for ( int i = 0; i < K; ++i )
+                    write( s, e, i, k >= 1 ? v[ SI( simplices( e, i ) ) ] : ( 1 - a ) * double( cv( e, i ) ) + a * v1[ SI( simplices( e, i ) ) ] );
+            } );
+        };
+
+        std::vector<SI> order( S );
+        std::iota( order.begin(), order.end(), SI( 0 ) );
+        std::sort( order.begin(), order.end(), [&]( SI a, SI b ) { return k_of( a ) < k_of( b ); } );
+
+        if ( method == 0 ) {
+            // the powers, in one pass over the increasing `ks`
+            std::vector<double> cur = v1, nxt( N ), mix( N );
+            SI j = 0;
+            for ( SI s : order ) {
+                const double k = double( k_of( s ) );
+                if ( k <= 1 ) { put( s, k, v1 ); continue; }
+                const double t = k - 1;
+                const SI j0 = SI( std::floor( t ) );
+                for ( ; j < j0; ++j ) { product( cur, nxt ); std::swap( cur, nxt ); }
+                const double f = t - double( j0 );
+                if ( f < 1e-12 ) { put( s, k, cur ); continue; }
+                product( cur, nxt );
+                for ( SI n = 0; n < N; ++n ) mix[ n ] = ( 1 - f ) * cur[ n ] + f * nxt[ n ];
+                put( s, k, mix );
+            }
+        } else {
+            // Chebyshev, each `k` on its own
+            const double tol = eps * ( total / vol ) / std::max( vmax, 1e-300 );
+            std::vector<double> t0( N ), t1( N ), t2( N ), acc( N );
+            for ( SI s : order ) {
+                const double k = double( k_of( s ) );
+                if ( k <= 1 ) { put( s, k, v1 ); continue; }
+                const std::vector<double> c = scaled_bessel( ( k - 1 ) / 2, tol );
+                const SI J = SI( c.size() );
+                // the recurrence `t2 = 2 Y t1 - t0`, `Y x = x - 2 W x`, and the accumulation: one pass per term
+                t0 = v1;
+                par_for( queue, N, [&]( SI n ) { acc[ n ] = c[ 0 ] * t0[ n ]; } );
+                if ( J > 1 ) {
+                    par_for( queue, N, [&]( SI n ) { t1[ n ] = t0[ n ] - 2 * row( t0, n ); acc[ n ] -= 2 * c[ 1 ] * t1[ n ]; } );
+                    ++nb_products;
+                }
+                for ( SI j = 2; j < J; ++j ) {
+                    const double cj = 2 * c[ j ] * ( j % 2 ? -1.0 : 1.0 );
+                    par_for( queue, N, [&]( SI n ) { t2[ n ] = 2 * ( t1[ n ] - 2 * row( t1, n ) ) - t0[ n ]; acc[ n ] += cj * t2[ n ]; } );
+                    ++nb_products;
+                    std::swap( t0, t1 ); std::swap( t1, t2 );
+                }
+                par_for( queue, N, [&]( SI n ) { acc[ n ] = std::max( acc[ n ], 0.0 ); } );
+                const double ma = mass( acc );
+                if ( ma > 0 )
+                    par_for( queue, N, [&]( SI n ) { acc[ n ] *= total / ma; } );
+                put( s, k, acc );
+            }
+        }
+    }
 };
 
 /// THE ENTRY POINT: see the header. `params = [ method, eps ]`; `stats( 0 )` the number of products of `W`
@@ -221,82 +298,8 @@ void run( const CpuQueue &queue, const auto &nodes, const auto &simplices, const
     using Nd = DECAYED_TYPE_OF( nodes );
     using Sx = DECAYED_TYPE_OF( simplices );
     Averager<D,Nd,Sx> av( queue, nodes, simplices );
-    constexpr int K = D + 1;
-    const SI E = av.E, N = av.N, S = SI( ks.shape( 0 ) );
-    const int method = int( params( 0 ) );
-    const double eps = double( params( 1 ) );
-
-    // v1 = N A cv
-    par_for( queue, E, [&]( SI e ) {
-        double s = 0;
-        for ( int i = 0; i < K; ++i )
-            s += cv( e, i );
-        av.me[ e ] = s / K;
-    } );
-    std::vector<double> v1;
-    av.to_nodes( v1 );
-    const double mass = av.mass( v1 );
-    double vol = 0, vmax = 0;
-    for ( SI e = 0; e < E; ++e ) vol += K * av.w[ e ];
-    for ( SI n = 0; n < N; ++n ) vmax = std::max( vmax, std::fabs( v1[ n ] ) );
-
-    auto write = [&]( SI s, double k, const std::vector<double> &v ) {
-        const double a = std::min( k, 1.0 );                    // ( below 1: the mix with the original )
-        par_for( queue, E, [&]( SI e ) {
-            for ( int i = 0; i < K; ++i )
-                out( s, e, i ) = k >= 1 ? v[ SI( simplices( e, i ) ) ] : ( 1 - a ) * cv( e, i ) + a * v1[ SI( simplices( e, i ) ) ];
-        } );
-    };
-
-    std::vector<SI> order( S );
-    std::iota( order.begin(), order.end(), SI( 0 ) );
-    std::sort( order.begin(), order.end(), [&]( SI a, SI b ) { return ks( a ) < ks( b ); } );
-
-    if ( method == 0 ) {
-        // the powers, in one pass over the increasing `ks`
-        std::vector<double> cur = v1, nxt( N ), mix( N );
-        SI j = 0;
-        for ( SI s : order ) {
-            const double k = double( ks( s ) );
-            if ( k <= 1 ) { write( s, k, v1 ); continue; }
-            const double t = k - 1;
-            const SI j0 = SI( std::floor( t ) );
-            for ( ; j < j0; ++j ) { av.product( cur, nxt ); std::swap( cur, nxt ); }
-            const double f = t - double( j0 );
-            if ( f < 1e-12 ) { write( s, k, cur ); continue; }
-            av.product( cur, nxt );
-            for ( SI n = 0; n < N; ++n ) mix[ n ] = ( 1 - f ) * cur[ n ] + f * nxt[ n ];
-            write( s, k, mix );
-        }
-    } else {
-        // Chebyshev, each `k` on its own
-        const double tol = eps * ( mass / vol ) / std::max( vmax, 1e-300 );
-        std::vector<double> t0( N ), t1( N ), t2( N ), acc( N );
-        for ( SI s : order ) {
-            const double k = double( ks( s ) );
-            if ( k <= 1 ) { write( s, k, v1 ); continue; }
-            const std::vector<double> c = scaled_bessel( ( k - 1 ) / 2, tol );
-            const SI J = SI( c.size() );
-            // the recurrence `t2 = 2 Y t1 - t0`, `Y x = x - 2 W x`, and the accumulation: one pass per term
-            t0 = v1;
-            par_for( queue, N, [&]( SI n ) { acc[ n ] = c[ 0 ] * t0[ n ]; } );
-            if ( J > 1 ) {
-                par_for( queue, N, [&]( SI n ) { t1[ n ] = t0[ n ] - 2 * av.row( t0, n ); acc[ n ] -= 2 * c[ 1 ] * t1[ n ]; } );
-                ++av.nb_products;
-            }
-            for ( SI j = 2; j < J; ++j ) {
-                const double cj = 2 * c[ j ] * ( j % 2 ? -1.0 : 1.0 );
-                par_for( queue, N, [&]( SI n ) { t2[ n ] = 2 * ( t1[ n ] - 2 * av.row( t1, n ) ) - t0[ n ]; acc[ n ] += cj * t2[ n ]; } );
-                ++av.nb_products;
-                std::swap( t0, t1 ); std::swap( t1, t2 );
-            }
-            par_for( queue, N, [&]( SI n ) { acc[ n ] = std::max( acc[ n ], 0.0 ); } );
-            const double ma = av.mass( acc );
-            if ( ma > 0 )
-                par_for( queue, N, [&]( SI n ) { acc[ n ] *= mass / ma; } );
-            write( s, k, acc );
-        }
-    }
+    av.states( cv, SI( ks.shape( 0 ) ), [&]( SI s ) { return double( ks( s ) ); }, int( params( 0 ) ), double( params( 1 ) ),
+               [&]( SI s, SI e, int i, double v ) { out( s, e, i ) = v; } );
     stats( 0 ) = SI( av.nb_products );
 }
 

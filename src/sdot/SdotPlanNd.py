@@ -34,7 +34,7 @@ tree itself is one more card call just before ( `gpu/Bsp2D.cuh`, `AaBsp._init_on
 the jitted program, built at every call, from traced positions as well as from constant ones. It
 takes 2D problems against a constant density ( a box, or a convex polygon the cells start from: `Polytope`, `ConvexHull` ), an
 `Image` on a regular grid, isotropic gaussians or a triangle `Mesh`, with the width continuation of the CPU where there is one
-( not for a polytope; for a mesh, the spreading runs its stages, see `_solve_by_spreading` ), and 3D problems against a constant density ( a box or a convex polyhedron; the step `trials`,
+( not for a polytope; for a mesh, its path toward its convex envelope, `sdotplan/convolved/Mesh.h` ), and 3D problems against a constant density ( a box or a convex polyhedron; the step `trials`,
 as on the CPU; the cells of `gpu/Cell3D.cuh` ); anything else raises on a card ( the CPU solves it ).
 
 = The starting point
@@ -112,9 +112,8 @@ _HISTORY = [ "step", "t", "residual_l2", "min_measure", "max_abs_residual", "nb_
 _STATUS = { 0: "running", 1: "converged", 2: "max iterations", 3: "stagnation", 4: "linear solver failure", 5: "card capacity",
             6: "failure", 7: "converged (aggregated)" }
 _START = { 0: "weights0", 1: "voronoi", 2: "similarity", 3: "balls" }
-_LIN = { "auto": 0, "cholesky": 1, "amg": 2, "cg": 3, "mg": 4 }
-_AMG_VARIANT = { "auto": -1, "sa_spai0": 0, "sa_gs": 1, "rs_gs": 2 }
-_STEP = { "trials": 0, "limits": 1 }
+_LIN = { "auto": 0, "cholesky": 1, "cg": 3, "mg": 4 }
+_STEP = { "trials": 0, "limits": 1, "search": 2, "optimal": 3 }
 _RESIDUAL = { "lin": 0, "log": 1, "power": 2 }
 _CONTINUATION = { "never": 0, "auto": 1, "always": 2 }
 
@@ -217,8 +216,9 @@ def _grid_path( problem ):
 
 
 def _dedicated_grid( src, dst, tun ):
-    """`{ N, h, origin, kind, prm }` when the dedicated solver of a grid applies ( `grid/GridNewton2D.h` ): 2D, N x N with N a
-    power of two from 32, square cells along the axes, the target's support the box of the grid; `None` otherwise
+    """`{ N, Nb, h, origin, kind, prm }` when the dedicated solver of a grid applies ( `grid/GridNewton2D.h` ): 2D, N x Nb seeds
+    ( any sizes: a coarse level has ceil( N / 2^l ) x ceil( Nb / 2^l ) cells of side 2^l h over the same box ), square cells along the
+    axes, the target's support the box of the grid; `None` otherwise
     ( `Tuning( grid_solver = "dedicated" )`: an error saying why ). `kind` says who integrates ( `grid/GridDensities.h` ):
     "unit" ( a uniform density ), "image" ( constant pixels along the axes: `prm` = nx, ny, their physical edges, their
     values ), "gauss" ( at most 8 isotropic gaussians: `prm` = k, then cx, cy, sigma, mass for each ), or "cells" ( sdot's
@@ -230,22 +230,45 @@ def _dedicated_grid( src, dst, tun ):
     if tun.grid_solver == "cells":
         return None
     g = src.grid
+    if len( g.shape ) == 3:
+        return _dedicated_grid3( src, dst, tun, no )
     if len( g.shape ) != 2:
-        return no( "2D only" )
-    N = int( g.shape[ 0 ] )
-    if g.shape[ 1 ] != N or N < 32 or N & ( N - 1 ):
-        return no( f"an N x N grid, N a power of two from 32 ( got { g.shape } )" )
+        return no( "2D or 3D only" )
+    N, Nb = int( g.shape[ 0 ] ), int( g.shape[ 1 ] )
+    if N < 1 or Nb < 1:
+        return no( f"a non-empty grid ( got { g.shape } )" )
     h = float( g.cell_frame[ 0, 0 ] )
     if not ( h > 0 and np.allclose( g.cell_frame, h * np.eye( 2 ), rtol = 0, atol = 1e-14 * h ) ):
         return no( "square cells along the axes" )
     from .PowerDiagram import axis_aligned_box
     support = dst.bounding_half_spaces()
     box = None if support is None else axis_aligned_box( *support )
-    lo, hi = g.origin, g.origin + N * h
-    if box is None or box[ 2 ].any() or not ( np.allclose( box[ 0 ], lo, rtol = 0, atol = 1e-12 * N * h ) and np.allclose( box[ 1 ], hi, rtol = 0, atol = 1e-12 * N * h ) ):
+    lo, hi = g.origin, g.origin + np.array( [ N, Nb ] ) * h
+    if box is None or box[ 2 ].any() or not ( np.allclose( box[ 0 ], lo, rtol = 0, atol = 1e-12 * max( N, Nb ) * h ) and np.allclose( box[ 1 ], hi, rtol = 0, atol = 1e-12 * max( N, Nb ) * h ) ):
         return no( "the support of the target must be the box of the grid" )
     kind, prm = _grid_density( dst )
-    return dict( N = N, h = h, origin = np.asarray( g.origin, dtype = float ), kind = kind, prm = prm )
+    return dict( N = N, Nb = Nb, h = h, origin = np.asarray( g.origin, dtype = float ), kind = kind, prm = prm )
+
+
+def _dedicated_grid3( src, dst, tun, no ):
+    """`_dedicated_grid` in 3D ( `grid/GridNewton3D.h` ): `{ N: [ 3 ], h, origin, kind, dims: 3 }`, `kind` "unit" ( the uniform density, by
+    the octant pieces ) or "cells" ( any density, by sdot's cells )"""
+    g = src.grid
+    N = [ int( x ) for x in g.shape ]
+    if min( N ) < 1:
+        return no( f"a non-empty grid ( got { g.shape } )" )
+    h = float( g.cell_frame[ 0, 0 ] )
+    if not ( h > 0 and np.allclose( g.cell_frame, h * np.eye( 3 ), rtol = 0, atol = 1e-14 * h ) ):
+        return no( "cubic cells along the axes" )
+    from .PowerDiagram import axis_aligned_box
+    support = dst.bounding_half_spaces()
+    box = None if support is None else axis_aligned_box( *support )
+    lo, hi = g.origin, g.origin + np.array( N ) * h
+    if box is None or box[ 2 ].any() or not ( np.allclose( box[ 0 ], lo, rtol = 0, atol = 1e-12 * max( N ) * h ) and np.allclose( box[ 1 ], hi, rtol = 0, atol = 1e-12 * max( N ) * h ) ):
+        return no( "the support of the target must be the box of the grid" )
+    kind, _ = _grid_density( dst )
+    # ( 3D: the uniform density by the octant pieces, any other by sdot's cells )
+    return dict( N = N, h = h, origin = np.asarray( g.origin, dtype = float ), kind = "unit" if kind == "unit" else "cells", prm = None, dims = 3 )
 
 
 def _card_grid( problem, settings ):
@@ -316,6 +339,28 @@ def _image_of_degree_1( dst ):
     return nx, ny, np.concatenate( [ origin[ 0 ] + f[ 0 ] * kx, origin[ 1 ] + f[ 1 ] * ky, c.reshape( -1 ) ] )
 
 
+#: the robustness of the dedicated grid solvers, bit by bit ( `grid/GridSteps.h::Robust`: 1 the log residual, 2 the first step from
+#: the last, 4 the fallback of a failed level, 8 a bad warm start, 16 the sdot cells blurred ( off ), 32 the generic solver after a
+#: failure, 64 the card's image continuation ); `SDOT_GRID_ROBUST` ( an integer ) for the measures of `experiments/grid_robust` ( TEMPORARY )
+_GRID_ROBUST_ALL = 111
+
+#: the step of the dedicated grid solvers for `step = "auto"` ( `grid/GridSteps.h::GridStep` ), measured ( `experiments/grid_robust`,
+#: `fix-grid-steps.md` )
+_GRID_AUTO_STEP = { "cpu": "optimal", "card": "optimal" }
+
+
+def _grid_robust():
+    import os
+    return int( os.environ.get( "SDOT_GRID_ROBUST", _GRID_ROBUST_ALL ) )
+
+
+def _grid_robust_options( tun, step ):
+    """`[ residual, robust, step ]`, the options of the grid solvers' Newton ( `grid/GridSteps.h` ): the residual of the tuning ( LIN or LOG:
+    the power family is the generic solver's, LOG here ), in the iterations that crush a cell only ( no start phase:
+    `residual_switch` is the generic solver's ); the step ( `_STEP`, `grid/GridSteps.h::GridStep` )"""
+    return [ 0.0 if tun.residual == "lin" else 1.0, float( _grid_robust() ), float( _STEP[ step ] ) ]
+
+
 def _grid_density( dst ):
     """`( kind, prm )` of `_dedicated_grid`: how the dedicated solver integrates `dst`"""
     from loom.tensor.host import to_host
@@ -326,10 +371,10 @@ def _grid_density( dst ):
     if isinstance( dst, Image ) and not dst.is_polynomial and dst.values.is_defined and not dst.batch_axes:
         v = host( dst.values )
         geo = dst._grid_geometry()
+        if v is not None and geo is not None and v.size > 0 and bool( np.all( v == v.reshape( -1 )[ 0 ] ) ):
+            return "unit", None
         if v is None or v.ndim != 2 or geo is None:
             return "cells", None
-        if v.size > 0 and bool( np.all( v == v.reshape( -1 )[ 0 ] ) ):
-            return "unit", None
         d, frame, origin, lo, hi = geo
         f = np.diag( frame )
         if not ( np.all( frame == np.diag( f ) ) and np.all( f > 0 ) ):
@@ -443,8 +488,7 @@ class _Options( Aggregate ):
     max_iter       : IntTensor
     max_backtracks : IntTensor
     lin            : IntTensor
-    amg_variant    : IntTensor
-    mg_pack        : IntTensor
+    mg_agg         : IntTensor
     mg_recycle     : IntTensor
     mg_rebuild     : IntTensor
     mg_stop        : IntTensor
@@ -464,11 +508,11 @@ class _Options( Aggregate ):
 
 #: the card solver's options, ONE real tensor ( `gpu/Newton2D.cuh::Opt`, same order )
 _CARD_OPTIONS = [ "tol_abs", "tol_rel", "t_min", "mult_ok", "factor", "maxit", "max_backtracks", "step", "residual", "power", "switch",
-                  "lin", "host_method", "lin_tol", "amg_variant", "mg_shift", "mg_recycle", "mg_rebuild", "mg_stop", "mg_nu", "mg_kcycle",
+                  "lin", "host_method", "lin_tol", "mg_agg", "mg_shift", "mg_recycle", "mg_rebuild", "mg_stop", "mg_nu", "mg_kcycle",
                   "lin_maxit", "trace", "mg_float", "mg_smoothed",
                   "continuation", "conv_threshold", "conv_s0", "conv_ratio", "conv_min", "conv_possible", "min_scale",
                   "img_x0", "img_y0", "img_hx", "img_hy", "img_nx", "img_ny", "agg_margin", "agg_gap", "agg_nb_dups", "sink", "sink_w",
-                  "start_box", "start_lo0", "start_lo1", "start_lo2", "start_hi0", "start_hi1", "start_hi2" ]
+                  "start_box", "start_lo0", "start_lo1", "start_lo2", "start_hi0", "start_hi1", "start_hi2", "lin_forcing" ]
 
 
 def card_density_call( dens, d ):
@@ -494,7 +538,7 @@ def card_density_call( dens, d ):
         # ( 2D: triangles, `Density2D.cuh::DensMesh`; 3D: tetrahedra, `Density3D.cuh::DensMesh3` )
         ne, nn, nb = int( dens[ "tri" ].shape[ 0 ] ), int( dens[ "nodes" ].shape[ 0 ] ), int( dens[ "lo" ].shape[ 0 ] )
         expr = ( f"sdot::gpu2d::{ 'mesh_in' if d == 2 else 'mesh3_in' }( args.inputs.m_nodes, args.inputs.m_values, args.inputs.m_tri, "
-                 "args.inputs.m_grad, args.inputs.m_lo, args.inputs.m_hi, args.inputs.m_links )" )
+                 "args.inputs.m_grad, args.inputs.m_lo, args.inputs.m_hi, args.inputs.m_links, args.inputs.m_env )" )
         return expr, dict(
             m_nodes = RealTensor[ axis( nn, "num_card_mnode" ), axis( d, "num_card_mdim" ) ]( dens[ "nodes" ] ),
             m_values = RealTensor[ axis( ne, "num_card_melem_v" ), axis( d + 1, "num_card_mcorner_v" ) ]( dens[ "values" ] ),   # ( DG1 )
@@ -502,7 +546,8 @@ def card_density_call( dens, d ):
             m_grad = RealTensor[ axis( ne, "num_card_melem_g" ), axis( d * ( d + 1 ), "num_card_mgrad" ) ]( dens[ "grad" ] ),
             m_lo = RealTensor[ axis( nb, "num_card_mbnode_l" ), axis( d, "num_card_mdim_l" ) ]( dens[ "lo" ] ),
             m_hi = RealTensor[ axis( nb, "num_card_mbnode_h" ), axis( d, "num_card_mdim_h" ) ]( dens[ "hi" ] ),
-            m_links = IntTensor[ axis( nb, "num_card_mbnode_k" ), axis( 4, "num_card_mlink" ), dict( size = 32 ) ]( dens[ "links" ] ) )
+            m_links = IntTensor[ axis( nb, "num_card_mbnode_k" ), axis( 4, "num_card_mlink" ), dict( size = 32 ) ]( dens[ "links" ] ),
+            m_env = RealTensor[ axis( int( dens[ "env" ].shape[ 0 ] ), "num_card_menv" ) ]( dens[ "env" ] ) )   # ( `MeshEnvelope` )
     # ( 2D: `Density2D.cuh::DensGauss`; 3D: `Density3D.cuh::DensGauss3` )
     ng = int( dens[ "sigma" ].shape[ 0 ] )
     return f"sdot::gpu2d::{ 'gauss_in' if d == 2 else 'gauss3_in' }( args.inputs.g_pos, args.inputs.g_sigma, args.inputs.g_mass )", dict(
@@ -600,16 +645,6 @@ class SdotPlanNd( Displayable ):
 
     see the module docstring"""
 
-    #: the width continuation of a mesh ( `_solve_by_spreading` ): the largest step of the path, as a ratio of `k + 1`, and the
-    #: smallest one a failed stage may be cut down to; the Newton steps of a stage
-    SPREAD_RATIO = 4.0
-    SPREAD_MIN_RATIO = 1.05
-    SPREAD_STAGE_ITER = 60
-    #: `continuation = "auto"` on a target that spreads: from this `spread_start()` on ( a density far from flat, whose max is still
-    #: over 3 times its mean after so many averages ), the continuation runs at once without a warm start -- the plain Newton from
-    #: scratch was measured to fail there, and trying it first was about half of the time of the solve
-    SPREAD_DIRECT = 16
-
     # -- how to get one -----------------------------------------------------------------------
 
     @classmethod
@@ -659,25 +694,8 @@ class SdotPlanNd( Displayable ):
             for name, value in solved.items():
                 plan._map_output( name, lambda a, value = value: type( value )( value.raw + ( a.raw - ops.stop_gradient( a.raw ) ), axes = value.axes ) )
             return plan
-        spreads = cls._spreads( problem, settings )
-        if spreads:
-            k0 = problem.target.spread_start()
-            # a warm start ( the previous solution, `weights0` ) is usually close enough for the plain solve, even on a target far
-            # from flat: tried first ( a Lloyd step replayed the whole continuation without it ), the spreading if it fails
-            started = warm is not None or settings.weights0 is not None
-            if k0 is not None and ( settings.continuation == "always" or ( k0 >= cls.SPREAD_DIRECT and not started ) ):
-                if verbose and settings.continuation != "always":
-                    print( f"  the target is far from flat ( spread_start = { k0 } ): width continuation by its spreading at once" )
-                return cls._solve_by_spreading( problem, settings, verbose, k0 = k0 )
-        # the plain solve first; a target the C++ cannot blur ( a mesh ) that it fails on goes through its spreading
-        tried = copy.copy( settings )
-        tried.on_failure = "ignore" if spreads else settings.on_failure
         self = cls.__new__( cls )
-        self._build( problem, tried, verbose, warm )
-        if spreads and not self.converged:
-            if verbose:
-                print( f"  the plain solve did not converge ( { self.stats[ 'status' ] } ): width continuation by the spreading of the mesh" )
-            return cls._solve_by_spreading( problem, settings, verbose, plain = self )
+        self._build( problem, settings, verbose, warm )
         self._check_converged( settings )
         return self
 
@@ -688,82 +706,6 @@ class SdotPlanNd( Displayable ):
         if flag != "auto":
             return bool( flag )
         return _traced( problem.source ) or _traced( problem.target )
-
-    @staticmethod
-    def _spreads( problem, settings ):
-        """the TARGET spreads itself for the width continuation ( `Distribution.spread`: a mesh, which the C++ does not convolve ), and
-        the settings allow a continuation"""
-        if settings.continuation == "never" or getattr( settings, "ot_plan", None ) is not None:
-            return False
-        return callable( getattr( problem.target, "spread", None ) )
-
-    @classmethod
-    def _solve_by_spreading( cls, problem, settings, verbose, plain = None, k0 = None ):
-        """THE WIDTH CONTINUATION OF A MESH: the path of its spread densities ( `Mesh.spread( k )`, the corner averages: the same mesh,
-        the same pieces, wider values ), from `k = Mesh.spread_start()` down to `k = 0`, the mesh itself. Each stage starts from the
-        weights of the last converged one, at a loose tolerance ( `1e-2 / n` ); the steps are in `log( k + 1 )`, at most
-        `SPREAD_RATIO`, lengthened after a success and halved after a failure, down to `SPREAD_MIN_RATIO` -- between `k = 1` and
-        `k = 0` too, where the spread density is a mix of the mesh and of its first average."""
-        import math
-        from .OtProblem import OtProblem
-        target = problem.target
-        k0 = target.spread_start() if k0 is None else k0
-        if k0 is None:                                     # ( the mesh is not readable on the host: nothing to spread )
-            if plain is None:
-                plain = cls.__new__( cls )
-                plain._build( problem, settings, verbose, None )
-            plain._check_converged( settings )
-            return plain
-        n = int( problem.nb_diracs )
-        s_end = math.log( k0 + 1 )
-        big = math.log( cls.SPREAD_RATIO )
-        s, s_prev, ds, w = 0.0, 0.0, big, None
-        stages, rejected, nb_iter = [], 0, 0
-        while True:
-            last = s >= s_end - 1e-9                       # ( no stage at k ~ 1e-12 before the mesh )
-            k = 0.0 if last else ( k0 + 1 ) * math.exp( -s ) - 1
-            stage = copy.copy( settings )
-            stage.weights0, stage.ot_plan, stage.on_failure, stage.continuation = w, None, "ignore", "never"
-            stage.tuning = copy.copy( settings.tuning )
-            stage.tuning.keep_start = w is not None
-            if last:
-                sol = cls.__new__( cls )
-                sol._build( problem, stage, verbose, None )
-            else:
-                stage.tol = max( settings.tol, 1e-2 / n )
-                stage.max_iter = min( settings.max_iter, cls.SPREAD_STAGE_ITER )
-                try:
-                    sol = OtProblem( problem.source, target.spread( k ), periodicity = _periodicity_of( problem ) ).solve( stage, verbose )
-                except RuntimeError:                       # ( a stage that the solver could not run: a failed stage )
-                    sol = None
-            ok = sol is not None and sol.converged
-            if sol is not None:
-                nb_iter += int( sol.stats[ "nb_iter" ] )
-            if verbose:
-                print( f"  spreading, k = { 0 if last else k:.3g}: { sol.stats[ 'status' ] if sol is not None else 'failed' }" )
-            if ok:
-                stages.append( 0.0 if last else k )
-                w = np.asarray( sol.weights ).reshape( -1 )
-                if last:
-                    break
-                s_prev, ds = s, min( ds * 1.5, big )
-            else:
-                rejected += 1
-                if w is None or ds / 2 < math.log( cls.SPREAD_MIN_RATIO ):
-                    if sol is None or not last:            # ( the path is stuck: the mesh from the last weights, for the status )
-                        sol = cls.__new__( cls )
-                        final = copy.copy( settings )
-                        final.weights0, final.ot_plan, final.continuation = w, None, "never"
-                        final.tuning = copy.copy( settings.tuning )
-                        final.tuning.keep_start = w is not None
-                        final.on_failure = "ignore"
-                        sol._build( problem, final, verbose, None )
-                    break
-                ds /= 2
-            s = min( s_prev + ds, s_end )
-        sol.stats.update( spread_start = k0, spread_stages = stages, spread_rejected = rejected, spread_nb_iter = nb_iter )
-        sol._check_converged( settings )
-        return sol
 
     def __init__( self, src_dist, dst_dist, verbose = False, **kwargs ):
         """DEPRECATED -- `OtProblem( src_dist, dst_dist ).solve( Iterative( ... ) )`.
@@ -813,29 +755,50 @@ class SdotPlanNd( Displayable ):
         # PARTIAL transport ( the source is lighter than the target ): a sink, which takes what the cells' balls leave
         self._sink = _sink_of( problem ) if self._radial is None else None
         # GROUPS ( `duplicates = "split"`, `sdotplan/Groups.h` ): the tree of aggregates, found once, here, on readable positions -- the
-        # Newton of the CPU and of the card ( `gpu/CardGroups.cuh` ) then runs on all the weights of that geometry; a periodicity keeps
-        # the aggregation, then `_split_groups`
+        # Newton of the CPU and of the card ( `gpu/CardGroups.cuh` ) then runs on all the weights of that geometry. With a periodicity,
+        # the tree of the FOLDED seeds ( their images are ordinary seeds for the members ); a cluster that the folding cuts in two
+        # keeps the aggregation ( `_groups_for` ). `step = "limits"` and a radial integrand keep the aggregation, then `_split_groups`
         self._solver_groups = None
+        self._group_note = None
         # THE SEEDS OF A GRID ( `SumOfDiracsOnAGrid` ): no positions, `PowerDiagram_Grid` -- no groups ( a grid has neither
         # duplicates nor separations of scales ), and the step by trials ( the limits' cells walk a tree, `sdotplan/Bounds.h` )
         grid = _grid_source( src_dist )
         pos_given = None if grid is not None else getattr( src_dist.positions, "raw", src_dist.positions )
         # ( the limits' cells, `sdotplan/Bounds.h`, do not know the groups: an explicit `step = "limits"` takes that path too )
-        if ( grid is None and getattr( settings, "duplicates", "split" ) == "split" and settings.aggregate and periodicity is None
+        if ( grid is None and getattr( settings, "duplicates", "split" ) == "split" and settings.aggregate
              and tun.step != "limits" and not loom.is_traced( pos_given ) ):
-            self._solver_groups = self._groups_for( problem, settings, warm )
-        if self._sink is not None and on_card:
-            self._solver_groups = None                   # ( the card's sink: no tree of aggregates, no aggregation -- `_build_card` )
+            self._solver_groups = self._groups_for( problem, settings, warm, periodicity )
         if self._radial is not None:
             if on_card:
                 raise NotImplementedError( "radial_func: the CPU solves it, not the card yet ( `JAX_PLATFORMS=cpu`, `LOOM_DEVICE=cpu` )" )
             if periodicity is not None:
                 raise NotImplementedError( "radial_func with a periodicity: not written yet" )
             self._solver_groups = None                   # ( the tree of aggregates does not know the radial factor )
-        step = { "auto": "limits" if d == 2 and periodicity is None and self._sink is None and self._radial is None and self._solver_groups is None
-                 and grid is None else "trials" }.get( tun.step, tun.step )
-        if step == "limits" and grid is not None:
-            raise ValueError( "step = 'limits' is not available for the diracs of a grid: 'trials' or 'auto'" )
+        # THE STEP ( `sdotplan/NewtonRules.h::StepKind` ), measured ( `exp_bilan_step_cases.py`, `exp_walk_fallbacks_n14.py`, node14 ). On the CPU:
+        #   - `optimal` everywhere, the robust rule ( Hugo, 2026-12-02 ): on contrasted 2D images `limits` spends 64-82 % of the solve in
+        #     its limits ( 1e5, 64 threads: bumps 75.8 -> 12.7 s, ridge 46.3 -> 7.3 s; 1e6: 1216 -> 510 s, 1557 -> 489 s ) and fails on
+        #     `spike` 1e5 where `optimal` converges in 3 s; on easy 2D clouds `limits` stays up to ~1.5x faster ( lines 1e6 4.1 against
+        #     6.0 s ): an explicit `step = "limits"` keeps it ( 2D, without a sink, a periodicity or groups );
+        #   - `optimal` ( `alpha*` up front when the solve is stuck, then the search instead of the halving ): with a sink
+        #     ( 2D: 23 diagrams instead of 40, 3D: 16 instead of 21 ), in 3D ( crushed cells: 8 instead of 20 ), the search alone with
+        #     a periodicity or a radial integrand ( `alpha*` needs the cells along the direction, `Bounds.h::BoundsForward` ); with
+        #     the groups too ( `alpha*` on the cells out of the aggregates, the members' crossings from their masses, `sdotplan/Newton.h`:
+        #     lines 1e6, node14 64 threads, 35 -> 18 diagrams, 10.3 -> 9.6 s; gauss 496 -> 192, 141 -> 104 s );
+        #   - the diracs of a grid: their own solvers' step ( `grid/GridSteps.h::GridStep`, `_GRID_AUTO_STEP` ).
+        # The card's generic solver: the same rule ( `gpu/Newton2D.cuh`, `search` and `optimal` there since 2026-12-01 )
+        # The dedicated grid solvers ( `grid/GridSteps.h::GridStep`, the same kinds on their cells ): GRID_AUTO_STEP ( measured,
+        # `fix-grid-steps.md` ); every kind is available there
+        if grid is not None:
+            self._grid_step = _GRID_AUTO_STEP[ "card" if on_card else "cpu" ] if tun.step == "auto" else tun.step
+            if self._grid_step not in _STEP:
+                raise ValueError( f"unknown step: { tun.step !r } ( 'auto', 'trials', 'limits', 'search' or 'optimal' )" )
+        # The card ( `gpu/Newton2D.cuh` ): `limits` in plain 2D ( explicit `optimal` takes as many diagrams there but builds the groups,
+        # slower ), `optimal` elsewhere ( `alpha*` there in 2D without a sink nor a periodicity, the search everywhere: 3D blobs 25 -> 16
+        # diagrams, gaussians 28 -> 19, `fix-grid-steps.md` )
+        plain_2d = d == 2 and periodicity is None and self._sink is None and self._radial is None and self._solver_groups is None
+        step = { "auto": "trials" if grid is not None else "limits" if plain_2d and on_card else "optimal" }.get( tun.step, tun.step )
+        if grid is not None:                             # ( the generic solver's checks below are not the grid's )
+            step = "trials"
         if step == "limits" and periodicity is not None:
             raise ValueError( "step = 'limits' is not available with a periodicity: 'trials' or 'auto'" )
         if step == "limits" and self._sink is not None:
@@ -847,9 +810,7 @@ class SdotPlanNd( Displayable ):
             raise ValueError( "step = 'limits': 2D only, on the CPU as on the card ( the area polynomials along the direction, "
                               "`sdotplan/Bounds.h`, `gpu/Newton2D.cuh`; in 3D: 'trials' or 'auto' )" )
         if step not in _STEP:
-            raise ValueError( f"unknown step: { tun.step !r } ( 'auto', 'trials' or 'limits' )" )
-        if tun.amg_variant not in _AMG_VARIANT:
-            raise ValueError( f"unknown amg_variant: { tun.amg_variant !r } ( { ', '.join( _AMG_VARIANT ) } )" )
+            raise ValueError( f"unknown step: { tun.step !r } ( 'auto', 'trials', 'limits', 'search' or 'optimal' )" )
         if tun.residual not in _RESIDUAL:
             raise ValueError( f"unknown residual: { tun.residual !r } ( { ', '.join( _RESIDUAL ) } )" )
         if tun.linear_solver not in _LIN:
@@ -873,11 +834,15 @@ class SdotPlanNd( Displayable ):
         if grid is not None and on_card:
             dedicated = _card_grid( problem, settings )
             if dedicated is not None:
-                return self._build_grid_card( problem, settings, dedicated, w0_given, verbose )
+                self._build_grid_card( problem, settings, dedicated, w0_given, verbose )
+                return self._after_grid( problem, settings, verbose, warm )
         if grid is not None:
             dedicated = _dedicated_grid( src_dist, dst_dist, tun )
+            if dedicated is not None and dedicated.get( "dims" ) == 3:
+                return self._build_grid3( problem, settings, dedicated, w0_given )
             if dedicated is not None:
-                return self._build_grid( problem, settings, dedicated, w0_given )
+                self._build_grid( problem, settings, dedicated, w0_given )
+                return self._after_grid( problem, settings, verbose, warm )
 
         # THE diagram, built once on the positions ( see the module docstring ); the weights it
         # carries at a given moment are the last ones set
@@ -900,7 +865,8 @@ class SdotPlanNd( Displayable ):
         if periodicity is not None and accelerator is None:
             # the tree is that of the FOLDED seeds ( the diagram folds them the same way: `periodicity.setup_for` )
             from .periodicity import setup_for
-            pos_raw = setup_for( pos_raw, dst_dist.periodic_support(), periodicity )[ 1 ]
+            together = None if self._solver_groups is None else self._solver_groups.rep      # ( a group folded in one piece )
+            pos_raw = setup_for( pos_raw, dst_dist.periodic_support(), periodicity, together )[ 1 ]
         if grid is not None:
             pass
         elif accelerator is None and on_card and builds_on_card( pos_raw ) and self._solver_groups is not None:
@@ -949,8 +915,8 @@ class SdotPlanNd( Displayable ):
             conv_s0 = float( tun.conv_start or 0.0 ), conv_ratio = float( tun.conv_ratio ),
             conv_min = float( tun.conv_min or 0.0 ), conv_threshold = float( tun.conv_threshold ),
             residual_power = float( tun.residual_power ), lin_tol = float( tun.linear_tol or 0.0 ), residual_switch = float( tun.residual_switch ),
-            max_iter = int( settings.max_iter ), max_backtracks = int( tun.max_backtracks ), lin = _LIN[ tun.linear_solver ], amg_variant = _AMG_VARIANT[ tun.amg_variant ],
-            mg_pack = int( tun.mg_pack or 0 ), mg_recycle = -1 if tun.mg_recycle is None else int( tun.mg_recycle ), mg_rebuild = int( tun.mg_rebuild or 0 ), mg_stop = int( tun.mg_stop or 0 ), mg_nu = int( tun.mg_nu or 0 ),
+            max_iter = int( settings.max_iter ), max_backtracks = int( tun.max_backtracks ), lin = _LIN[ tun.linear_solver ],
+            mg_agg = -1 if getattr( tun, "mg_agg", None ) is None else int( tun.mg_agg ), mg_recycle = -1 if tun.mg_recycle is None else int( tun.mg_recycle ), mg_rebuild = int( tun.mg_rebuild or 0 ), mg_stop = int( tun.mg_stop or 0 ), mg_nu = int( tun.mg_nu or 0 ),
             step = _STEP[ step ], residual = _RESIDUAL[ tun.residual ], trace = int( bool( verbose ) ), continuation = _CONTINUATION[ settings.continuation ],
             cap0 = int( pd._scratch_capacity ),
             agg_margin = self._agg_margin, agg_gap = self._agg_gap, agg_nb_dups = self._agg_nb_dups, keep_start = int( bool( getattr( tun, "keep_start", False ) ) ),
@@ -974,7 +940,7 @@ class SdotPlanNd( Displayable ):
 
         dom = pd._domain_cell()
         dist_expr, _, dist_kwargs = pd._dist_for()
-        pd_expr, pd_kwargs, pd_produced = pd._solver_weights_call( quad = True )   # ( the CPU sweep redoes the quadratic majorant too )
+        pd_expr, pd_kwargs, pd_produced = pd._solver_weights_call()
         groups_produced = None
         if pd.group_rep.is_defined:                      # the virtual weights of the tree are written by the solver too
             groups_produced = ( RealTensor[ pd.num_point ](), RealTensor[ pd.num_agg ]() )
@@ -1008,8 +974,8 @@ class SdotPlanNd( Displayable ):
                     "no.step = int( SI( inputs.options.step ) ); no.trace = SI( inputs.options.trace ) != 0;",
                     "no.residual = int( SI( inputs.options.residual ) ); no.power = double( inputs.options.residual_power ); no.switch_residual = double( inputs.options.residual_switch );",
                     "os.lin = sdotplan::Lin( int( SI( inputs.options.lin ) ) ); os.cap0 = SI( inputs.options.cap0 );",
-                    "os.lin_options.tol = double( inputs.options.lin_tol ); os.lin_options.amg_variant = int( SI( inputs.options.amg_variant ) );",
-                    "os.lin_options.mg_pack = int( SI( inputs.options.mg_pack ) ); os.lin_options.mg_recycle = int( SI( inputs.options.mg_recycle ) ); os.lin_options.mg_rebuild = int( SI( inputs.options.mg_rebuild ) ); os.lin_options.mg_stop = int( SI( inputs.options.mg_stop ) ); os.lin_options.mg_nu = int( SI( inputs.options.mg_nu ) );",
+                    "os.lin_options.tol = double( inputs.options.lin_tol ); os.lin_options.mg_agg = int( SI( inputs.options.mg_agg ) );",
+                    "os.lin_options.mg_recycle = int( SI( inputs.options.mg_recycle ) ); os.lin_options.mg_rebuild = int( SI( inputs.options.mg_rebuild ) ); os.lin_options.mg_stop = int( SI( inputs.options.mg_stop ) ); os.lin_options.mg_nu = int( SI( inputs.options.mg_nu ) );",
                     "os.continuation = int( SI( inputs.options.continuation ) ); os.continuation_threshold = double( inputs.options.conv_threshold );",
                     "os.conv_s0 = double( inputs.options.conv_s0 ); os.conv_ratio = double( inputs.options.conv_ratio ); os.conv_min = double( inputs.options.conv_min );",
                     "os.agg_margin = double( inputs.options.agg_margin ); os.agg_gap = double( inputs.options.agg_gap ); os.agg_nb_dups = SI( inputs.options.agg_nb_dups ); os.keep_start = SI( inputs.options.keep_start ) != 0;",
@@ -1070,12 +1036,12 @@ class SdotPlanNd( Displayable ):
         return RealTensor[ Axis( ShapeVar( 2 * d + 1 ), name = "num_start_box" ) ]( vals )
 
     def _build_grid( self, problem, settings, g, w0_given ):
-        """THE DEDICATED SOLVER OF THE DIRACS OF A GRID ( `grid/GridNewton2D.h` ): N x N seeds, the target on the box of the grid.
+        """THE DEDICATED SOLVER OF THE DIRACS OF A GRID ( `grid/GridNewton2D.h` ): N x Nb seeds, the target on the box of the grid.
         The uniform density in SIMD, any other through sdot's cells. Coarse to fine unless `weights0` ( or a plan ) is given. One
         call; the outputs are those of `sdotplan/Solve.h` ( no history: one row, the end )."""
         src_dist, dst_dist = problem.source, problem.target
         tun = settings.tuning
-        N, h, origin = g[ "N" ], g[ "h" ], g[ "origin" ]
+        N, Nb, h, origin = g[ "N" ], g[ "Nb" ], g[ "h" ], g[ "origin" ]
         def axis( m, name ):
             return Axis( ShapeVar( int( m ) ), name = name )
         # the diagram of the plan ( no positions ): what `power_diagram()`, the domain and the distribution's call read
@@ -1095,38 +1061,39 @@ class SdotPlanNd( Displayable ):
         w0 = None if w0_given is None else RealTensor[ pd.num_point ]( np.asarray( to_host( getattr( w0_given, "raw", w0_given ) ), dtype = np.float64 ).reshape( -1 ) )
         opts = [ N, origin[ 0 ], origin[ 1 ], h, float( settings.tol ), float( tun.mass_rtol ), tun.grid_ctol, tun.grid_n0, int( settings.max_iter ),
                  tun.grid_cg_rtol, 0.0 if w0 is None else 1.0,
-                 0.0 if settings.continuation == "never" else float( tun.conv_threshold ) ]
+                 0.0 if settings.continuation == "never" else float( tun.conv_threshold ), Nb, *_grid_robust_options( tun, self._grid_step ) ]
         # ( `dp`: the parameters of the density, physical; `Sh2 = n^2 h_n^2`, the factor of the densities in index units )
         kind, dist_kwargs, dom_kwargs = g[ "kind" ], {}, {}
         prm = g[ "prm" ] if g[ "prm" ] is not None else np.zeros( 1 )
         if kind == "unit":
-            integ = "[&]( int, double, double ) { return sdot::grid::UnitCells{}; }"
+            integ = "[&]( int, int, double, double, double ) { return sdot::grid::UnitCells{}; }"
         elif kind == "image":
-            integ = ( "[&]( int n, double hl, double blur ) { const int nx = int( dp[ 0 ] ), ny = int( dp[ 1 ] ); "
-                      "return sdot::grid::ImageCells( nx, ny, dp.data() + 2, dp.data() + 3 + nx, dp.data() + 4 + nx + ny, ox, oy, hl, double( n ) * n * hl * hl, blur ); }" )
+            integ = ( "[&]( int, int, double hl, double blur, double area ) { const int nx = int( dp[ 0 ] ), ny = int( dp[ 1 ] ); "
+                      "return sdot::grid::ImageCells( nx, ny, dp.data() + 2, dp.data() + 3 + nx, dp.data() + 4 + nx + ny, ox, oy, hl, area, blur ); }" )
         elif kind == "gauss":
-            integ = "[&]( int n, double hl, double blur ) { return sdot::grid::GaussCells( int( dp[ 0 ] ), dp.data() + 1, ox, oy, hl, double( n ) * n * hl * hl, blur ); }"
+            integ = "[&]( int, int, double hl, double blur, double area ) { return sdot::grid::GaussCells( int( dp[ 0 ] ), dp.data() + 1, ox, oy, hl, area, blur ); }"
         else:
             dist_expr, _, dist_kwargs = pd._dist_for()
             dom_kwargs = dict( dom_cell = pd._domain_cell() )
-            integ = ( "[&]( int n, double hl, double ) { return sdot::grid::DistCells<DECAYED_TYPE_OF( inputs.dom_cell ),DECAYED_TYPE_OF( "
-                      f"{ dist_expr } ),TK_grid>( inputs.dom_cell, { dist_expr }, n, ox, oy, hl ); }}" )
+            integ = ( "[&]( int na, int nb, double hl, double blur, double area ) { return sdot::grid::DistCells<DECAYED_TYPE_OF( inputs.dom_cell ),DECAYED_TYPE_OF( "
+                      f"{ dist_expr } ),TK_grid>( inputs.dom_cell, { dist_expr }, na, nb, ox, oy, hl, area, blur ); }}" )
         loom.ffi_call(
             "sdot_grid_solve_2d",
             FfiCode.inline( includes = [ "sdot/grid/GridNewton2D.h" ], sources = [ "sdot/sdotplan/Linear.cpp" ], externals = [ "eigen" ], code = "\n".join( [
                 "auto &inputs = args.inputs; auto &outputs = args.outputs;",
                 "using TK_grid = double;",
                 "auto op = [&]( int k ) { return double( inputs.options( k ) ); };",
-                "const int N = int( op( 0 ) ); const double ox = op( 1 ), oy = op( 2 ), h = op( 3 );",
-                "sdot::grid::Options o; o.tol_abs = op( 4 ); o.tol_rel = op( 5 ); o.ctol = op( 6 ); o.n0 = int( op( 7 ) ); o.max_iter = int( op( 8 ) ); o.cg_rtol = op( 9 ); o.conv_threshold = op( 11 );",
-                "const SI n = SI( N ) * N;",
+                "const int N = int( op( 0 ) ), Nb = int( op( 12 ) ); const double ox = op( 1 ), oy = op( 2 ), h = op( 3 );",
+                "sdot::grid::Options o; o.tol_abs = op( 4 ); o.tol_rel = op( 5 ); o.ctol = op( 6 ); o.n0 = int( op( 7 ) ); o.max_iter = int( op( 8 ) ); o.cg_rtol = op( 9 ); o.conv_threshold = op( 11 ); "
+                "o.residual = int( op( 13 ) ); o.robust = int( op( 14 ) ); o.step = int( op( 15 ) );",
+                "const SI n = SI( N ) * Nb;",
                 "std::vector<double> dp( inputs.dens_prm.shape( 0 ) ); for ( size_t q = 0; q < dp.size(); ++q ) dp[ q ] = double( inputs.dens_prm( SI( q ) ) );",
                 "std::vector<double> nu( n ), w0v, w( n ), m( n ), b( 2 * n );",
                 "for ( SI i = 0; i < n; ++i ) nu[ i ] = double( inputs.nu( i ) );",
                 "double s = 0; for ( double v : nu ) s += v; for ( double &v : nu ) v /= s;",
                 "if ( op( 10 ) != 0 ) { w0v.resize( n ); for ( SI i = 0; i < n; ++i ) w0v[ i ] = double( inputs.w0( i ) ); }",
                 "double c = 0;",
-                f"auto st = sdot::grid::solve( queue, N, ox, oy, h, { integ }, nu.data(), w0v.empty() ? nullptr : w0v.data(), o, w.data(), m.data(), b.data(), c );",
+                f"auto st = sdot::grid::solve( queue, N, Nb, ox, oy, h, { integ }, nu.data(), w0v.empty() ? nullptr : w0v.data(), o, w.data(), m.data(), b.data(), c );",
                 "for ( SI i = 0; i < n; ++i ) { outputs.weights( i ) = w[ i ]; outputs.cell_masses( i ) = m[ i ]; "
                 "outputs.barycenters( i, 0 ) = b[ 2 * i ]; outputs.barycenters( i, 1 ) = b[ 2 * i + 1 ]; }",
                 "outputs.cost = c;",
@@ -1146,7 +1113,7 @@ class SdotPlanNd( Displayable ):
             weights = loom.out( weights ), cell_masses = loom.out( cell_masses ), barycenters = loom.out( barycenters ),
             cost = loom.out( cost ), stats = loom.out( stats ),
             has_dynamic_capacity = False,
-            w0 = w0 if w0 is not None else RealTensor[ pd.num_point ]( np.zeros( N * N ) ), **dom_kwargs, **dist_kwargs,
+            w0 = w0 if w0 is not None else RealTensor[ pd.num_point ]( np.zeros( N * Nb ) ), **dom_kwargs, **dist_kwargs,
         )
         # ( `pd` gets its weights in `power_diagram()`, when asked: setting them redoes the majorants of its tree )
         self.weights = weights
@@ -1159,6 +1126,107 @@ class SdotPlanNd( Displayable ):
         self.stats[ "grid_solver" ] = { "unit": "dedicated ( uniform density )", "image": "dedicated ( image )", "gauss": "dedicated ( gaussians )" }.get( kind, "dedicated ( sdot cells )" )
         self.history = []
         self._groups, self._group_pd = None, None
+
+    def _after_grid( self, problem, settings, verbose, warm ):
+        """THE END OF A DEDICATED 2D GRID SOLVE ( `_build_grid`, `_build_grid_card` ): what it could not solve -- a failure, or out of
+        iterations ( the solver has already tried its width continuation, `grid/GridSteps.h` ) -- goes to the GENERIC solver on the
+        grid's positions ( its own continuation, `sdotplan/Solve.h` ); `stats[ "grid_fallback" ]` then says what the dedicated one
+        ended with"""
+        st = self.stats
+        if ( _grid_robust() & 32 ) and not loom.is_traced( st[ "residual" ] ) and st[ "status" ] in ( "failure", "max iterations" ) \
+                and settings.continuation != "never":
+            note = f"{ st[ 'grid_solver' ] }: { st[ 'status' ] }, residual { float( st[ 'residual' ] ):.3e} after { int( st[ 'nb_iter' ] ) } steps"
+            if verbose:
+                print( f"  the dedicated grid solver did not converge ( { note } ): the generic solver on the positions" )
+            generic = copy.copy( settings )
+            generic.tuning = copy.copy( settings.tuning )
+            generic.tuning.grid_solver = "cells"
+            self._build( _on_positions( problem ), generic, verbose, warm )
+            self.stats[ "grid_fallback" ] = note
+            return
+        self._check_converged( settings )
+
+    def _build_grid3( self, problem, settings, g, w0_given ):
+        """THE DEDICATED SOLVER OF THE DIRACS OF A 3D GRID ( `grid/GridNewton3D.h`, a skeleton ): the uniform density on the box of the grid,
+        the cells by their octant pieces. As `_build_grid`."""
+        src_dist, dst_dist = problem.source, problem.target
+        tun = settings.tuning
+        N, h, origin = g[ "N" ], g[ "h" ], g[ "origin" ]
+        def axis( m, name ):
+            return Axis( ShapeVar( int( m ) ), name = name )
+        # ( the domain is the box of the grid, said: without it the cells of the border are cut by the support of the density only, and
+        # their faces are not -- the masses and their derivatives would disagree there )
+        from .PowerDiagram import box_half_spaces
+        with loom.concrete_eval():
+            self._pd = PowerDiagram( None, None, accelerator = src_dist.grid, kernel_dtype = settings.kernel_dtype, distribution = dst_dist,
+                                     boundaries = box_half_spaces( origin, origin + np.array( N ) * h ) )
+        pd = self._pd
+        self._masses = RealTensor[ pd.num_point ]( src_dist.weights.raw )
+        self._dup_note = "checked ( a grid: no duplicates )"
+        self._agg_dups, self._agg_margin, self._agg_gap, self._agg_nb_dups, self._exact_dups = None, 0.0, 0.0, 0, None
+        weights = RealTensor[ pd.num_point ]()
+        cell_masses = RealTensor[ pd.num_point ]()
+        barycenters = RealTensor[ pd.num_point, pd.dim ]()
+        cost = RealTensor()
+        stats = RealTensor[ axis( len( _STATS ), "num_stat" ) ]()
+        from loom.tensor.host import to_host
+        n = int( np.prod( N ) )
+        w0 = None if w0_given is None else RealTensor[ pd.num_point ]( np.asarray( to_host( getattr( w0_given, "raw", w0_given ) ), dtype = np.float64 ).reshape( -1 ) )
+        opts = [ *N, *origin, h, float( settings.tol ), float( tun.mass_rtol ), tun.grid_ctol, tun.grid_n0, int( settings.max_iter ),
+                 tun.grid_cg_rtol, 0.0 if w0 is None else 1.0, float( _STEP[ self._grid_step ] ) ]
+        dist_kwargs, dom_kwargs = {}, {}
+        if g[ "kind" ] == "unit":
+            integ = "[]( const int *, double, double ) { return sdot::grid::Unit3{}; }"
+        else:
+            dist_expr, _, dist_kwargs = pd._dist_for()
+            dom_kwargs = dict( dom_cell = pd._domain_cell() )
+            integ = ( "[&]( const int *nl, double hl, double volume ) { return sdot::grid::DistCells3<DECAYED_TYPE_OF( inputs.dom_cell ),DECAYED_TYPE_OF( "
+                      f"{ dist_expr } ),TK_grid>( inputs.dom_cell, { dist_expr }, nl, o3, hl, volume ); }}" )
+        loom.ffi_call(
+            "sdot_grid_solve_3d",
+            FfiCode.inline( includes = [ "sdot/grid/GridNewton3D.h" ], sources = [ "sdot/sdotplan/Linear.cpp" ], externals = [ "eigen" ], code = "\n".join( [
+                "auto &inputs = args.inputs; auto &outputs = args.outputs;",
+                "using TK_grid = double;",
+                "auto op = [&]( int k ) { return double( inputs.options( k ) ); };",
+                "const int N[ 3 ] = { int( op( 0 ) ), int( op( 1 ) ), int( op( 2 ) ) }; const double o3[ 3 ] = { op( 3 ), op( 4 ), op( 5 ) }, h = op( 6 );",
+                "sdot::grid::Options o; o.tol_abs = op( 7 ); o.tol_rel = op( 8 ); o.ctol = op( 9 ); o.n0 = int( op( 10 ) ); o.max_iter = int( op( 11 ) ); o.cg_rtol = op( 12 ); o.step = int( op( 14 ) );",
+                "const SI n = SI( N[ 0 ] ) * N[ 1 ] * N[ 2 ];",
+                "std::vector<double> nu( n ), w0v, w( n ), m( n ), b( 3 * n );",
+                "for ( SI i = 0; i < n; ++i ) nu[ i ] = double( inputs.nu( i ) );",
+                "double s = 0; for ( double v : nu ) s += v; for ( double &v : nu ) v /= s;",
+                "if ( op( 13 ) != 0 ) { w0v.resize( n ); for ( SI i = 0; i < n; ++i ) w0v[ i ] = double( inputs.w0( i ) ); }",
+                "double c = 0;",
+                f"auto st = sdot::grid::solve3( queue, N, o3, h, { integ }, nu.data(), w0v.empty() ? nullptr : w0v.data(), o, w.data(), m.data(), b.data(), c );",
+                "for ( SI i = 0; i < n; ++i ) { outputs.weights( i ) = w[ i ]; outputs.cell_masses( i ) = m[ i ]; "
+                "for ( int d = 0; d < 3; ++d ) outputs.barycenters( i, d ) = b[ 3 * i + d ]; }",
+                "outputs.cost = c;",
+                "for ( SI k = 0; k < SI( outputs.stats.shape( 0 ) ); ++k ) outputs.stats( k ) = 0;",
+                "auto put = [&]( int k, double v ) { outputs.stats( k ) = v; };",
+                f"put( { _STATS.index( 'status' ) }, st.status ); put( { _STATS.index( 'residual' ) }, st.residual ); "
+                f"put( { _STATS.index( 'residual0' ) }, st.residual0 ); put( { _STATS.index( 'nb_iter' ) }, st.nb_iter ); "
+                f"put( { _STATS.index( 'nb_diag' ) }, st.nb_diag ); put( { _STATS.index( 'nb_backtracks' ) }, st.nb_backtracks ); "
+                f"put( { _STATS.index( 't_diag' ) }, st.t_diag ); put( { _STATS.index( 't_lin' ) }, st.t_lin ); "
+                f"put( { _STATS.index( 'domain_mass' ) }, st.domain_mass ); put( { _STATS.index( 'lin_nb_iter' ) }, st.lin_nb_iter ); "
+                f"put( { _STATS.index( 't_total' ) }, st.t_total ); put( { _STATS.index( 'nb_continuation_steps' ) }, st.nb_levels ); "
+                f"put( { _STATS.index( 'residual_full' ) }, st.residual );",
+            ] ) ),
+            nu = self._masses,
+            options = RealTensor[ axis( len( opts ), "num_grid_opt" ) ]( np.asarray( opts, dtype = np.float64 ) ),
+            weights = loom.out( weights ), cell_masses = loom.out( cell_masses ), barycenters = loom.out( barycenters ),
+            cost = loom.out( cost ), stats = loom.out( stats ),
+            has_dynamic_capacity = False,
+            w0 = w0 if w0 is not None else RealTensor[ pd.num_point ]( np.zeros( n ) ), **dom_kwargs, **dist_kwargs,
+        )
+        self.weights = weights
+        self._weights_fit = weights
+        self.cell_masses = cell_masses
+        self.barycenters = barycenters
+        self.cost = cost
+        self._clusters = None
+        self._read_stats( stats, settings )
+        self.stats[ "grid_solver" ] = "dedicated 3D ( uniform density )" if g[ "kind" ] == "unit" else "dedicated 3D ( sdot cells )"
+        self.history = []
+        self._groups, self._group_pd = None, None
         self._check_converged( settings )
 
     def _build_grid_card( self, problem, settings, g, w0_given, verbose = False ):
@@ -1166,7 +1234,7 @@ class SdotPlanNd( Displayable ):
         and outputs, in one call. The density: uniform, an `Image` on a regular grid, isotropic gaussians ( `_card_grid` )."""
         src_dist, dst_dist = problem.source, problem.target
         tun = settings.tuning
-        N, h, origin = g[ "N" ], g[ "h" ], g[ "origin" ]
+        N, Nb, h, origin = g[ "N" ], g[ "Nb" ], g[ "h" ], g[ "origin" ]
         def axis( m, name ):
             return Axis( ShapeVar( int( m ) ), name = name )
         with loom.concrete_eval():
@@ -1186,7 +1254,7 @@ class SdotPlanNd( Displayable ):
         # ( the order of `gpu/GridNewton2D.cuh::solve_call` )
         opts = [ N, origin[ 0 ], origin[ 1 ], h, float( settings.tol ), float( tun.mass_rtol ), tun.grid_ctol, tun.grid_n0, int( settings.max_iter ),
                  tun.grid_cg_rtol, 0.0 if w0 is None else 1.0, { "unit": 0, "image": 1, "gauss": 2, "image1": 3 }[ kind ], *g.get( "geom", [ 0.0 ] * 6 ),
-                 float( bool( verbose ) ) ]
+                 float( bool( verbose ) ), Nb, 1.0, 0.0 if settings.continuation == "never" else float( tun.conv_threshold ), *_grid_robust_options( tun, self._grid_step ) ]
         prm = g[ "prm" ] if g[ "prm" ] is not None else np.zeros( 1 )
         loom.ffi_call(
             "sdot_grid_solve_2d_card",
@@ -1196,7 +1264,7 @@ class SdotPlanNd( Displayable ):
             nu = self._masses,
             options = RealTensor[ axis( len( opts ), "num_grid_opt" ) ]( np.asarray( opts, dtype = np.float64 ) ),
             dens_prm = RealTensor[ axis( len( prm ), "num_dens_prm" ) ]( np.asarray( prm, dtype = np.float64 ) ),
-            w0 = w0 if w0 is not None else RealTensor[ pd.num_point ]( np.zeros( N * N ) ),
+            w0 = w0 if w0 is not None else RealTensor[ pd.num_point ]( np.zeros( N * Nb ) ),
             weights = loom.out( weights ), cell_masses = loom.out( cell_masses ), barycenters = loom.out( barycenters ),
             cost = loom.out( cost ), stats = loom.out( stats ),
             has_dynamic_capacity = False,
@@ -1212,7 +1280,6 @@ class SdotPlanNd( Displayable ):
                                         "image1": "dedicated card ( image of degree 1 )" }[ kind ]
         self.history = []
         self._groups, self._group_pd = None, None
-        self._check_converged( settings )
 
     def _aggregation_inputs( self, pos_raw, settings, n ):
         """THE AGGREGATION'S INPUTS ( `sdotplan/Aggregation.h` ): `_agg_margin` ( 0: off ), and the EXACT DUPLICATES, which the
@@ -1269,7 +1336,7 @@ class SdotPlanNd( Displayable ):
         warps = ( warps + 3 ) // 4 * 4                    # ( whole blocks of four warps, `Overflow::sized`, `Slots::sized` )
         overflow_bytes = warps * card_overflow_slot_bytes( widest, n, PowerDiagram_Bsp.card_max_vertices )
         lin_name = tun.linear_solver
-        linear = "host" if getattr( tun, "linear_host", False ) or lin_name in ( "cholesky", "amg" ) else "cg" if lin_name == "cg" else "mg"
+        linear = "host" if getattr( tun, "linear_host", False ) or lin_name == "cholesky" else "cg" if lin_name == "cg" else "mg"
         return dict( nb_nodes = nodes, precision = settings.precision, linear = linear,
                      mg_float = ( getattr( tun, "mg_precision", None ) or _CARD_MG_PRECISION ) == "float",
                      recycle = 2 if tun.mg_recycle is None else int( tun.mg_recycle ),
@@ -1321,7 +1388,7 @@ class SdotPlanNd( Displayable ):
         ( all the cells, from the accepted diagram's edges ) checked by the trial diagram, not the CPU's local limits with a
         first trial `beta` -- for a density that is not a constant, the frozen cells' masses bisected ( the CPU bisects exact
         cells ); the linear solver is the card's multigrid ( `"auto"`, `"mg"` ) or CG ( `"cg"` ), or the CPU's through a copy
-        of the laplacian ( `"cholesky"`, `"amg"`, or `Tuning( linear_host = True )` ); the moments of a gaussian density are
+        of the laplacian ( `"cholesky"`, or `Tuning( linear_host = True )` ); the moments of a gaussian density are
         closed forms ( the CPU's a quadrature )."""
         import numpy as np
         tun = settings.tuning
@@ -1372,7 +1439,7 @@ class SdotPlanNd( Displayable ):
 
         # the linear solver: the card's ( `Linear2D.cuh` ), or a CPU one of `Linear.cpp` on a copy of the laplacian
         lin_name = tun.linear_solver
-        if getattr( tun, "linear_host", False ) or lin_name in ( "cholesky", "amg" ):
+        if getattr( tun, "linear_host", False ) or lin_name == "cholesky":
             lin_kind = 2
         else:
             lin_kind = 0 if lin_name == "cg" else 1
@@ -1393,7 +1460,7 @@ class SdotPlanNd( Displayable ):
         put( "factor", 0.9 ); put( "maxit", settings.max_iter ); put( "max_backtracks", tun.max_backtracks ); put( "step", _STEP[ step ] )
         put( "residual", _RESIDUAL[ tun.residual ] ); put( "power", tun.residual_power ); put( "switch", tun.residual_switch )
         put( "lin", lin_kind ); put( "host_method", _LIN[ lin_name ] ); put( "lin_tol", tun.linear_tol or 0.0 )
-        put( "amg_variant", _AMG_VARIANT[ tun.amg_variant ] ); put( "mg_shift", pack.bit_length() - 1 if pack else 0 )
+        put( "mg_agg", -1 if getattr( tun, "mg_agg", None ) is None else tun.mg_agg ); put( "mg_shift", pack.bit_length() - 1 if pack else 0 )
         recycle = tun.mg_recycle if tun.mg_recycle is not None else getattr( self, "_card_mg_recycle", None )
         put( "mg_recycle", -1 if recycle is None else recycle ); put( "mg_rebuild", tun.mg_rebuild or 0 )
         put( "mg_stop", tun.mg_stop or 0 ); put( "mg_nu", tun.mg_nu or ( _CARD_MG_NU[ d ] if lin_kind != 2 else 0 ) )
@@ -1404,13 +1471,18 @@ class SdotPlanNd( Displayable ):
             raise ValueError( f"mg_precision: 'float' or 'double' ( got { mg_precision !r } )" )
         put( "mg_float", int( mg_precision == "float" ) )
         put( "mg_smoothed", -1 if getattr( tun, "mg_smoothed", None ) is None else tun.mg_smoothed )
+        # inexact Newton ( `sdotplan/NewtonRules.h::ForcingRule` ): the default in 2D, unless a fixed `linear_tol` was asked for
+        forcing = getattr( tun, "linear_forcing", None )
+        if forcing is None and tun.linear_tol:
+            forcing = False
+        put( "lin_forcing", 0.0 if forcing is None else -1.0 if not forcing else 0.1 if forcing is True else float( forcing ) )
         put( "continuation", _CONTINUATION[ settings.continuation ] ); put( "conv_threshold", tun.conv_threshold )
         put( "conv_s0", tun.conv_start or 0.0 ); put( "conv_ratio", tun.conv_ratio ); put( "conv_min", tun.conv_min or 0.0 )
         put( "conv_possible", int( dens.get( "conv_possible", True ) ) ); put( "min_scale", dens.get( "min_scale", 0.0 ) )
         for name, v in zip( ( "img_x0", "img_y0", "img_hx", "img_hy", "img_nx", "img_ny" ), dens.get( "geom", [ 0.0 ] * 6 ) ):
             put( name, v )
         grouped = pd.group_rep.is_defined                # ( the tree of aggregates: no aggregation, `Newton2D.cuh` )
-        sunk = self._sink is not None                    # ( a sink: no aggregation on the card, the residual `nu - a`: `Newton2D.cuh` )
+        sunk = self._sink is not None                    # ( a sink: no aggregation on the card -- its twins go through the tree: `Newton2D.cuh` )
         put( "agg_margin", 0.0 if grouped or sunk else self._agg_margin ); put( "agg_gap", self._agg_gap )
         put( "agg_nb_dups", 0 if grouped or sunk else self._agg_nb_dups )
         put( "sink", int( sunk ) ); put( "sink_w", float( self._sink ) if sunk else 0.0 )
@@ -1630,14 +1702,37 @@ class SdotPlanNd( Displayable ):
             return self.power_diagram().measures - self.target_masses
         return self.power_diagram( weights ).measures - self.target_masses
 
-    def _groups_for( self, problem, settings, warm ):
+    def _groups_for( self, problem, settings, warm, periodicity = None ):
         """THE TREE OF AGGREGATES OF A SOLVE ( `duplicates = "split"`, `groups.py` ): that of the plan it starts from when the positions
         are the same ( its precise virtual weights with it ), found otherwise ( `groups.find_groups`, `Tuning( aggregation_kappa )`:
         the separations of scales of the positions, the exact duplicates included ) -- `None` when there is none. The hash of the
-        positions is kept for the aggregation's inputs ( one per solve )."""
+        positions is kept for the aggregation's inputs ( one per solve ).
+
+        WITH A PERIODICITY, the tree of the seeds as the diagram folds them ( `groups.find_periodic_groups`: each group with the map
+        of its representative, so that a cluster close through the torus only is folded in one piece )."""
         from . import groups as grp
         pos = getattr( problem.source.positions, "raw", problem.source.positions )
         P = grp._host( pos )
+        kappa = getattr( settings.tuning, "aggregation_kappa", grp.KAPPA )
+        if periodicity is not None:
+            from .periodicity import setup_for
+            ps, F = setup_for( P, problem.target.periodic_support(), periodicity )
+            F = grp._host( F )
+            self._tree_positions = F
+            plan = settings.ot_plan if settings.ot_plan is not None else warm
+            if plan is not None and getattr( plan, "groups", None ) is not None:
+                old = getattr( plan, "_tree_positions", None )
+                if old is not None and np.array_equal( old, F ):
+                    return plan.groups
+            self._dup_hash = exact_duplicates( F )
+            g, straddling = grp.find_periodic_groups( P, ps, kappa = kappa, duplicates = self._dup_hash )
+            if straddling and not ps.translation_only:
+                raise NotImplementedError( f"periodicity: { straddling } clusters of seeds close through the edge of the fold only, with a "
+                                           "group of rotations or symmetries -- not folded in one piece yet ( a lattice of translations is )" )
+            if straddling:
+                self._group_note = f"{ straddling } groups across the edge of the periodic fold, folded in one piece"
+                self._tree_positions = grp._host( ps.fold( P, g.rep )[ 0 ] )
+            return g
         self._tree_positions = P                         # ( what the tree is read from: a plan's problem may have new positions since )
         plan = settings.ot_plan if settings.ot_plan is not None else warm
         if plan is not None and getattr( plan, "groups", None ) is not None:
@@ -1645,7 +1740,6 @@ class SdotPlanNd( Displayable ):
             if old is not None and np.array_equal( old, P ):
                 return plan.groups
         self._dup_hash = exact_duplicates( P )
-        kappa = getattr( settings.tuning, "aggregation_kappa", grp.KAPPA )
         return grp.find_groups( P, kappa = kappa, duplicates = self._dup_hash )
 
     def _settle_duplicates( self, settings ):
@@ -1674,6 +1768,8 @@ class SdotPlanNd( Displayable ):
         nb = g.nb_groups
         self.stats.update( nb_clusters = nb, nb_aggregated = len( members ), nb_duplicates = int( ( g.site != np.arange( len( g.site ) ) ).sum() ) )
         self.stats[ "groups" ] = f"{ nb } groups of { len( members ) } seeds ( { g.nb_aggregates } aggregates, depth { g.depth } ), solved with the diagram"
+        if getattr( self, "_group_note", None ):
+            self.stats[ "groups" ] += f" ( { self._group_note } )"
         self.stats[ "aggregation" ] = f"{ len( members ) } seeds in { nb } groups ( { self.stats[ 'nb_duplicates' ] } exact duplicates ), solved with their pieces"
 
     #: the polish of the groups ( `_split_groups` ): its Newton steps at most, and the halvings of a step that does not decrease
@@ -1697,15 +1793,17 @@ class SdotPlanNd( Displayable ):
         After it: `weights` ( `groups.py`'s: the outer weights, and the virtual ones of the duplicates ), `groups` ( with the
         precise virtual weights: `PowerDiagram( positions, plan.weights, groups = plan.groups )` redraws the plan ), `cell_masses` and
         `barycenters` per member ( the barycentres of the pieces ), `stats[ "residual_full" ]` the full residual. The cost is the
-        solver's ( that of the merged cells ). Only on readable positions, and not with a periodicity ( its images are not grouped
-        yet ): the floor otherwise, as before."""
+        solver's ( that of the merged cells ). Only on readable positions, and not with a periodicity ( the solver groups the folded
+        seeds itself, `_groups_for` ): the floor otherwise."""
         from . import groups as grp
         if loom.is_traced( self.stats.get( "nb_clusters", 0 ) ) or not self.converged:
             return
         pos = self.problem.source.positions
         pos_raw = getattr( pos, "raw", pos )
         w_raw = self._weights_fit.raw
-        if loom.is_traced( pos_raw ) or loom.is_traced( w_raw ) or self._pd._periodic is not None:
+        if loom.is_traced( pos_raw ) or loom.is_traced( w_raw ):
+            return
+        if self._pd._periodic is not None:               # ( the solver groups the folded seeds itself: `_groups_for` )
             return
         cl = self.clusters
         if cl is None:
@@ -1919,7 +2017,7 @@ class SdotPlanNd( Displayable ):
             second = RealTensor[ axc ]( at.moment( d ).raw )
             mass = RealTensor[ axc ]( at.moment( d + 1 ).raw )
             # the moments are those of the cells around the FOLDED seeds ( periodicity ): the cost reads the same positions
-            folded = live_pos if per is None else at._periodic.fold( live_pos )[ 0 ]
+            folded = live_pos if per is None else at._periodic.fold( live_pos, at._periodic.together )[ 0 ]
             pos = [ RealTensor[ axc ]( folded[ :, c ] ) for c in range( d ) ]
             pp = sum( ( p * p for p in pos[ 1: ] ), pos[ 0 ] * pos[ 0 ] )
             px = sum( ( p * f for p, f in zip( pos[ 1: ], first[ 1: ] ) ), pos[ 0 ] * first[ 0 ] )

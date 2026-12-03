@@ -104,13 +104,15 @@ constexpr int ERROR_KIND_FAILURE = 2;
 
 /// THE VARIANT, chosen by Python from the inputs ( `PowerDiagram_Bsp._card_variant` ): the kernel's float, the type of
 /// a rank / cut identifier ( `int` up to 2^31 - 5 seeds ), the type of a node index ( `int` up to 2^31 - 1 nodes ), and
-/// the walk's stack ( one slot per height: 32 or 64 ).
-template<class _TK,class _TR,class _TN,int _MAX_HEIGHT>
+/// the walk's stack ( one slot per height: 32 or 64 ). `KIDS`: a tree with EXPLICIT children ( `node_left` / `node_right`,
+/// `-1` at a leaf: the Morton tree of `Morton2D.cuh` ) instead of the perfect preorder tree of `Bsp2D.cuh`; Voronoi only.
+template<class _TK,class _TR,class _TN,int _MAX_HEIGHT,bool _KIDS = false>
 struct Variant {
     using TK = _TK;
     using TR = _TR;
     using TN = _TN;
     static constexpr int MAX_HEIGHT = _MAX_HEIGHT;
+    static constexpr bool KIDS = _KIDS;
     static_assert( MAX_HEIGHT == 32 || MAX_HEIGHT == 64, "the stack's mask is a 32 or 64-bit word" );
     using Mask = std::conditional_t<MAX_HEIGHT == 32,unsigned,unsigned long long>;
 };
@@ -191,12 +193,39 @@ __device__ __forceinline__ Plane<double,TR> bisector( const Frame<double> &f, do
 /// ONE NODE, one aligned record in float: the threads of a warp read DIFFERENT nodes ( the walks diverge ), so what
 /// costs is the number of transactions per node, and a 16-byte aligned record is read in 16-byte loads. 32 bytes
 /// for a Voronoi node, 48 weighted ( `int` slices ).
+///
+/// THE SIDES CARRY A RESIDUAL: `lo` / `hi` the float sides rounded outward, `r` one signed byte per side, the rest in units of
+/// `|side| / 2^30` ( `side_unit` ), toward the true side ( still outward ): 30 bits of the coordinate instead of 24.
+/// Float sides alone are off by an ulp of the COORDINATE ( 6e-8 near 0.5 ): a cloud whose cells are smaller ( a spike of
+/// 6 decades: cells of 1e-9 ) prunes nothing near them -- the median tree cuts through such a centre again and again, and
+/// its long boxes end right there ( 1900 planes per cell at 1e6 seeds instead of 34 ). With the residual, 5e-10 near 0.5.
 template<bool W,class TR> struct alignas( 16 ) Node;
-template<class TR> struct alignas( 16 ) Node<false,TR> { float lo[ 2 ], hi[ 2 ]; TR beg, end; };
-template<class TR> struct alignas( 16 ) Node<true,TR>  { float lo[ 2 ], hi[ 2 ], a[ 2 ], b; TR beg, end; };
+template<class TR> struct alignas( 16 ) Node<false,TR> { float lo[ 2 ], hi[ 2 ]; signed char r[ 4 ]; TR beg, end; };
+template<class TR> struct alignas( 16 ) Node<true,TR>  { float lo[ 2 ], hi[ 2 ]; signed char r[ 4 ]; float a[ 2 ], b; TR beg, end; };
 
 /// the first bytes of a node: what the ordering of two children reads
-struct alignas( 16 ) Box { float lo[ 2 ], hi[ 2 ]; };
+struct alignas( 4 ) Box { float lo[ 2 ], hi[ 2 ]; signed char r[ 4 ]; };
+
+/// the unit of a side's residual: `|x| / 2^30` ( a power-of-two scaling: exact )
+__device__ __forceinline__ float side_unit( float x ) { return fabsf( x ) * 9.313225746154785e-10f; }
+
+/// the sides of a node ( see `Node` ) from its double sides: `r[ 0, 1 ]` the low sides, `r[ 2, 3 ]` the high ones
+template<class ND>
+__device__ __forceinline__ void set_box( ND &nd, double x0, double y0, double x1, double y1 ) {
+    const double lo[ 2 ] = { x0, y0 }, hi[ 2 ] = { x1, y1 };
+    for ( int d = 0; d < 2; ++d ) {
+        nd.lo[ d ] = __double2float_rd( lo[ d ] );       // ( below the side: a residual in [ 0, 128 ) units )
+        nd.hi[ d ] = __double2float_ru( hi[ d ] );       // ( above: in ( -128, 0 ] )
+        const double ul = double( side_unit( nd.lo[ d ] ) ), uh = double( side_unit( nd.hi[ d ] ) );
+        nd.r[ d ]     = ul > 0 ? ( signed char ) fmin( 127.0, floor( ( lo[ d ] - double( nd.lo[ d ] ) ) / ul ) ) : 0;
+        nd.r[ 2 + d ] = uh > 0 ? ( signed char ) fmax( -127.0, ceil( ( hi[ d ] - double( nd.hi[ d ] ) ) / uh ) ) : 0;
+    }
+}
+
+/// a side seen from the seed, `( x - fh ) + s - fl` plus its residual: an error relative to the distance, not to the coordinate
+__device__ __forceinline__ float side_from( float x, signed char r, float fh, float fl, float s ) {
+    return ( ( ( x - fh ) + s ) - fl ) + float( r ) * side_unit( x );
+}
 
 /// a node seen from the seed: its box in the seed's frame, and for a weighted diagram the slopes and the
 /// constant `c = w0 - b - a . p0` of the majorant ( `w( q ) <= a . q + b` )
@@ -207,12 +236,12 @@ struct CBox { float lo[ 2 ], hi[ 2 ], a[ 2 ], c; };
 template<bool W,class TR>
 __device__ __forceinline__ CBox centred( const Node<W,TR> &nd, const Frame<float> &f, float sx = 0.f, float sy = 0.f ) {
     CBox B;
-    // the box is rounded OUTWARD ( `make_nodes` ), and its distance to the seed is taken on both halves of
-    // the seed: an error relative to that distance, not to the coordinates. A translation widens it by a few ulps of itself.
-    B.lo[ 0 ] = ( ( nd.lo[ 0 ] - f.xh ) + sx ) - f.xl;
-    B.lo[ 1 ] = ( ( nd.lo[ 1 ] - f.yh ) + sy ) - f.yl;
-    B.hi[ 0 ] = ( ( nd.hi[ 0 ] - f.xh ) + sx ) - f.xl;
-    B.hi[ 1 ] = ( ( nd.hi[ 1 ] - f.yh ) + sy ) - f.yl;
+    // the box is rounded OUTWARD ( `set_box` ), and its distance to the seed is taken on both halves of the seed, the
+    // residual added: an error relative to that distance, not to the coordinates. A translation widens it by a few ulps of itself.
+    B.lo[ 0 ] = side_from( nd.lo[ 0 ], nd.r[ 0 ], f.xh, f.xl, sx );
+    B.lo[ 1 ] = side_from( nd.lo[ 1 ], nd.r[ 1 ], f.yh, f.yl, sy );
+    B.hi[ 0 ] = side_from( nd.hi[ 0 ], nd.r[ 2 ], f.xh, f.xl, sx );
+    B.hi[ 1 ] = side_from( nd.hi[ 1 ], nd.r[ 3 ], f.yh, f.yl, sy );
     if ( sx != 0.f || sy != 0.f ) {
         const float m = 4e-7f * ( fabsf( sx ) + fabsf( sy ) );
         B.lo[ 0 ] -= m; B.lo[ 1 ] -= m; B.hi[ 0 ] += m; B.hi[ 1 ] += m;
@@ -286,8 +315,9 @@ __device__ __forceinline__ bool vertex_may_go( const CBox &B, double vxd, double
 
 /// the squared distance from the seed to a box: the ORDER of two children, not a test
 __device__ __forceinline__ float proximity( const Box &b, const Frame<float> &f, float sx = 0.f, float sy = 0.f ) {
-    const float ex = fmaxf( fmaxf( b.lo[ 0 ] + sx - f.xh, f.xh - b.hi[ 0 ] - sx ), 0.f );
-    const float ey = fmaxf( fmaxf( b.lo[ 1 ] + sy - f.yh, f.yh - b.hi[ 1 ] - sy ), 0.f );
+    // ( an order, not a test, but the residuals matter: without them the spike of 6 decades takes 3 times longer, +2 % elsewhere )
+    const float ex = fmaxf( fmaxf( side_from( b.lo[ 0 ], b.r[ 0 ], f.xh, f.xl, sx ), - side_from( b.hi[ 0 ], b.r[ 2 ], f.xh, f.xl, sx ) ), 0.f );
+    const float ey = fmaxf( fmaxf( side_from( b.lo[ 1 ], b.r[ 1 ], f.yh, f.yl, sy ), - side_from( b.hi[ 1 ], b.r[ 3 ], f.yh, f.yl, sy ) ), 0.f );
     return ex * ex + ey * ey;
 }
 
@@ -397,7 +427,8 @@ struct Counters {
     unsigned long long ovf[ 3 ];                         ///< the lists of the second, third and fourth passes
     unsigned long long nb_facets;                        ///< the upper facets the cells WANTED ( maybe more than the COO holds )
     unsigned long long nb_failed;                        ///< the cells past `max_vertices`
-    unsigned long long pad[ 3 ];
+    unsigned long long group_retry;                      ///< GROUPS: the members whose cell did not fit a small slot ( `group_pass` )
+    unsigned long long pad[ 2 ];
 };
 
 /// EVERYTHING A CELL READS AND WRITES, by value ( kernel parameters ). `D`: the density ( `Density2D.cuh` ), `DensConst` the
@@ -418,10 +449,13 @@ struct Problem {
 
     // ---- the diagram
     const Node<W,TR> *nodes;                             ///< in float for both kernels: the pruning is in float
+    const TR         *kids = nullptr;                    ///< `Variant::KIDS`: the children of node `i` at `2 i`, `2 i + 1` ( `-1`: a leaf )
     const Pos        *pos;                               ///< the seeds in tree order, in the kernel's form
     const Wt         *w;                                 ///< their weights ( W only )
     Strided<TF,2>     pos64;                             ///< the seeds as given, `[ n, 2 ]`, tree order
     Strided<TF,1>     w64;                               ///< the weights as given ( W only )
+    Strided<TF,3>     node_box64;                        ///< GROUPS: the tree's boxes as built ( `[ nodes, 2, 2 ]` ), read in double by the
+                                                         ///< walk of a member of a LARGE root ( `WarpCell::members_may_cut` )
     Strided<TF,1>     box_min, box_max;                  ///< the domain
     Cuts<TF>          cuts;                              ///< ... and its other half-spaces ( a convex polygon )
     Strided<TI,1>     ids;                               ///< rank -> the user's index
@@ -749,6 +783,9 @@ struct WarpCell {
     int  cur, cap, nb, lane;
     const TR *skip = nullptr;                            ///< GROUPS: the roots of the ranks, the walk leaving out those of ...
     TR   skip_root = -1;                                 ///< ... this root ( the members' planes are cut before, `group_pass` )
+    TR   walk_root = -1;                                 ///< GROUPS, a LARGE root ( `CardGroups::met_by_walk` ): the walk cuts its members ...
+    TR   self = -1;                                      ///< ... other than the cell's own seed ...
+    double p0[ 2 ];                                      ///< ... ( its position as given ) by their group plane ( `CardGroups::plane` )
 
     __device__ __forceinline__ TK  X( int i ) const { return x[ cur ][ i ]; }
     __device__ __forceinline__ TK  Y( int i ) const { return y[ cur ][ i ]; }
@@ -804,6 +841,45 @@ struct WarpCell {
         for ( int i = lane; i < nb; i += 32 )
             res |= vertex_may_go<W>( B, X( i ), Y( i ) );
         return __any_sync( 0xffffffffu, res );
+    }
+
+    /// GROUPS, a LARGE root ( `walk_root >= 0` ): the node `n` once the float test let it through, in double with the roundings
+    /// on the side of "maybe" ( `cell/PruningTol.h`, the CPU's `can_cut_tol` ), on the tree's boxes and majorants as built. The
+    /// float test cannot tell the group-mates apart: its margin is relative to the vertices' distance to the seed, and a member's
+    /// cell is a sliver as tall as the domain until the walk reaches the seeds outside ( a chain of 1e5 members cut 3e4 of them per
+    /// cell ); the float boxes' own residuals ( `set_box`, 5e-10 near 0.5 ) times that height let 3e3 through. The box is the
+    /// tree's, in double ( it depends on the positions only ), subtracted from the seed rounded outward; the majorant is the
+    /// node record's ( `nd`: the one the weights of THIS diagram refreshed, `Majorant2D.cuh` -- the tree's tensors are only
+    /// written back on request -- its float slopes covered by its constant's margin, as for the float test ).
+    template<bool W,class Pb,class ND>
+    __device__ __forceinline__ bool members_may_cut( const Pb &pb, const Frame<TK> &f, SI n, const ND &nd ) const {
+        if constexpr ( std::is_same_v<TK,double> ) {
+            sdot::Box<double,2> B;
+            double w0 = 0, wm = 0;
+            for ( int d = 0; d < 2; ++d ) {
+                B.lo[ d ] = __dsub_rd( double( pb.node_box64( n, 0, d ) ), p0[ d ] );
+                B.hi[ d ] = __dsub_ru( double( pb.node_box64( n, 1, d ) ), p0[ d ] );
+            }
+            if constexpr ( W ) {                         // ( `w( q ) <= a . q + b`, `q = y + p0`: the constant moves to `w0` )
+                w0 = f.w;
+                wm = fabs( f.w );
+                for ( int d = 0; d < 2; ++d ) {
+                    B.a[ d ] = double( nd.a[ d ] );
+                    const double t = B.a[ d ] * p0[ d ];
+                    w0 -= t;
+                    wm += fabs( t );
+                }
+                B.b = double( nd.b );
+            }
+            const double z[ 2 ] = { 0, 0 };
+            bool res = false;
+            for ( int i = lane; i < nb && ! res; i += 32 ) {
+                const double v[ 2 ] = { X( i ), Y( i ) };
+                res = sdot::vertex_may_go_tol<W,double,2>( [&]( int d ) { return v[ d ]; }, z, w0, wm, B );
+            }
+            return __any_sync( 0xffffffffu, res );
+        } else
+            return true;
     }
 
     __device__ __forceinline__ bool cut( const Plane<TK,TR> &p ) {
@@ -882,6 +958,8 @@ struct WarpCell {
                     return false;
             return true;
         }
+        if ( walk_root >= 0 )
+            return cut_leaf_members( pb, f, beg, end );
         for ( TR q0 = beg; q0 < end; q0 += 32 ) {
             typename Pb::Pos P{};
             typename Pb::Wt  Q{};
@@ -901,6 +979,30 @@ struct WarpCell {
                 if ( ! cut( bisector<Pb::W>( f, Pj, Qj, TR( q0 + j ) ) ) )
                     return false;
             }
+        }
+        return true;
+    }
+
+    /// GROUPS, a LARGE root: a leaf whose seeds may be members of `walk_root`, each lane the plane of its seed ( the members' in
+    /// double, in the frame of their lowest common aggregate: the cost of a group plane is paid by one lane, not by all )
+    template<class Pb>
+    __device__ __forceinline__ bool cut_leaf_members( const Pb &pb, const Frame<TK> &f, TR beg, TR end ) {
+        for ( TR q0 = beg; q0 < end; q0 += 32 ) {
+            Plane<TK,TR> P{};
+            const TR q = q0 + lane;
+            if ( q < end ) {
+                if ( q != self && pb.grp.root[ q ] == walk_root ) {
+                    const double p1[ 2 ] = { double( pb.pos64( q, 0 ) ), double( pb.pos64( q, 1 ) ) };
+                    double dir[ 2 ], off, d2;
+                    pb.grp.plane( self, q, p0, p1, dir, off, d2 );
+                    P = Plane<TK,TR>{ TK( dir[ 0 ] ), TK( dir[ 1 ] ), TK( off ), q };
+                } else
+                    P = bisector<Pb::W>( f, pb.pos[ q ], pb.weight( q ), q );
+            }
+            const int nq = int( min( TR( 32 ), TR( end - q0 ) ) );
+            for ( int j = 0; j < nq; ++j )
+                if ( ! cut( shfl( P, j ) ) )
+                    return false;
         }
         return true;
     }
@@ -964,6 +1066,38 @@ __device__ __forceinline__ void walk( const Pb &pb, const Frame<typename Pb::TK>
             return;
 }
 
+
+/// the seeds `[ beg, end )` of a leaf, cut in rank order; `false` when the cell is done
+template<class Pb,class Cell,class EP>
+__device__ __forceinline__ bool cut_leaf_seeds( const Pb &pb, const Frame<typename Pb::TK> &f, Cell &cell, int t, typename Pb::TR off,
+                                                typename Pb::TR beg, typename Pb::TR end, const EP &edge_plane ) {
+    using TR = typename Pb::TR;
+    if constexpr ( requires { cell.cut_leaf( pb, f, TR( 0 ), TR( 0 ), TR( 0 ) ); } ) {
+        return cell.cut_leaf( pb, f, beg, end, TR( t ) );
+    } else {
+        for ( TR q = beg; q < end; ++q ) {
+            const Plane<typename Pb::TK,TR> p = t ? pb.plane_of( f, q + off ) : bisector<Pb::W>( f, pb.pos[ q ], pb.weight( q ), q );
+            if constexpr ( std::is_same_v<EP,NoEdgePlanes> ) {
+                if ( ! cell.cut( p ) )
+                    return false;
+            } else {
+                if ( ! cell.cut( p, edge_plane ) )
+                    return false;
+            }
+        }
+        return true;
+    }
+}
+
+/// GROUPS: the second test of a node for the cell of a member of a LARGE root ( `WarpCell::members_may_cut` ), `true` elsewhere
+template<class Pb,class Cell,class FR,class ND>
+__device__ __forceinline__ bool members_may_cut( const Pb &pb, const Cell &cell, const FR &f, SI n, const ND &nd, int t ) {
+    if constexpr ( requires { cell.walk_root; } )
+        return t != 0 || cell.walk_root < 0 || cell.template members_may_cut<Pb::W>( pb, f, n, nd );
+    else
+        return true;
+}
+
 /// one walk of the tree for the image `t` of the seeds ( `0`: the seeds themselves ); `false` when the cell is done
 template<class Pb,class Cell,class EP>
 __device__ __forceinline__ bool walk_image( const Pb &pb, const Frame<typename Pb::TK> &f, Cell &cell, int t, const EP &edge_plane ) {
@@ -976,31 +1110,22 @@ __device__ __forceinline__ bool walk_image( const Pb &pb, const Frame<typename P
     TN   stack[ Pb::V::MAX_HEIGHT ];
     Mask pending = 0;
     TN   n = 0;
-    int  h = pb.depth;                                   // the root: node 0, height `depth`
+    int  h = pb.depth;                                   // the root: node 0, height `depth` ( KIDS: `MAX_HEIGHT`, a LEVEL: see below )
     while ( true ) {
         const Node<Pb::W,TR> nd = pb.nodes[ n ];
         // an empty slot ( `beg == end` ), or a subtree that can no longer reach the cell
-        if ( nd.beg < nd.end && cell.template may_be_cut_by<Pb::W>( centred( nd, pf, sx, sy ) ) ) {
-            if ( h <= 1 ) {                              // a leaf. No "is it me" test: my plane is `0 <= 0`
-                if constexpr ( requires { cell.cut_leaf( pb, f, TR( 0 ), TR( 0 ), TR( 0 ) ); } ) {
-                    if ( ! cell.cut_leaf( pb, f, nd.beg, nd.end, TR( t ) ) )
-                        return false;
-                } else {
-                    for ( TR q = nd.beg; q < nd.end; ++q ) {
-                        const Plane<typename Pb::TK,TR> p = t ? pb.plane_of( f, q + off ) : bisector<Pb::W>( f, pb.pos[ q ], pb.weight( q ), q );
-                        if constexpr ( std::is_same_v<EP,NoEdgePlanes> ) {
-                            if ( ! cell.cut( p ) )
-                                return false;
-                        } else {
-                            if ( ! cell.cut( p, edge_plane ) )
-                                return false;
-                        }
-                    }
-                }
+        if ( nd.beg < nd.end && cell.template may_be_cut_by<Pb::W>( centred( nd, pf, sx, sy ) ) && members_may_cut( pb, cell, f, SI( n ), nd, t ) ) {
+            // a leaf. No "is it me" test: my plane is `0 <= 0`. With explicit children, `h` is a level that only goes down
+            // ( a waiting node still gets its own slot ), and a subtree deeper than the stack is taken as one leaf: slower, exact
+            TN lc = 0, rc = 0;
+            if constexpr ( Pb::V::KIDS ) { lc = TN( pb.kids[ 2 * n ] ); rc = TN( pb.kids[ 2 * n + 1 ] ); }
+            if ( Pb::V::KIDS ? lc < 0 || h <= 1 : h <= 1 ) {
+                if ( ! cut_leaf_seeds( pb, f, cell, t, off, nd.beg, nd.end, edge_plane ) )
+                    return false;
             } else {
                 // the nearest child is visited at once ( the cell will not change before: no push, no pop ),
                 // the other one waits at its height and is tested when it comes out
-                const TN lc = n + 1, rc = n + ( TN( 1 ) << ( h - 1 ) );
+                if constexpr ( ! Pb::V::KIDS ) { lc = n + 1; rc = n + ( TN( 1 ) << ( h - 1 ) ); }
                 const Box bl = *reinterpret_cast<const Box *>( pb.nodes + lc );
                 const Box br = *reinterpret_cast<const Box *>( pb.nodes + rc );
                 const bool left_first = proximity( bl, pf, sx, sy ) <= proximity( br, pf, sx, sy );
@@ -1666,14 +1791,22 @@ __global__ void __launch_bounds__( BLOCK ) warp_pass( Pb pb, const typename Pb::
 
 /// THE GROUP PASS ( `CardGroups.cuh` ): the cells of the MEMBERS of the roots, one warp each, in the fourth pass's global slots ( a
 /// persistent grid of exactly the slots, after it ): the domain, the planes of the other members of the root ( in double, in the
-/// seed's frame ), then the walk of the tree without them. `list`: the members' ranks, `m` of them.
+/// seed's frame ), then the walk of the tree without them -- or, in a root of more than `small_group` members ( `cell/GroupWalk.h` ),
+/// the walk alone, which meets them like any seed ( `WarpCell::cut_leaf_members` ). `list`: the members' ranks, `m` of them.
+///
+/// TWO STAGES ( the members' cells are small, the slots are sized for the largest cell of the diagram: a chain of 1e5 members with
+/// slots of 2e5 vertices ran on 28 warps ): `retry != nullptr`, the slots' bytes cut in SMALL slots of `cap` vertices, a cell that
+/// does not fit goes to `retry` ( `counters->group_retry` of them ); then `count != nullptr`, the list `retry` in the full slots.
 template<class Pb,class EB>
-__global__ void __launch_bounds__( BLOCK ) group_pass( Pb pb, const typename Pb::TR *list, SI m, unsigned char *slots, int cap, EB errors ) {
+__global__ void __launch_bounds__( BLOCK ) group_pass( Pb pb, const typename Pb::TR *list, SI m, const unsigned long long *count,
+                                                      typename Pb::TR *retry, unsigned char *slots, int cap, EB errors ) {
     using TK = typename Pb::TK;
     using TR = typename Pb::TR;
     const int lane = threadIdx.x % 32;
     const SI  gwarp = ( SI( blockIdx.x ) * blockDim.x + threadIdx.x ) / 32;
     unsigned char *mine = slots + gwarp * WarpCell<TK,TR>::bytes_for( cap );
+    if ( count )
+        m = SI( *count );
     for ( SI i = gwarp; i < m; i += SI( gridDim.x ) * blockDim.x / 32 ) {
         const TR k = list[ i ];
         Frame<TK> f;
@@ -1692,20 +1825,32 @@ __global__ void __launch_bounds__( BLOCK ) group_pass( Pb pb, const typename Pb:
             for ( int j = 0; j < pb.cuts.nb && alive; ++j )
                 alive = cell.cut( domain_plane<TK>( pb, TR( -5 - j ), p0[ 0 ], p0[ 1 ] ) );
         }
-        for ( TR j = pb.grp.next[ k ]; alive && j != k; j = pb.grp.next[ j ] ) {
+        // a LARGE root ( `cell/GroupWalk.h` ): the other members met by the walk, cut by their group plane ( double kernel: the
+        // float one keeps the members first ); a small one: all of them first, then the walk without them
+        const bool by_walk = std::is_same_v<TK,double> && pb.grp.met_by_walk( k );
+        for ( TR j = pb.grp.next[ k ]; ! by_walk && alive && j != k; j = pb.grp.next[ j ] ) {
             const double p1[ 2 ] = { double( pb.pos64( j, 0 ) ), double( pb.pos64( j, 1 ) ) };
             double dir[ 2 ], off, d2;
             pb.grp.plane( k, j, p0, p1, dir, off, d2 );
             alive = cell.cut( Plane<TK,TR>{ TK( dir[ 0 ] ), TK( dir[ 1 ] ), TK( off ), j } );
         }
         if ( alive ) {
-            cell.skip = pb.grp.root;
-            cell.skip_root = pb.grp.root[ k ];
+            if ( by_walk ) {                             // ( their planes: `cut_leaf_members`; their boxes: `members_may_cut` )
+                cell.walk_root = pb.grp.root[ k ];
+                cell.self = k;
+                cell.p0[ 0 ] = p0[ 0 ];
+                cell.p0[ 1 ] = p0[ 1 ];
+            } else {
+                cell.skip = pb.grp.root;
+                cell.skip_root = pb.grp.root[ k ];
+            }
             walk( pb, f, cell );
         }
         if ( lane == 0 ) {
             if ( cell.nb >= 0 )
                 finish_cell( pb, k, cell );
+            else if ( retry )                            // a small slot: the full ones will have it
+                retry[ atomicAdd( &pb.counters->group_retry, 1ull ) ] = k;
             else {                                       // past the per-cell limit, a failure said as such
                 finish_failed( pb, k );
                 if ( atomicAdd( &pb.counters->nb_failed, 1ull ) == 0 )
@@ -1720,17 +1865,14 @@ __global__ void __launch_bounds__( BLOCK ) group_pass( Pb pb, const typename Pb:
 /// the majorant constant UP: a pruning made on the rounded node is still a pruning of the true one.
 template<bool W,class TR,class TB,class TJ>
 __global__ void __launch_bounds__( BLOCK ) make_nodes( SI nb_nodes, Strided<TB,3> box, Strided<TB,2> wa, Strided<TB,1> wb,
-                                                      Strided<TJ,1> beg, Strided<TJ,1> end, Node<W,TR> *out ) {
+                                                      Strided<TJ,1> beg, Strided<TJ,1> end, Strided<TJ,1> left, Strided<TJ,1> right,
+                                                      Node<W,TR> *out, TR *kids ) {
     const SI i = SI( blockIdx.x ) * blockDim.x + threadIdx.x;
     if ( i >= nb_nodes )
         return;
-    auto down = []( TB v ) -> float { if constexpr ( ! std::is_same_v<TB,float> ) return __double2float_rd( v ); else return v; };
     auto up   = []( TB v ) -> float { if constexpr ( ! std::is_same_v<TB,float> ) return __double2float_ru( v ); else return v; };
     Node<W,TR> nd;
-    for ( int d = 0; d < 2; ++d ) {
-        nd.lo[ d ] = down( box( i, 0, d ) );
-        nd.hi[ d ] = up  ( box( i, 1, d ) );
-    }
+    set_box( nd, double( box( i, 0, 0 ) ), double( box( i, 0, 1 ) ), double( box( i, 1, 0 ) ), double( box( i, 1, 1 ) ) );
     if constexpr ( W ) {
         // the slopes are only used to bound: rounded, they give another valid majorant once the constant is
         // taken above it -- the constant already carries a margin far above these roundings
@@ -1741,6 +1883,10 @@ __global__ void __launch_bounds__( BLOCK ) make_nodes( SI nb_nodes, Strided<TB,3
     nd.beg = TR( beg( i ) );
     nd.end = TR( end( i ) );
     out[ i ] = nd;
+    if ( kids ) {                                        // ( a tree with explicit children: `Variant::KIDS` )
+        kids[ 2 * i + 0 ] = TR( left( i ) );
+        kids[ 2 * i + 1 ] = TR( right( i ) );
+    }
 }
 
 /// THE KERNEL'S SEEDS: two floats per coordinate ( and per weight ) for the float kernel, the doubles as such for
@@ -1847,6 +1993,7 @@ inline SI defer_cap_default() {
 template<class TR>
 struct CardShare {
     const void         *nodes = nullptr;                 ///< `Node< W, TR >` records ( not rebuilt from the tree )
+    const void         *kids = nullptr;                  ///< ... and their children ( `Variant::KIDS` )
     const void         *pos = nullptr, *w = nullptr;     ///< the packed seeds ( not packed again )
     TR                 *lists = nullptr;                 ///< the passes' two lists of `n` ranks
     const Deferred<TR> *deferred = nullptr;              ///< the float kernel's finish store
@@ -1881,10 +2028,13 @@ struct Card {
     bool prepare( const CudaQueue &queue, const auto &pd, auto &allocator, Overflow overflow_, const CardShare<TR> &share = {} ) {
         static_assert( std::decay_t<decltype( pd )>::ct_dim == 2, "the dedicated GPU cell is 2D" );
         const SI n = SI( pd.nb_seeds() );
+        static_assert( ! ( V::KIDS && W ), "the tree with explicit children is for the Voronoi walk" );
         nb_nodes = SI( pd.tree.node_begin.shape( 0 ) );
         int depth = 0;
         for ( SI m = nb_nodes; m; m >>= 1 )
             ++depth;
+        if ( V::KIDS )                                   // ( explicit children: the walk counts levels from the stack's size )
+            depth = V::MAX_HEIGHT;
         if ( depth > V::MAX_HEIGHT || ( std::is_same_v<typename V::TN,int> && nb_nodes > SI( 0x7fffffff ) )
                                    || ( std::is_same_v<TR,int> && n > SI( 0x7fffffff ) - 8 ) )
             throw std::runtime_error( "sdot::gpu2d: the variant chosen does not hold this tree ( see `PowerDiagram_Bsp._card_variant` )" );
@@ -1923,6 +2073,12 @@ struct Card {
         }
 
         pb.nodes   = nodes;
+        if constexpr ( V::KIDS ) {
+            auto *kids = share.kids ? static_cast<TR *>( const_cast<void *>( share.kids ) ) : static_cast<TR *>( take( allocator, SI( sizeof( TR ) ) * 2 * nb_nodes ) );
+            if ( ! kids )
+                return false;
+            pb.kids = kids;
+        }
         pb.pos     = pos;
         pb.w       = w;
         pb.pos64   = strided( pd.sorted_positions );
@@ -1954,6 +2110,7 @@ struct Card {
     CardShare<TR> lend( bool seeds ) const {
         CardShare<TR> s;
         s.nodes = pb.nodes;
+        s.kids = pb.kids;
         s.lists = lists;
         s.deferred = &deferred;
         if ( seeds ) { s.pos = pb.pos; s.w = pb.w; }
@@ -1972,10 +2129,12 @@ struct Card {
             wb = strided( pd.tree.node_wb );
             pb.w64 = strided( pd.sorted_weights );
         }
+        pb.node_box64 = strided( pd.tree.node_box );
         if ( nodes )
             launch_kernel( queue, &make_nodes<W,TR,TB,TJ>, blocks_for( nb_nodes ), BLOCK, 0,
                            nb_nodes, strided( pd.tree.node_box ), wa, wb, strided( pd.tree.node_begin ), strided( pd.tree.node_end ),
-                           const_cast<Node<W,TR> *>( pb.nodes ) );
+                           strided( pd.tree.node_left ), strided( pd.tree.node_right ), const_cast<Node<W,TR> *>( pb.nodes ),
+                           const_cast<TR *>( pb.kids ) );
         if ( seeds )
             launch_kernel( queue, &pack_seeds<TK,W,TF>, blocks_for( SI( pb.n ) ), BLOCK, 0, SI( pb.n ), pb.pos64, pb.w64,
                            const_cast<Pos *>( pb.pos ), const_cast<Wt *>( pb.w ) );
@@ -2025,10 +2184,21 @@ struct Card {
         // count ( it reads it ), it costs a launch when there is nothing to do
         launch_kernel( queue, k3, overflow.warps * 32 / BLOCK, BLOCK, 0, pb, list1, 2, list2, overflow.slots, overflow.cap, errors );
 
-        // GROUPS: the members' cells, in the same slots ( `group_pass` )
-        if ( group_members && nb_group_members > 0 )
-            launch_kernel( queue, &group_pass<Pb,EB>, overflow.warps * 32 / BLOCK, BLOCK, 0, pb, ( const TR * ) group_members,
-                           nb_group_members, overflow.slots, overflow.cap, errors );
+        // GROUPS: the members' cells, in the same bytes ( `group_pass` ): small slots first, as many as the card holds warps, when
+        // that makes more of them; the cells that do not fit ( in `list2`, free after the fourth pass ) in the full slots
+        if ( group_members && nb_group_members > 0 ) {
+            constexpr int GCAP = shared_cap<TK>();
+            static const int grid_g = resident_grid( &group_pass<Pb,EB>, BLOCK );
+            const SI small_blocks = std::min<SI>( grid_g, overflow.bytes / ( WarpCell<TK,TR>::bytes_for( GCAP ) * ( BLOCK / 32 ) ) );
+            if ( overflow.cap > GCAP && small_blocks > overflow.warps * 32 / BLOCK ) {
+                launch_kernel( queue, &group_pass<Pb,EB>, int( small_blocks ), BLOCK, 0, pb, ( const TR * ) group_members, nb_group_members,
+                               ( const unsigned long long * ) nullptr, list2, overflow.slots, GCAP, errors );
+                launch_kernel( queue, &group_pass<Pb,EB>, overflow.warps * 32 / BLOCK, BLOCK, 0, pb, ( const TR * ) list2, SI( 0 ),
+                               ( const unsigned long long * ) &counters->group_retry, ( TR * ) nullptr, overflow.slots, overflow.cap, errors );
+            } else
+                launch_kernel( queue, &group_pass<Pb,EB>, overflow.warps * 32 / BLOCK, BLOCK, 0, pb, ( const TR * ) group_members,
+                               nb_group_members, ( const unsigned long long * ) nullptr, ( TR * ) nullptr, overflow.slots, overflow.cap, errors );
+        }
 
         static const bool stats = std::getenv( "SDOT_CARD_STATS" ) && *std::getenv( "SDOT_CARD_STATS" ) != '0';
         if ( stats ) {                                   // how many cells each pass left over ( a diagnosis: a read back )

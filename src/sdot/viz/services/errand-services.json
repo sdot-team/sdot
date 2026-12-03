@@ -1,7 +1,6 @@
 {
- "format": 1,
+ "format": 4,
  "package": {
-  "name": "sdot",
   "pip": "sdot",
   "index": "https://pypi.org/simple"
  },
@@ -10,22 +9,21 @@
    "protocol": 1,
    "text": "Pictures of the current view by Blender ( Cycles, on the GPU when there is one ).",
    "version_of": [
-    "blender.py",
-    "../store.py"
+    "services/blender.py",
+    "store.py"
    ],
    "run": [
     "{tool:blender}",
     "-b",
     "--factory-startup",
     "-P",
-    "{file:blender.py}",
+    "{file:services/blender.py}",
     "--",
     "--port",
     "{port}"
    ],
    "needs": {
-    "gpus": 1,
-    "gpu_kind": "any"
+    "gpus": "0-1"
    },
    "idle": "10m",
    "tools": {
@@ -81,14 +79,15 @@
       }
      }
     }
-   }
+   },
+   "files": "sdot"
   },
   "sdot.region": {
    "protocol": 1,
    "text": "Rebuilds the cells of a region ( a cut, the boundary ) from the frame's seeds ( sdot, CPU ).",
    "version_of": [
-    "region.py",
-    "../store.py"
+    "services/region.py",
+    "store.py"
    ],
    "run": [
     "{python}",
@@ -97,15 +96,16 @@
     "--port",
     "{port}"
    ],
-   "idle": "10m"
+   "idle": "10m",
+   "python": "sdot"
   },
   "sdot.ao": {
    "protocol": 1,
    "text": "Bakes the ambient occlusion of the faces of the frame shown ( sdot, CPU ).",
    "version_of": [
-    "ao.py",
-    "../occlusion.py",
-    "../store.py"
+    "services/ao.py",
+    "occlusion.py",
+    "store.py"
    ],
    "run": [
     "{python}",
@@ -114,7 +114,11 @@
     "--port",
     "{port}"
    ],
-   "idle": "10m"
+   "idle": "10m",
+   "python": "sdot"
   }
- }
+ },
+ "with": [
+  "loom"
+ ]
 }

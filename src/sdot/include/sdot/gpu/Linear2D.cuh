@@ -1133,6 +1133,10 @@ struct CardLinear {
     /// solve reached: the sweeps of the groups ( `Newton2D.cuh`, as `sdotplan/Linear.h::LinearSolver` ) correct a solve to
     /// the accuracy it had, not to the tolerance relatively to their own tiny right-hand side
     double             floor = 0, last_residual = 0;
+    /// INEXACT NEWTON ( `Newton2D.cuh`, the forcing term ): the relative tolerance of the next solve ( 0: `o.tol` ), and an
+    /// ABSOLUTE residual that is enough whatever the relative one ( 0: none ) -- what the step needs to reach the Newton's
+    /// tolerance -- never looser than `rel_cap` relatively
+    double             rel_tol = 0, enough = 0, rel_cap = 1;
     SI                 n = 0, nnz_cap = 0;
     double            *r = nullptr, *z = nullptr, *p = nullptr, *q = nullptr;
     CgScalars         *sc = nullptr;
@@ -1485,7 +1489,7 @@ struct CardLinear {
         const double bb = h.rr;
         last_residual = std::sqrt( std::max( bb, 0.0 ) );
         if ( ! ( bb > floor * floor ) ) { st.t_res += wall_now() - t0; return true; }   // ( `x` is zero: `CgInit` )
-        const double target = std::max( o.tol * o.tol * bb, floor * floor );
+        const double target = std::max( target_of( bb ), floor * floor );
         int it = 0;
         while ( it < o.maxit ) {
             reduce_fin( queue, n, SpmvDot<TC>{ A, p, q }, w1, FinAlpha{ sc } );
@@ -1579,7 +1583,7 @@ struct CardLinear {
         // every scalar on the card, the whole iteration ONE graph ( `Graph` ), the host reads back `r.r` only. ( The loop as a
         // while node of a graph, `cudaGraphSetConditional` from the last finalizer, was measured SLOWER: 0.0767 s against
         // 0.0703 at 1e5. )
-        const double target = std::max( o.tol * o.tol * bb, floor * floor );
+        const double target = std::max( target_of( bb ), floor * floor );
         launch_kernel( queue, &fcg_init, 1, 1, 0, sc, bb );
         launch_kernel( queue, &fill_value, blocks_for( n ), BLOCK, 0, p, 0.0, n );
         launch_kernel( queue, &fill_value, blocks_for( n ), BLOCK, 0, q, 0.0, n );
@@ -1610,8 +1614,15 @@ struct CardLinear {
         st.worst = std::max( st.worst, err );
         st.t_res += wall_now() - t1;
         last_residual = std::sqrt( std::max( h.rr, 0.0 ) );
-        if ( o.trace ) std::printf( "      lin mg: %d levels, %d it, rel. residual %.2e%s\n", int( lev.size() ), it, err, started ? " ( recycled start )" : "" );
+        if ( o.trace ) std::printf( "      lin mg: %d levels, %d it, rel. residual %.2e%s, hierarchy %.2f ms, iterations %.2f ms\n", int( lev.size() ), it, err,
+                                    started ? " ( recycled start )" : "", 1e3 * ( t1 - t0 ), 1e3 * ( wall_now() - t1 ) );
         return err < 1 || h.rr <= target;
+    }
+
+    /// the squared residual a solve stops under, for `b.b = bb` ( the forcing term, see `rel_tol` )
+    double target_of( double bb ) const {
+        const double t = rel_tol > 0 ? rel_tol : o.tol;
+        return std::max( t * t * bb, std::min( enough * enough, rel_cap * rel_cap * bb ) );
     }
 
     /// the small dense system `G y = f` ( Cholesky with a ridge, as `Multigrid.h::solve_dense` ); `false`: declined

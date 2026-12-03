@@ -1278,32 +1278,24 @@ _HTML = r"""<!DOCTYPE html>
   .sdot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
   .sdot.ok { background: var(--ok); } .sdot.warn { background: var(--warn); } .sdot.idle { border: 1.5px solid var(--ok); box-sizing: border-box; }
   #panels:has(.panel[data-pane="services"].open:not(.folded)) { width: min(460px, calc(100vw - 24px)); }
-  .svcCard { display: flex; flex-direction: column; gap: 6px; padding: 6px 0 8px; border-top: 1px solid var(--line); font-size: 12px; }
-  .svcCard:first-child { border-top: none; padding-top: 0; }
-  .svcTop { display: grid; grid-template-columns: 18px 10px minmax(0, 1fr); gap: 6px; align-items: center; }
-  .svcTop .more { width: 18px; height: 20px; padding: 0; border: none; background: transparent; color: var(--muted); display: flex; align-items: center; justify-content: center; }
-  .svcTop .more svg { width: 11px; height: 11px; transition: transform 0.12s; } .svcCard.open .svcTop .more svg { transform: rotate(90deg); }
-  .svcName b { font-weight: 500; } .svcName code { font: 11px ui-monospace, Menlo, monospace; }
-  .svcOn { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 8px; align-items: center; padding-left: 24px; }
-  .svcOn select { min-width: 0; } .svcOn > span:last-child { grid-column: 2; }
+  .svcCard { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 12px; }
+  .svcRetry + .svcCard, .svcCard:first-child { border-top: none; padding-top: 0; }
+  .svcTop { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; gap: 6px; align-items: center; }
+  .svcName b { font-weight: 500; }
+  .svcText, .svcGrid, .svcFrag { margin-left: 16px; }
+  .svcText { color: var(--muted); line-height: 1.4; }
+  .svcGrid { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 6px 8px; align-items: center; }   /* ( on, from: one column ) */
+  .svcGrid select { width: 100%; min-width: 0; }
   .warnText { color: var(--warn); }
-  .svcDet { display: none; flex-direction: column; gap: 6px; padding-left: 24px; }
-  .svcCard.open .svcDet { display: flex; }
-  .svcMissing { color: var(--text) !important; }
-  .svcSummary { margin: 0; line-height: 1.45; }
   .devBadge { margin-left: 6px; padding: 0 5px; border-radius: 4px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.03em;
               color: #fff; background: #b8621b; vertical-align: 1px; }
-  .svcFrom { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; align-items: center; padding-left: 24px; }
-  .svcHelp { padding-left: 24px; }
   #renderGroup.dev { box-shadow: inset 0 0 0 2px #b8621b; }
-  .svcMore summary { cursor: pointer; color: var(--muted); font-size: 11.5px; }
-  .svcMore[open] { display: flex; flex-direction: column; gap: 6px; }
-  .svcFound { margin: 0; padding-left: 16px; color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; }
-  pre.cmd { margin: 0; padding: 7px 9px; border-radius: 6px; background: var(--well); border: 1px solid var(--line);
-            font: 11px/1.5 ui-monospace, "JetBrains Mono", Menlo, monospace; white-space: pre-wrap; word-break: break-all; user-select: text; }
-  pre.cmd .cmt { color: var(--muted); } pre.cmd .cmt.bad, .hint.bad { color: #d9534f; }
-  .svcCopyRow, .svcCopy, .svcPath { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .svcPath input { flex: 1; min-width: 0; }
+  .hint.bad { color: #d9534f; }
+  .svcFrag { line-height: 1.45; overflow-wrap: anywhere; user-select: text; }      /* errand's fragment, as it is ( errand-ok, errand-missing, errand-setup ) */
+  .svcFrag a { color: var(--accent, inherit); }
+  .svcFrag .errand-setup button { height: 26px; padding: 0 10px; border-radius: 6px; border: none; background: var(--accent); color: #fff;
+                                  font-size: 12px; font-weight: 500; cursor: pointer; }   /* ( errand's form to its window, restyled ) */
+  .svcRetry { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 8px; margin-bottom: 2px; border-bottom: 1px solid var(--line); }
   #renderGroup.off { background: var(--well); } #renderGroup.off button { color: var(--muted); }
 
   /* over the view: the picture's state and its card, the colour scale */
@@ -1455,7 +1447,7 @@ _HTML = r"""<!DOCTYPE html>
     </section>
   </section>
   <section class="panel" data-pane="services" aria-label="Services">
-    <div class="head"><b>Services</b><button id="svcRefresh" title="ask again what the machine has"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 10a6 6 0 1 1-1.8-4.3"/><path d="M16 3.5v3.2h-3.2"/></svg></button><button class="fold" title="fold"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 12l5-5 5 5"/></svg></button><button class="close" title="close"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 5l10 10M15 5 5 15"/></svg></button></div>
+    <div class="head"><b>Services</b><button class="fold" title="fold"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 12l5-5 5 5"/></svg></button><button class="close" title="close"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 5l10 10M15 5 5 15"/></svg></button></div>
     <div id="svcBody"></div>
   </section>
   <section class="panel" data-pane="more" aria-label="More">
@@ -3786,224 +3778,196 @@ ui.aoR.addEventListener("input", syncLabels);
 ui.bake.addEventListener("input", syncLabels);
 if (POLY_AO && POLY_AO.length) document.getElementById("bakeBox").style.display = "flex";
 
-// SERVICES ( errand ADR 0026; sdot ADR 0001 ): what errand serves this page beside its files ( `.errand/services` ), or a
-// server given by hand ( `?svc.sdot.ao=http://127.0.0.1:PORT` ). `sdot.ao` bakes the occlusion of a frame stored without.
+// SERVICES ( errand ADR 0026 / 0041; sdot ADR 0001 ): the page describes each service it may use, in full ( the store's
+// `services.json`, written by `declare()` ), and asks errand for it on the machine chosen ( `POST .errand/srv` ): it gets an
+// address, or a refusal whose fragment says why, with a link to errand's window that authorizes; then Retry. Or a server
+// given by hand ( `?svc.sdot.ao=http://127.0.0.1:PORT` ). Without errand ( a 404 ), the files alone.
 const SVC = { ao: null, blender: null, region: null };
 let serviceBake = false;
 const aoAsked = new Map();
-async function serviceStates() {                     // ( null: not served by errand -- the files alone )
-  try { const r = await fetch(".errand/services", { cache: "no-store" }); return r.ok ? await r.json() : null; }
-  catch (e) { return null; }
-}
 async function getJson(url, opts) {
   try { const r = await fetch(url, Object.assign({ cache: "no-store" }, opts || {})); return r.ok ? await r.json() : null; }
   catch (e) { return null; }
 }
-const postJson = (url, body) => getJson(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-// only `ready` and `running` are reached through the relay ( ADR errand 0027 ); `declared` / `stopped`: an older errand
-const REACHABLE = st => st === "ready" || st === "running" || st === "declared" || st === "stopped";
-// the base URL of service `name`: given by hand ( `?svc.<name>=` ), else through errand's relay to the machine chosen
-function serviceUrl(name, states) {
+// what the store says ( format 4 ): the repositories of the services' code ( `repos`: sdot's, loom's... at the commit of
+// their checkout, and the `default` choice ), and each service's description, its repositories named `{ repo: NAME }`;
+// `base`, the commit of sdot's checkout that wrote it
+let svcDescs = {}, svcRepos = {}, svcBase = "", svcMachines = null, svcStates = null;
+async function readDescs() {
+  const j = await getJson("services.json");
+  const ok = j && j.format === 4 && j.services;
+  svcDescs = ok ? j.services : {};
+  svcRepos = (ok && j.repos) || {};
+  svcBase = (j && j.base) || "";
+}
+// the machine each service runs on: the page's choice ( errand keeps none ), else the one that serves the page
+function svcOn(n) {
+  let id = null;
+  try { id = localStorage.getItem("sviz.on." + n); } catch (e) {}
+  const ms = svcMachines || [];
+  if (id && ms.some(m => m.id === id)) return id;
+  const here = ms.find(m => m.here) || ms[0];
+  return here ? here.id : "";
+}
+const machineName = id => ((svcMachines || []).find(m => m.id === id) || {}).name || id || "this machine";
+// each repository a service uses at its commit ( "release" ) or from the checkout you work on ( "dev" ): the page's choice,
+// per service ( each has its own env ), else the store's default
+function svcFrom(n, r) {
+  let got = null;
+  try { got = localStorage.getItem("sviz.from." + n + "." + r); } catch (e) {}
+  return got === "release" || got === "dev" ? got : ((svcRepos[r] || {}).default || "release");
+}
+// the repositories a service names, files first
+function svcReposOf(n) {
+  const d = svcDescs[n] || {}, out = [];
+  for (const x of [d.files, ...((d.python || {}).install || [])]) if (x && typeof x === "object" && x.repo && !out.includes(x.repo)) out.push(x.repo);
+  return out;
+}
+// what the page sends ( errand ADR 0041 ): the description, each repository said at its commit or as a checkout
+// ( `version_of`: the files whose changes make another server ); the same as `compose` in sdot/viz/services
+function svcCompose(n, d) {
+  const said = (ref, files) => {
+    const r = svcRepos[ref.repo] || {}, dev = svcFrom(n, ref.repo) === "dev";
+    const out = Object.assign({ git: r.git }, dev ? { dev: true } : { rev: r.rev });
+    if (files && ref.dir) out.dir = ref.dir;
+    if (!files && r.package) out.package = r.package;
+    if (dev) out.version_of = ref.version_of || r.version_of;
+    return out;
+  };
+  const out = Object.assign({}, d);
+  if (d.files && d.files.repo) out.files = said(d.files, true);
+  if (d.python) out.python = Object.assign({}, d.python, { install: d.python.install.map(x => x && typeof x === "object" ? said(x, false) : x) });
+  return out;
+}
+const svcDesc = n => svcCompose(n, svcDescs[n] || {});
+const svcDev = n => svcReposOf(n).some(r => svcFrom(n, r) === "dev");
+// one service asked for: { url, on } or the refusal { error, why, html, authorize, on }; null: no errand here
+async function askService(n) {
+  const on = svcOn(n);
+  let r, got = null;
+  try {
+    r = await fetch(".errand/srv", { method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" },
+                                     body: JSON.stringify(Object.assign({}, svcDesc(n), on ? { on } : {})) });
+    got = await r.json().catch(() => null);
+  } catch (e) { return { error: "unreachable", why: String(e), on }; }
+  if (r.ok && got && got.url) return Object.assign(got, { on });
+  if (r.status === 404 && !(got && got.error)) return null;                 // ( another server than errand's )
+  return Object.assign({ error: r.status + " " + r.statusText }, got || {}, { on });
+}
+// the base URL of service `name`: given by hand ( `?svc.<name>=` ), else the address errand gave
+function serviceUrl(name) {
   const byHand = URL_OPTS.get("svc." + name);
   if (byHand) return byHand.replace(/\/?$/, "/");
-  const s = states && states[name];
-  return s && REACHABLE(s.state) ? ".errand/svc/" + name + "/" : null;
+  const s = svcStates && svcStates[name];
+  return s && s.url ? s.url : null;
 }
 // one line: why a service cannot be used now, on the machine chosen
 function svcReason(s) {
   if (!s) return "not offered here";
-  if (s.needs_copy) return s.on + " has no copy of this store";
-  return (s.on ? s.on + ": " : "") + (s.state === "installable" ? "not declared" : s.state) + (s.why ? " — " + s.why : "");
+  return machineName(s.on) + ": " + (s.error || "?") + (s.why ? " — " + s.why : "");
 }
 function reasonHint(el, what, s) {
   el.textContent = what + " — " + svcReason(s) + " ( see Services )";
   el.style.display = "block";
 }
-// THE SERVICES PANEL ( ADR errand 0027 ): per service, the machine it runs on, its state, what that machine's agent
-// found, the lines that would make it ready there ( to type: the page installs nothing ), a place to look for a tool,
-// and the copy of the store when that machine lacks it.
-let svcStates = null, svcMachines = [], svcTools = {}, svcOpen = {};
-const SVC_DOT = st => REACHABLE(st) ? (st === "running" ? "ok" : "idle") : "warn";
+// THE SERVICES PANEL ( ADR errand 0041 ): per service, the machine chosen, its state there, and when refused, errand's
+// fragment as it is ( why, what that machine has and lacks, a link to set it up in errand's window ) and Retry. Nothing polls.
 const SVC_WHAT = { "blender": "pictures", "sdot.ao": "occlusion", "sdot.region": "cells of a region" };
-function agoText(s) {
-  s = Math.max(0, s);
-  return s < 90 ? Math.round(s) + " s" : s < 5400 ? Math.round(s / 60) + " min" : s < 172800 ? Math.round(s / 3600) + " h" : Math.round(s / 86400) + " days";
-}
 function svcEl(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
-function syncSvcChip(states) {
+function syncSvcChip() {
   const body = document.getElementById("svcBody"), badge = document.getElementById("svcBadge");
-  const names = Object.keys(states || {}).filter(k => k[0] !== ".");
+  const names = Object.keys(svcStates || {});
   tabAvailable("services", names.length > 0);
   if (!names.length) return;
-  const bad = names.filter(n => !REACHABLE(states[n].state)).length;
+  const bad = names.filter(n => !svcStates[n].url).length;
   badge.className = "badge " + (bad ? "warn" : "ok");
   iconOf("services").title = "services: " + (names.length - bad) + " ready" + (bad ? ", " + bad + " not" : "");
   body.innerHTML = "";
-  if (states[".error"]) body.appendChild(svcEl("div", "hint bad", states[".error"]));
-  for (const n of names) body.appendChild(svcCard(n, states[n]));
+  if (bad) {                                             // ( one Retry for the panel: each service asked again, once )
+    const again = svcEl("div", "svcRetry");
+    const b = svcEl("button", "btn", "Retry");
+    b.title = "ask errand again for each service, once set up";
+    b.addEventListener("click", () => { b.disabled = true; refreshServices(); });
+    again.append(svcEl("span", "muted", bad + " of " + names.length + " not set up"), b);
+    body.appendChild(again);
+  }
+  for (const n of names) body.appendChild(svcCard(n, svcStates[n]));
 }
+// a card: the service and what it does, then the machine it runs on and, per repository it uses, its commit or the
+// checkout you work on ( the page's choices ), then, when
+// refused, errand's fragment as it is ( a sentence, what lacks, and its form to errand's window: Set it up on M… )
 function svcCard(n, s) {
-  const card = svcEl("div", "svcCard"), ok = REACHABLE(s.state) && !s.needs_copy;
+  const d = svcDesc(n), ok = !!s.url, dev = svcDev(n);
+  const card = svcEl("div", "svcCard");
   const top = svcEl("div", "svcTop");
-  const fold = svcEl("button", "more"); fold.innerHTML = CHEV; fold.title = "what the machine has";
-  const open = svcOpen[n] != null ? svcOpen[n] : !ok;
-  card.classList.toggle("open", open);
-  fold.addEventListener("click", () => { svcOpen[n] = !card.classList.contains("open"); card.classList.toggle("open", svcOpen[n]); });
   const nm = svcEl("span", "svcName"); nm.append(svcEl("b", null, n));
-  if (s.version) nm.append(svcEl("code", "muted", " #" + s.version));
   if (SVC_WHAT[n]) nm.append(svcEl("span", "muted", " · " + SVC_WHAT[n]));
-  if (s.from === "dev") { const b = svcEl("span", "devBadge", "dev"); b.title = "runs your checkout " + ((s.dev || {}).path || ""); nm.append(b); }
-  const dot = svcEl("span", "sdot " + SVC_DOT(s.state));
-  top.append(fold, dot, nm);
+  if (dev) { const b = svcEl("span", "devBadge", "dev"); b.title = "from the checkout you work on ( errand serve dev ), as it is now: " + svcReposOf(n).filter(r => svcFrom(n, r) === "dev").join(", "); nm.append(b); }
+  top.append(svcEl("span", "sdot " + (ok ? "ok" : "warn")), nm,
+             svcEl("span", ok ? "muted" : "warnText", ok ? (s.state === "authorized" || !s.state ? "ready" : s.state) : (s.error || "refused")));
   card.appendChild(top);
-  // the machine, and the state there
-  const row = svcEl("div", "svcOn");
-  row.append(svcEl("span", "muted", "on"));
+  if (d.text) card.appendChild(svcEl("div", "svcText", d.text));
+  const grid = svcEl("div", "svcGrid");
+  // the machine it runs on
   const sel = document.createElement("select"); sel.title = "the machine " + n + " runs on";
-  const ms = svcMachines.length ? svcMachines : [{ name: s.on, here: true }];
-  for (const m of ms) {
-    const ms_ = m.services && m.services[n];
-    const label = m.name + (m.here ? " · here" : "") + (m.origin ? " · where the run wrote it" : "") + (ms_ ? " — " + ms_.state : "");
-    const o = new Option(label, m.name); o.selected = m.name === s.on;
-    if (ms_ && ms_.state === "unreachable") { o.disabled = m.name !== s.on; o.title = ms_.why || ""; }
+  for (const m of svcMachines || []) {
+    const o = new Option(m.name + (m.here ? " · here" : ""), m.id); o.selected = m.id === s.on;
     sel.add(o);
   }
-  sel.addEventListener("change", async () => {
-    sel.disabled = true;
-    await postJson(".errand/services/" + encodeURIComponent(n), { on: sel.value });
-    await refreshServices(false);
+  sel.addEventListener("change", () => {
+    try { localStorage.setItem("sviz.on." + n, sel.value); } catch (e) {}
+    sel.disabled = true; askOne(n);
   });
-  const st = svcEl("span", ok ? "muted" : "warnText", ok ? (s.state === "running" ? "running" : "ready") :
-                   (s.state === "installable" ? "not set up" : s.state === "unverified" ? "to check" : s.state));
-  row.append(sel, st);
-  card.appendChild(row);
-  // ADR errand 0028 §4: from this page's version, or from the checkout you work on ( a dev source of that machine )
-  if (s.dev) {
-    const from = svcEl("div", "svcFrom");
-    const rev = s.source && s.source.rev ? " · commit " + String(s.source.rev).slice(0, 7) : "";
-    const ago = s.dev.changed ? " · changed " + agoText(Date.now() / 1000 - s.dev.changed) + " ago" : "";
-    const devOk = REACHABLE(s.dev.state);
-    const seg = segmented([["version", "this page's version"], ["dev", s.dev.off ? "your checkout ( off )" : "your checkout"]], () => s.from, async v => {
-      await postJson(".errand/services/" + encodeURIComponent(n), { from: v });
-      await refreshServices(false);
+  grid.append(svcEl("span", "muted", "on"), sel);
+  // per repository it uses, its commit or the checkout you work on ( another description, another env )
+  for (const r of svcReposOf(n)) {
+    const R = svcRepos[r] || {}, rev = String(R.rev || "").slice(0, 7);
+    const from = document.createElement("select");
+    from.add(new Option("commit " + rev + (R.pushed === false ? " ( not pushed )" : ""), "release"));
+    from.add(new Option("your checkout", "dev"));
+    from.value = svcFrom(n, r);
+    from.title = R.git + "\ncommit " + rev + ": its code fetched by errand" + (R.pushed === false ? ", once pushed" : "") +
+                 "\nyour checkout: as it is when " + n + " runs ( errand serve dev )";
+    from.addEventListener("change", () => {
+      try { localStorage.setItem("sviz.from." + n + "." + r, from.value); } catch (e) {}
+      from.disabled = true; askOne(n);
     });
-    seg.querySelectorAll("button")[0].title = "#" + s.version + rev + ": what this page was made with";
-    seg.querySelectorAll("button")[1].title = s.dev.path + (s.dev.env ? " · env " + s.dev.env : "") + ago + (devOk ? "" : " · " + (s.dev.why || s.dev.state));
-    from.append(svcEl("span", "muted", "from"), seg);
-    card.appendChild(from);
-    const help = svcEl("div", "hint svcHelp", s.from === "dev"
-      ? "Runs your checkout " + s.dev.path + ( s.dev.origin && s.dev.origin !== "declared" ? " ( " + s.dev.origin + " )" : "" ) + ", as it is now" + ago +
-        ": not checked against this page's version. An edit is seen at the next picture." + (devOk ? "" : " Not usable now: " + (s.dev.why || s.dev.state) + ".")
-      : "Runs #" + s.version + rev + ", the version this page was made with." + (devOk ? " Your checkout " + s.dev.path + " can run it instead." :
-        s.dev.off ? " Your checkout " + s.dev.path + " is turned off in errand's storage tab." : ""));
-    card.appendChild(help);
+    grid.append(svcEl("span", "muted", r), from);
   }
-  // the details: what the agent found, the lines, a path, the copy
-  const det = svcEl("div", "svcDet");
-  if (s.needs_copy || (s.store && s.store.copying)) {
-    const c = s.store && s.store.copying, box = svcEl("div", "svcCopy");
-    if (c && c.state === "copying") box.append(svcEl("span", "muted", "copying the store to " + s.on + "… " + Math.round(100 * (c.done || 0)) + " %"));
-    else {
-      const sz = s.store && s.store.size ? " ( " + (s.store.size / 1e6).toFixed(s.store.size > 1e7 ? 0 : 1) + " MB )" : "";
-      const b = svcEl("button", "btn", "Copy the store to " + s.on);
-      b.title = "its files into errand's cache on " + s.on + sz + ": data, nothing run";
-      b.addEventListener("click", async () => { b.disabled = true; await postJson(".errand/copy", { on: s.on }); setTimeout(() => refreshServices(false), 800); });
-      box.append(b, svcEl("span", "muted", s.on + " has no copy of this store" + sz));
-    }
-    det.appendChild(box);
+  card.appendChild(grid);
+  if (!ok) {                                             // ( errand's, read-only: nothing of a refusal is kept )
+    if (s.html) { const frag = svcEl("div", "svcFrag"); frag.innerHTML = s.html; card.appendChild(frag); }
+    else card.appendChild(svcEl("div", "svcFrag hint bad", s.why || s.error || ""));
   }
-  if (s.summary && !ok && s.from !== "dev") det.appendChild(svcEl("p", "svcSummary", s.summary));   // ( the version's situation )
-  if (s.lines && s.lines.length) {
-    det.appendChild(svcEl("h3", null, "To type, in this order"));
-    const pre = svcEl("pre", "cmd");
-    let text = "";
-    for (const l of s.lines) {
-      const c = svcEl("span", "cmt" + (l.unknown_source ? " bad" : ""),
-                      "# " + l.comment + (l.unknown_source ? " — a source outside your list" : "")
-                      + (l.described_by === "store" ? " — as this page describes it, nothing on this machine vouches for it" : "") + "\n");
-      pre.append(c, document.createTextNode(l.command + "\n"));
-      text += l.command + "\n";
-    }
-    det.appendChild(pre);
-    const cp = svcEl("div", "svcCopyRow");
-    const b = svcEl("button", "btn", "Copy the lines");
-    b.addEventListener("click", () => { navigator.clipboard && navigator.clipboard.writeText(text); b.textContent = "copied"; setTimeout(() => b.textContent = "Copy the lines", 1200); });
-    cp.append(b, svcEl("span", "muted", "the page runs none of them"));
-    det.appendChild(cp);
-  }
-  // a place to look, per tool the description names ( never run: the agent reads its files )
-  for (const tool of svcTools[n] || []) {
-    const r = svcEl("div", "svcPath");
-    const inp = document.createElement("input"); inp.type = "text"; inp.placeholder = "another " + tool + " on " + s.on + ": its path";
-    const b = svcEl("button", "btn", "Look there");
-    b.addEventListener("click", async () => {
-      if (!inp.value.trim()) return;
-      b.disabled = true;
-      await postJson(".errand/machines/" + encodeURIComponent(s.on) + "/paths", { tool, path: inp.value.trim() });
-      await refreshServices(false);
-    });
-    r.append(inp, b);
-    det.appendChild(r);
-  }
-  if ((s.missing && s.missing.length) || (s.found && s.found.length)) {
-    const more = document.createElement("details"); more.className = "svcMore";
-    more.appendChild(svcEl("summary", null, "Details: what " + s.on + " has, what it lacks"));
-    const into = more;
-      if (s.missing && s.missing.length) {
-        into.appendChild(svcEl("h3", "warnText", "Missing on " + s.on));
-        const ul = svcEl("ul", "svcFound svcMissing");
-        for (const f of s.missing) ul.appendChild(svcEl("li", null, f.replace(/(^|[\s(])\/(?:Users|home)\/[^/\s]+/g, "$1~")));
-        into.appendChild(ul);
-      }
-      if (s.found && s.found.length) {
-        into.appendChild(svcEl("h3", null, "What " + s.on + "'s agent found"));
-        const ul = svcEl("ul", "svcFound");
-        for (const f of s.found) ul.appendChild(svcEl("li", null, f.replace(/(^|[\s(])\/(?:Users|home)\/[^/\s]+/g, "$1~")));
-        into.appendChild(ul);
-      }
-    det.appendChild(more);
-  }
-  if (!s.dev && s.source && s.source.git) {                // ( how to run it from a checkout you work on, ADR errand 0028 )
-    const repo = String(s.source.git).replace(/^https?:\/\//, "").replace(/\.git$/, "");
-    det.appendChild(svcEl("h3", null, "Working on " + repo.split("/").pop() + "?"));
-    det.appendChild(svcEl("div", "hint", "A checkout you work on can run this service instead of this page's version: say so once, on " + s.on +
-                                         ", in ~/.config/errand/services.py ( your path, the env its Python services use ):"));
-    const pre = svcEl("pre", "cmd");
-    pre.textContent = "errand.dev_sources[ \"" + repo + "\" ] = errand.Checkout( \"~/path/to/checkout\", env = \"ENV\" )";
-    det.appendChild(pre);
-  }
-  if (!det.childNodes.length && !ok) det.appendChild(svcEl("div", "hint", s.text || ""));
-  card.appendChild(det);
   return card;
 }
-// the tools each service's description names ( for the path fields ): the store's own services.json
-async function readTools() {
-  const j = await getJson("services.json");
-  const out = {};
-  if (j && j.format === 2 && j.services)
-    for (const [n, v] of Object.entries(j.services)) out[n] = Object.keys((v && v.described && v.described.tools) || {});
-  return out;
+async function askOne(n) {
+  const got = await askService(n);
+  if (!svcStates) return;
+  if (got) svcStates[n] = got;
+  syncSvcChip();
+  applyServices();
 }
-async function refreshServices(again) {
-  const b = document.getElementById("svcRefresh"); b.disabled = true;
-  if (again && svcStates) {            // ( each machine chosen looks again )
-    const ms = new Set(Object.keys(svcStates).filter(k => k[0] !== ".").map(k => svcStates[k].on).filter(Boolean));
-    await Promise.all(Array.from(ms).map(m => getJson(".errand/machines/" + encodeURIComponent(m) + "?refresh=1")));
+async function refreshServices() {
+  {
+    const names = Object.keys(svcDescs);
+    const ms = names.length ? await getJson(".errand/machines") : null;    // ( null: not served by errand -- the files alone )
+    svcMachines = Array.isArray(ms) ? ms : null;
+    svcStates = null;
+    if (svcMachines) {
+      const got = await Promise.all(names.map(askService));
+      if (got.some(Boolean)) {
+        svcStates = {};
+        names.forEach((n, i) => { if (got[i]) svcStates[n] = got[i]; });
+      }
+    }
+    syncSvcChip();
+    applyServices();
   }
-  const [states, machines] = await Promise.all([serviceStates(), getJson(".errand/machines")]);
-  svcMachines = machines || [];
-  svcStates = states;
-  syncSvcChip(states);
-  applyServices(states);
-  b.disabled = false;
-  // ( a copy under way: asked again until it is done )
-  if (states && Object.values(states).some(s => s && s.store && s.store.copying && s.store.copying.state === "copying"))
-    setTimeout(() => refreshServices(false), 1500);
 }
-document.getElementById("svcRefresh").addEventListener("click", () => { if (STORED) refreshServices(true); });
-// the controls of each service, enabled when its machine says ready or running ( run again after a refresh, a choice )
+// the controls of each service, enabled when it has an address ( run again after a Retry, a choice )
 let svcWired = false, keptLoaded = false;
-function applyServices(states) {
+function applyServices() {
   if (D !== 3) return;
   if (!svcWired) {
     svcWired = true;
@@ -4016,10 +3980,11 @@ function applyServices(states) {
       regionMode = "cut"; regionPlane = null; syncChoices(); showRegion(frameIdx);
     });
   }
+  const states = svcStates;
   // sdot.ao: the occlusion of a frame stored without
   const box = document.getElementById("bakeBox"), btn = document.getElementById("bakeBtn"), hint = document.getElementById("bakeHint");
   const aoAsked = states && states["sdot.ao"];
-  SVC.ao = serviceUrl("sdot.ao", states);
+  SVC.ao = serviceUrl("sdot.ao");
   if (!(POLY_AO && POLY_AO.length) && (SVC.ao || aoAsked)) {
     document.getElementById("bakeLbl").style.display = "none";
     box.style.display = "flex";
@@ -4029,7 +3994,7 @@ function applyServices(states) {
   }
   // sdot.region: the cells of a region, rebuilt from the frame's seeds ( the frames that kept their sources )
   const sources = STORE.m.frames.some(fr => fr.sources), rAsked = states && states["sdot.region"];
-  SVC.region = sources ? serviceUrl("sdot.region", states) : null;
+  SVC.region = sources ? serviceUrl("sdot.region") : null;
   if (sources && (SVC.region || rAsked)) {
     document.getElementById("cellsBox").style.display = "flex";
     for (const rb of document.querySelectorAll('#regionChoices input')) rb.disabled = !SVC.region;
@@ -4041,14 +4006,14 @@ function applyServices(states) {
   }
   // blender: pictures of this view
   const bAsked = states && states.blender;
-  SVC.blender = serviceUrl("blender", states);
+  SVC.blender = serviceUrl("blender");
   if (SVC.blender || bAsked) {
     document.getElementById("renderGroup").style.display = "flex";
     tabAvailable("pictures", true);
     const rb = document.getElementById("renderBtn");
     rb.disabled = !SVC.blender;
-    const bDev = !!(bAsked && bAsked.from === "dev" && SVC.blender);
-    rb.title = SVC.blender ? "a picture of this view by Blender ( r )" + (bDev ? " · from your checkout " + ((bAsked.dev || {}).path || "") : "") :
+    const bDev = !!blenderDev();
+    rb.title = SVC.blender ? "a picture of this view by Blender ( r )" + (bDev ? " · from your checkout" : "") :
                              "pictures by Blender — " + svcReason(bAsked);
     rb.textContent = bDev ? "Render · dev" : "Render";
     document.getElementById("renderGroup").classList.toggle("off", !SVC.blender);
@@ -4061,8 +4026,8 @@ function applyServices(states) {
 }
 async function findServices() {
   if (STORED) {
-    svcTools = await readTools();
-    await refreshServices(false);
+    await readDescs();
+    await refreshServices();
   }
   try { if (!EMBED) for (const n of JSON.parse(localStorage.getItem("sviz.panels") || "[]")) { const i = iconOf(n); if (i && i.style.display !== "none") openTab(n); } } catch (e) {}
 }
@@ -4180,9 +4145,9 @@ for (const b of document.querySelectorAll("#stepsSeg button")) {
 const renderSteps = () => Array.from(document.querySelectorAll("#stepsSeg button.on")).map(b => parseInt(b.dataset.n, 10)).sort((a, b) => a - b);
 function camKey() { return JSON.stringify([camEye(), cam.rot, cam.ortho, canvas.clientWidth, canvas.clientHeight]); }
 function renderKey() { return camKey() + frameIdx + "/" + sceneVersion; }
-function blenderDev() {                              // ( pictures from the checkout you work on, ADR errand 0028 )
+function blenderDev() {                              // ( pictures from the checkout you work on, errand ADR 0028 / 0041 )
   const b = svcStates && svcStates.blender;
-  return b && b.from === "dev" ? { checkout: (b.dev || {}).path || "", base: (b.source || {}).rev || "" } : null;
+  return b && b.url && SVC.blender === b.url && svcDev("blender") ? { base: svcBase } : null;
 }
 function renderRequest(samples, scale, keep) {
   const b = camBasis(), H = canvas.clientHeight;

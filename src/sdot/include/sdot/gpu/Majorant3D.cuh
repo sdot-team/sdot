@@ -138,9 +138,13 @@ __global__ void __launch_bounds__( BLOCK ) majorant_up( int depth, int h, TN nb,
                     if ( ! isfinite( fit[ d ] ) || fabs( fit[ d ] ) * ( hi - lo ) > 8 * spread )   // ( the margin: `majorant_of` )
                         well_behaved = false;
                 }
+                // ( the slopes as the card's records hold them, floats: the bound `max( w - a . y )` is then exact for them )
+                for ( int d = 0; d < D; ++d )
+                    if ( ! isfinite( float( fit[ d ] ) ) )
+                        well_behaved = false;
                 if ( well_behaved )
                     for ( int d = 0; d < D; ++d )
-                        s.a[ d ] = fit[ d ];
+                        s.a[ d ] = double( float( fit[ d ] ) );
             }
         }
     }
@@ -191,8 +195,10 @@ __global__ void __launch_bounds__( BLOCK ) majorant_spread( int depth, SI n, Str
     }
 }
 
-/// STEP 3's rule for node `i`: the slope kept or dropped, the constant and its margin
-template<int D>
+/// STEP 3's rule for node `i`: the slope kept or dropped, the constant and its margin. `LOCAL`: for the card's own records
+/// ( `Cell3D.cuh::set_majorant3` ), whose constant is taken at the node's corner: no margin relative to the origin -- `wb` is
+/// then the exact bound `max( w - a . y )` plus the roundings of its double sums, and the slope competes on its slack alone
+template<int D,bool LOCAL = false>
 __device__ __forceinline__ void majorant_of( const MajStatsN<D> &s, const MajRed &r, double ( &a )[ D ], double &wb ) {
     double bb = s.wmax, amax = 0;
     bool any = false;
@@ -203,14 +209,16 @@ __device__ __forceinline__ void majorant_of( const MajStatsN<D> &s, const MajRed
         const double u = 1 - double( D ) / ( s.m - 1 ), by_chance = sqrt( u > 0 ? u : 0.0 );
         const double ra = gpu2d::double_of( r.amax );
         // the slack of each candidate, margin included ( see `bsp_weight_majorant` )
-        const double slack_affine = rmax - rmin + 1e-6 * ( fabs( rmax ) + spread + ra ), slack_constant = spread + 1e-6 * ( fabs( s.wmax ) + spread );
+        const double mg = LOCAL ? 0.0 : 1e-6;
+        const double slack_affine = rmax - rmin + mg * ( fabs( rmax ) + spread + ra ), slack_constant = spread + mg * ( fabs( s.wmax ) + spread );
         if ( rmax - rmin < 0.85 * by_chance * spread && slack_affine < slack_constant ) {
             bb = rmax;
             amax = ra;
         } else
             for ( int d = 0; d < D; ++d ) a[ d ] = 0;
     }
-    wb = bb + 1e-6 * ( fabs( bb ) + spread + amax );
+    // ( LOCAL: `w - a . y` summed in double over `D` products, the slopes already floats ( `majorant_up` ) )
+    wb = bb + ( LOCAL ? 1e-15 : 1e-6 ) * ( fabs( bb ) + spread + ( LOCAL ? 2 : 1 ) * amax );
     if ( s.m == 0 ) {
         for ( int d = 0; d < D; ++d ) a[ d ] = 0;
         wb = 0;
@@ -240,20 +248,24 @@ __global__ void __launch_bounds__( BLOCK ) majorant_write_nodes( SI nb_nodes, St
     const SI i = SI( blockIdx.x ) * BLOCK + threadIdx.x;
     if ( i >= nb_nodes )
         return;
+    static_assert( D == 3, "the records are `Cell3D.cuh::Node`" );
     double a[ D ], wb;
-    majorant_of<D>( st[ i ], red[ i ], a, wb );
     if ( out ) {
+        // the box with its residuals, the majorant at the node's corner ( `Cell3D.cuh::Node` )
+        majorant_of<D,true>( st[ i ], red[ i ], a, wb );
         NodeT nd;
+        double lo[ D ], hi[ D ];
+        float af[ D ];
         for ( int d = 0; d < D; ++d ) {
-            nd.lo[ d ] = __double2float_rd( double( box( i, 0, d ) ) );
-            nd.hi[ d ] = __double2float_ru( double( box( i, 1, d ) ) );
-            nd.a[ d ] = float( a[ d ] );
+            lo[ d ] = double( box( i, 0, d ) );
+            hi[ d ] = double( box( i, 1, d ) );
+            af[ d ] = float( a[ d ] );                   // ( exact: `majorant_up` rounded them )
         }
-        nd.b = __double2float_ru( wb );
-        nd.beg = decltype( nd.beg )( beg( i ) );
-        nd.end = decltype( nd.end )( end( i ) );
+        set_node3( nd, lo, hi, ( long long ) beg( i ), ( long long ) end( i ) );
+        set_majorant3( nd, af, wb );
         out[ i ] = nd;
     }
+    majorant_of<D>( st[ i ], red[ i ], a, wb );
     if ( wa_out.p ) {
         for ( int d = 0; d < D; ++d )
             wa_out( i, d ) = TW( a[ d ] );

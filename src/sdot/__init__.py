@@ -6,8 +6,8 @@ import loom.compilation as _compilation
 _here = _Path( __file__ ).resolve().parent
 _compilation.register_include_root( _here / "include" )
 
-# the precompiled kernels (`kernel-catalogue/<tag>/<key>.so`, see `loom/compilation/catalogue.py`): always there, empty
-# in a checkout, filled in a wheel. Read-only as far as we are concerned -- the user may well not be allowed to write
+# the precompiled kernels (`kernel-catalogue/<tag>/<key>.so`, see `loom/compilation/catalogue.py`): put there by the wheel,
+# never in a checkout. Read-only as far as we are concerned -- the user may well not be allowed to write
 # in the installation. For a checkout, `SDOT_CATALOGUE_DIR` can name another one EXPLICITLY (a checkout's headers move, so
 # a catalogue registered by default would silently serve stale binaries)
 # the transport's linear solvers (`sdot/sdotplan/Linear.cpp`): Eigen, header-only. Declared only: loom downloads it once

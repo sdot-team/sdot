@@ -226,7 +226,8 @@ class PowerDiagram_Bsp( PowerDiagram ):
         # ( the identifiers of the cuts go up to `n` times the number of images )
         nb_ids = int( self.nb_points.value ) * ( 1 if self._periodic is None else len( self._periodic.shifts ) )
         variant = card_variant_for( fp_size( self._domain_cell().kernel_dtype ), nb_ids,
-                                    int( self.tree.nb_bsp_nodes.value ), self.dim_count )
+                                    int( self.tree.nb_bsp_nodes.value ), self.dim_count,
+                                    **( { "kids": True } if getattr( self.tree, "kids", False ) else {} ) )
         return variant, rho
 
     def _card_solve_density( self ):
@@ -250,15 +251,16 @@ class PowerDiagram_Bsp( PowerDiagram ):
         from .distributions.SumOfGaussians import SumOfGaussians
         if isinstance( dist, Mesh ):
             # a triangle mesh in 2D, a tetrahedral one in 3D: the card clips the cells' triangles ( `Density2D.cuh::DensMesh` ) or the
-            # tetrahedra of their fans ( `Density3D.cuh::DensMesh3` ) against its elements; nothing to convolve. The tensors are the
-            # backend's, traced or not
+            # tetrahedra of their fans ( `Density3D.cuh::DensMesh3` ) against its elements; its continuation is the CPU's ( the path
+            # toward its convex envelope, `sdotplan/convolved/MeshPath.h`, on the host's copies ). The tensors are the backend's,
+            # traced or not
             d = self.dim_count
             if d not in ( 2, 3 ) or int( dist.simplices.shape[ 1 ] ) != d + 1 or dist.batch_axes:
                 return None
             E = int( dist.simplices.shape[ 0 ] )
-            return dict( kind = "mesh", conv_possible = False, min_scale = 0.0, nodes = dist.nodes.raw, values = dist.values.raw,
+            return dict( kind = "mesh", conv_possible = True, min_scale = 0.0, nodes = dist.nodes.raw, values = dist.values.raw,
                          tri = dist.simplices.raw, grad = dist.grads.raw.reshape( E, d * ( d + 1 ) ), lo = dist.bvh_lo.raw, hi = dist.bvh_hi.raw,
-                         links = dist.bvh_links.raw )
+                         links = dist.bvh_links.raw, env = dist.envelope_data.raw )
         if rho is not None:
             res = dict( kind = "const", rho = rho, conv_possible = isinstance( dist, Image ), min_scale = 0.0 )
             if isinstance( dist, Image ):
@@ -364,7 +366,7 @@ class PowerDiagram_Bsp( PowerDiagram ):
 
     def _card_laplacian_solve( self, rhs, linear_solver ):
         """`laplacian_solve` ON THE CARD ( `gpu/Newton2D.cuh::laplacian_solve` ): the diagram at its weights with its facets, the
-        laplacian in ranks, the card's linear solver in double ( `"cholesky"` / `"amg"`: the CPU's on a copy ), the CPU's gauge
+        laplacian in ranks, the card's linear solver in double ( `"cholesky"`: the CPU's on a copy ), the CPU's gauge
         `x[ 0 ] = 0`. Differentiable with respect to `rhs` ( `L` is symmetric: the backward is the same call ), and a `vmap` of `rhs`
         is one diagram, one matrix and a solve per item. With groups, the roots' laplacian ( the members' cells by their own pass ).
         `None` when the card does not take this diagram ( see `_build_card` )."""
@@ -382,7 +384,7 @@ class PowerDiagram_Bsp( PowerDiagram ):
         opts = [ 0.0 ] * len( _CARD_OPTIONS )
         def put( name, v ):
             opts[ _CARD_OPTIONS.index( name ) ] = float( v )
-        lin_kind = 2 if linear_solver in ( "cholesky", "amg" ) else 0 if linear_solver == "cg" else 1
+        lin_kind = 2 if linear_solver == "cholesky" else 0 if linear_solver == "cg" else 1
         put( "lin", lin_kind ); put( "host_method", _LIN[ linear_solver ] )
         put( "mg_shift", ( _CARD_MG_PACK[ d ].bit_length() - 1 ) if lin_kind != 2 else 0 )
         for name, v in zip( ( "img_x0", "img_y0", "img_hx", "img_hy", "img_nx", "img_ny" ), dens.get( "geom", [ 0.0 ] * 6 ) ):
@@ -511,7 +513,7 @@ class PowerDiagram_Bsp( PowerDiagram ):
 
     # ---- what the `SdotPlanNd` solver writes -------------------------------------------------------------
 
-    def _solver_weights_call( self, quad = False ):
+    def _solver_weights_call( self ):
         """`( C++ expression of the diagram with WRITABLE weights, kwargs of the call, what has to be
         taken back afterwards )`: the sorted weights and the tree majorants are OUTPUTS of the call
         ( `PowerDiagram_Bsp.h::with_weights` ), which `_solver_weights_after` adopts"""
@@ -521,12 +523,6 @@ class PowerDiagram_Bsp( PowerDiagram ):
         args = dict( sorted_weights_out = sw, node_wa_out = wa, node_wb_out = wb )
         expr = ( "inputs.power_diagram.with_weights( outputs.sorted_weights_out, outputs.node_wa_out, "
                  "outputs.node_wb_out" )
-        # `quad`: the quadratic majorant written too ( `with_weights_quad`, the CPU solver: `sdotplan/Sweep.h::set_weights` )
-        # ( only if the tree keeps one at the current weights: `AaBsp.quad_min_fraction` )
-        if quad and AaBsp.use_quad_majorants and self.tree.node_wc.is_defined:
-            args.update( node_wc_out = RealTensor[ self.tree.num_bsp_node, self.tree.dim ](), node_wq_out = RealTensor[ self.tree.num_bsp_node ]() )
-            expr = ( "inputs.power_diagram.with_weights_quad( outputs.sorted_weights_out, outputs.node_wa_out, "
-                     "outputs.node_wb_out, outputs.node_wc_out, outputs.node_wq_out" )
         # the memory too ( `memory > 0` ): the solver redoes it at each sweep, in two fresh
         # outputs that it initializes from the previous memories
         if self.memo_counts.is_defined:
@@ -543,11 +539,6 @@ class PowerDiagram_Bsp( PowerDiagram ):
         self.sorted_weights = produced[ "sorted_weights_out" ]
         self.tree.node_wa = produced[ "node_wa_out" ]
         self.tree.node_wb = produced[ "node_wb_out" ]
-        if "node_wc_out" in produced:                   # ( `with_weights_quad` )
-            self.tree.node_wc = produced[ "node_wc_out" ]
-            self.tree.node_wq = produced[ "node_wq_out" ]
-        else:
-            self.tree.drop_quad_majorants()              # ( the kernel wrote the affine pair only, see `PowerDiagram_Bsp::with_weights` )
         if "memo_counts_out" in produced:
             self.memo_nbrs = produced[ "memo_nbrs_out" ].raw
             self.memo_counts = produced[ "memo_counts_out" ].raw
@@ -566,7 +557,7 @@ def card_cells_enabled( flag = True ):
     return bool( getattr( loom.resolved_device(), "is_cuda_gpu", False ) )
 
 
-def card_variant_for( kernel_fp_size, nb_seeds, nb_nodes, dim = 2 ):
+def card_variant_for( kernel_fp_size, nb_seeds, nb_nodes, dim = 2, kids = False ):
     """THE C++ VARIANT of the card kernel, chosen from the inputs ( `sdot::gpu2d::Variant< TK, TR, TN, MAX_HEIGHT >`, or
     `sdot::gpu3d::Variant` with the same parameters for the 3D cells ):
 
@@ -586,6 +577,9 @@ def card_variant_for( kernel_fp_size, nb_seeds, nb_nodes, dim = 2 ):
     height = 32 if depth <= 32 else 64
     if int( dim ) not in ( 2, 3 ):
         raise ValueError( f"the card's cells are 2D or 3D ( not { dim }D )" )
+    if kids:                                             # explicit children ( the Morton tree, 2D ): levels, not heights
+        import os
+        return f"sdot::gpu2d::Variant<{ tk }, { tr }, { tn }, { int( os.environ.get( 'SDOT_CARD_MORTON_HEIGHT', '64' ) ) }, true>"
     return f"sdot::gpu{ int( dim ) }d::Variant<{ tk }, { tr }, { tn }, { height }>"
 
 
