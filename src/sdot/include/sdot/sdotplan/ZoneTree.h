@@ -14,7 +14,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -37,9 +36,6 @@ struct ZoneTree {
     std::vector<double> zr;                              ///< per zone: `lo[ D ], hi[ D ]`, absolute
     std::vector<unsigned char> zd;                       ///< per zone: its depth under its square
 
-    static int env( const char *name, int v ) { const char *e = std::getenv( name ); return e ? std::atoi( e ) : v; }
-    static double clk() { return std::chrono::duration<double>( std::chrono::steady_clock::now().time_since_epoch() ).count(); }
-    double prof[ 8 ] = {};                               ///< ( `SDOT_RINGS_ZPROF`: where the time of the last `build_points` went: squares, counts, scatter, tree )
 
     double edge( int a, int i ) const { return i <= 0 ? lo[ a ] : i >= G[ a ] ? hi[ a ] : lo[ a ] + ( hi[ a ] - lo[ a ] ) * i / G[ a ]; }
     /// the index along `a` of a value ( monotone, outside of the box as well )
@@ -141,15 +137,12 @@ struct ZoneTree {
     /// halved while it holds more than `2 per_zone` points ( `coord( i, a )` ); `idx`: scratch
     template<class Par,class Coord>
     void build_points( int nt, Par &&par, long long n, Coord &&coord, double per_zone, std::vector<std::uint32_t> &idx ) {
-        double tp = clk();
-        auto lap = [&]( int k ) { const double t = clk(); prof[ k ] = t - tp; tp = t; };
         std::vector<long long> off( NG + 1, 0 );       // ( the points by square: a counting sort )
         std::vector<int> where( n );
         par( [&]( int tid ) {
             const long long b = n * tid / nt, e = n * ( tid + 1 ) / nt;
             for ( long long i = b; i < e; ++i ) { int c[ D ]; for ( int a = 0; a < D; ++a ) c[ a ] = at( a, coord( i, a ) ); where[ i ] = square_of( c ); }
         } );
-        lap( 0 );
         std::vector<long long> cnt( size_t( nt ) * NG, 0 );   // ( per thread and square, then where each thread writes )
         par( [&]( int tid ) {
             const long long b = n * tid / nt, e = n * ( tid + 1 ) / nt;
@@ -159,7 +152,6 @@ struct ZoneTree {
         long long acc = 0;
         for ( int g = 0; g < NG; ++g ) { off[ g ] = acc; for ( int t = 0; t < nt; ++t ) { const long long c = cnt[ size_t( t ) * NG + g ]; cnt[ size_t( t ) * NG + g ] = acc; acc += c; } }
         off[ NG ] = acc;
-        lap( 1 );
         idx.resize( n );
         par( [&]( int tid ) {
             const long long b = n * tid / nt, e = n * ( tid + 1 ) / nt;
@@ -167,7 +159,6 @@ struct ZoneTree {
             for ( long long i = b; i < e; ++i ) idx[ c[ where[ i ] ]++ ] = std::uint32_t( i );
         } );
         std::vector<int>().swap( where );
-        lap( 2 );
         struct R { long long b, e; };
         const double most = 2 * per_zone;
         build<R>( nt, par, [&]( int, int g ) { return R{ off[ g ], off[ g + 1 ] }; }, [&]( int, const double *l, const double *h, int, const R &r, R *ks ) {
@@ -189,7 +180,6 @@ struct ZoneTree {
             for ( int q = 0; q < K; ++q ) ks[ q ] = cur[ q ];   // ( bit `a` of the index: the side along axis `a` )
             return true;
         }, 1 << 30 );
-        lap( 3 );
     }
 
     /// halved while `weight( tid, l, h )` ( cells expected in the box ) is more than `2 per_zone`

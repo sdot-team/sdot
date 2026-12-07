@@ -71,7 +71,6 @@ inline double now_ms() { return std::chrono::duration<double, std::milli>( std::
 // ================================================================================================
 // threads
 // ================================================================================================
-inline long par_regions = 0, par_serial = 0;          // ( TEMPORARY: SDOT_SOLVE_TRACE, the parallel / serial loops of the launcher )
 /// CONTIGUOUS SLICES of `[ 0, n )`, one per thread of the CPU queue, at most one per `min_work` items of work; the partial results
 /// combined in thread order, so that the result depends on the number of threads ( and the work ) only. Serial below `min_work`
 /// items of work ( a launch costs a few microseconds ).
@@ -88,8 +87,7 @@ struct Par {
     /// `f( b, e, t )` on the slices of `[ 0, n )`; `work`: what the whole loop touches
     template<class F>
     void slices( int n, SI work, F &&f ) const {
-        if( ! on( work ) || n < 2 ) { ++par_serial; if( n > 0 ) f( 0, n, 0 ); return; }
-        ++par_regions;
+        if( ! on( work ) || n < 2 ) { if( n > 0 ) f( 0, n, 0 ); return; }
         // ( a thread per `min_work` of work at most: the small loops of the coarse levels pay the launch of few threads )
         const int m = int( std::min<SI>( nt, std::max<SI>( 2, work / min_work ) ) );
         queue->run_threads( m, [&]( int t ) {
@@ -2390,10 +2388,7 @@ struct TensorPrecond {
 /// PCG in row passes per iteration, each on slices of rows ( p update; matvec; x / r update + Jacobi + row half of the
 /// restriction; the coarse tree; row half of the prolongation + sums, the mean projection folded in ). H is singular along
 /// the constants: the iterates are kept at zero mean. Returns the number of iterations.
-inline double pcg_t[ 6 ] = {};                          // ( TEMPORARY: SDOT_SOLVE_TRACE: p update, matvec, pass B, coarse, pass C, setup; ms )
 inline int pcg_fused( const Operator &op, TensorPrecond &M, const std::vector<T> &b, std::vector<T> &x, T rtol, int maxit, const Par &par ) {
-    double tq = now_ms();
-    auto lapq = [&]( int k ) { const double t = now_ms(); pcg_t[ k ] += t - tq; tq = t; };
     const int Na = op.Na, Nb = op.Nb, P = op.P, PP = op.PP;
     const SI nn = SI( Na ) * Nb;
     std::vector<T> r = b, z( PP, 0 ), p( PP, 0 ), q( PP, 0 );
@@ -2441,7 +2436,6 @@ inline int pcg_fused( const Operator &op, TensorPrecond &M, const std::vector<T>
     pass_c( s, rz );
     T beta = 0;
     int it = 0;
-    lapq( 5 );
     for( ; it < maxit; ++it ) {
         // pass A: the new direction, then the matvec ( a row reads the rows a - 1 .. a + 1 of p: two launches )
         par.slices( Na, nn * 3, [&]( int a0, int a1, int ) {
@@ -2451,7 +2445,6 @@ inline int pcg_fused( const Operator &op, TensorPrecond &M, const std::vector<T>
                 for( int x = 0; x < Nb; ++x ) p[ row + x ] = z[ row + x ] - s + beta * p[ row + x ];
             }
         } );
-        lapq( 0 );
         T pq = par.template sum<T>( Na, nn * 18, [&]( int a0, int a1 ) {
             T pq = 0;
             const T *pv = p.data();
@@ -2477,7 +2470,6 @@ inline int pcg_fused( const Operator &op, TensorPrecond &M, const std::vector<T>
             }
             return pq;
         } );
-        lapq( 1 );
         if( ! ( pq > 0 ) ) break;                        // ( the rounding of a system solved as far as it can be )
         // pass B
         const T alpha = rz / pq;
@@ -2499,14 +2491,11 @@ inline int pcg_fused( const Operator &op, TensorPrecond &M, const std::vector<T>
             }
             return rr;
         } );
-        lapq( 2 );
         if( std::sqrt( rr ) <= rtol * nb ) { ++it; break; }
         // coarse levels + pass C
         M.coarse();
-        lapq( 3 );
         T rz2;
         pass_c( s, rz2 );
-        lapq( 4 );
         beta = rz2 / rz;
         rz = rz2;
     }
@@ -2584,7 +2573,7 @@ inline std::vector<T> refine_psi( int ma, int mb, const std::vector<T> &pc, cons
 template<class Integ>
 void newton( Evaluator<Integ> &ev, std::vector<T> target, std::vector<T> &psi, double tol_rel, double tol_abs, double S,
              const Options &o, Stats &st, double domain = 0, bool repair_start = true, bool at_psi = false ) {
-    const double tw0 = now_ms();                         // ( TEMPORARY: SDOT_SOLVE_TRACE, the phases of a solve )
+    const double tw0 = now_ms();                         // ( `SDOT_SOLVE_TRACE`: the phases of a solve )
     double tw_limit = 0, tw_repair = 0;
     const int Na = ev.Na, Nb = ev.Nb;
     const Par &par = ev.par;
@@ -2722,7 +2711,7 @@ void newton( Evaluator<Integ> &ev, std::vector<T> target, std::vector<T> &psi, d
         const T r = crossing_( tau, []( SI ) { return true; } );
         tw_limit += now_ms() - t;
         ++st.nb_alpha;
-        if( std::getenv( "SDOT_SOLVE_TRACE" ) && std::atoi( std::getenv( "SDOT_SOLVE_TRACE" ) ) > 1 )
+        if( grid_trace() > 1 )
             std::printf( "      alpha* at tau %.3e: crossing %.3e\n", double( tau ), double( r ) );
         return r < 0 ? double( tau ) : double( r );
     };
@@ -2751,10 +2740,10 @@ void newton( Evaluator<Integ> &ev, std::vector<T> target, std::vector<T> &psi, d
         par.slices( Na, nn, [&]( int a0, int a1, int ) {
             for( int a = a0; a < a1; ++a ) for( int b = 0; b < Nb; ++b ) rhs[ ( a + 1 ) * P + b + 1 ] -= sb;
         } );
-        // ( TEMPORARY, bench/linear: `SDOT_GRID_LIN_DUMP=prefix` writes the system of every Newton step of size
-        // `SDOT_GRID_LIN_DUMP_N` ( all sizes if unset ) to prefix_<k>.bin, in the format of gpu/Linear2D.cuh::dump_system )
-        if( const char *pre = std::getenv( "SDOT_GRID_LIN_DUMP" ) ) {
-            const char *dn = std::getenv( "SDOT_GRID_LIN_DUMP_N" );
+        // ( the benches of `bench/linear/gridlin.cpp`: `SDOT_GRID_LIN_DUMP=prefix` writes the system of every Newton step of size
+        // `SDOT_GRID_LIN_DUMP_N` ( all sizes if unset ) to prefix_<k>.bin, in the format of gpu/Linear2D.cuh::dump_system; read once )
+        static const char *pre = std::getenv( "SDOT_GRID_LIN_DUMP" ), *dn = std::getenv( "SDOT_GRID_LIN_DUMP_N" );
+        if( pre ) {
             if( *pre && ( ! dn || std::atoi( dn ) == Nb ) ) {
                 static int dump_count = 0;
                 const T *Wv = op.W->data();
@@ -2843,7 +2832,7 @@ void newton( Evaluator<Integ> &ev, std::vector<T> target, std::vector<T> &psi, d
                 if( ! ev.exhausted && e2.mmin > eps0 && e2.merit( res ) <= ( 1 - slope * tau ) * nr ) { err = e2; break; }
             }
             const T tn = T( step.next( double( tau ), t_floor, g0, g1 ) );
-            if( std::getenv( "SDOT_SOLVE_TRACE" ) && std::atoi( std::getenv( "SDOT_SOLVE_TRACE" ) ) > 1 )
+            if( grid_trace() > 1 )
                 std::printf( "      refused tau %.3e ( min mass %.3e, eps %.3e, merit %.3e / %.3e ): floor crossing %.3e, dual %.3e %.3e -> %.3e\n",
                              double( tau ), double( e2.mmin ), double( eps0 ), e2.merit( res ), nr, t_floor, g0, g1, double( tn ) );
             if( t_floor < 1e300 ) tau_min = std::min( tau_min, tn / 64 );
@@ -2873,14 +2862,11 @@ void newton( Evaluator<Integ> &ev, std::vector<T> target, std::vector<T> &psi, d
     st.exhausted = st.exhausted || ev.exhausted;
     st.status = level_status( done( err ), stuck, ev.exhausted, st.residual, st.residual_rel, tol_abs, tol_rel );
     st.t_diag = ( ev.t_geom + ev.t_int ) / 1e3;
-    if( std::getenv( "SDOT_SOLVE_TRACE" ) ) {
-        std::printf( "  newton %d x %d: %.3f s, diagrams %.3f, linear %.3f, tau_limit + alpha* %.3f, repair %.3f, steps %d, diagrams %d, CG %d | pcg ms: p %.1f matvec %.1f B %.1f coarse %.1f C %.1f setup %.1f | regions %ld parallel, %ld serial\n",
-                     Na, Nb, ( now_ms() - tw0 ) / 1e3, st.t_diag, st.t_lin, tw_limit / 1e3, tw_repair / 1e3, st.nb_iter, st.nb_diag, st.lin_nb_iter,
-                     pcg_t[ 0 ], pcg_t[ 1 ], pcg_t[ 2 ], pcg_t[ 3 ], pcg_t[ 4 ], pcg_t[ 5 ], par_regions, par_serial );
+    if( grid_trace() ) {
+        std::printf( "  newton %d x %d: %.3f s, diagrams %.3f, linear %.3f, tau_limit + alpha* %.3f, repair %.3f, steps %d, diagrams %d, CG %d\n",
+                     Na, Nb, ( now_ms() - tw0 ) / 1e3, st.t_diag, st.t_lin, tw_limit / 1e3, tw_repair / 1e3, st.nb_iter, st.nb_diag, st.lin_nb_iter );
         std::printf( "  zones %d x %d: calls %lld, bad zones of the first tables %lld, cells past ring 1 %lld, exact %lld, rounds %lld\n",
                      Na, Nb, ev.tot_calls, ev.tot_bad0, ev.tot_flag1, ev.tot_exact, ev.tot_rounds );
-        for( auto &t : pcg_t ) t = 0;
-        par_regions = par_serial = 0;
     }
 }
 
@@ -2911,7 +2897,7 @@ Stats solve( const CpuQueue &queue, int Na, int Nb, double ox, double oy, double
     using Integ = DECAYED_TYPE_OF( make_integ( Na, Nb, h, 0.0, area ) );
     constexpr bool cells = requires { typename Integ::Conv; };          // ( sdot's cells: blurred through `sdotplan::Convolved` )
     const bool can_blur = blurrable_v<Integ> && o.conv_threshold > 0 && ( ! cells || ( o.robust & R_CELLS ) );
-    auto trace = std::getenv( "SDOT_SOLVE_TRACE" ) != nullptr;
+    auto trace = grid_trace() != 0;
     auto add = [&]( const Stats &sl ) {
         st.nb_iter += sl.nb_iter; st.nb_diag += sl.nb_diag; st.nb_backtracks += sl.nb_backtracks; st.lin_nb_iter += sl.lin_nb_iter;
         st.nb_log_iter += sl.nb_log_iter; st.nb_alpha += sl.nb_alpha; st.t_diag += sl.t_diag; st.t_lin += sl.t_lin; ++st.nb_levels;

@@ -44,6 +44,7 @@
 
 #include "Laplacian2D.cuh"
 #include "Reduce.cuh"
+#include "../sdotplan/AmgRules.h"
 #include "../sdotplan/Linear.h"
 #include <chrono>
 #include <cstdlib>
@@ -98,6 +99,10 @@ struct LinOptions {
     int    bottom_sweeps = 60;     ///< MG: damped Jacobi sweeps at the bottom ( when it is not dense )
     double bottom_omega  = 0.7;
     int    check         = 4;      ///< CG: the residual is read back every that many iterations
+    int    classical     = 0;      ///< MG: the levels by the CLASSICAL coarsening of the CPU ( PMIS + extended+i, `sdotplan/AmgRules.h` ) instead of
+                                   ///< the packets of ranks ( down to `stop`; a coarsening that stalls goes on by packets )
+    int    center        = 0;      ///< MG, rows scaled: the output of the cycle centred ( the zero-mean gauge, as the CPU's CG ) before it enters the flexible CG
+    int    watch         = 0;      ///< MG, rows scaled: the true residual every that many iterations ( `sdotplan/Linear.h::FloorWatch`; 0: never )
     bool   trace         = false;
 };
 
@@ -156,18 +161,46 @@ struct CgScalars {
     double rz, alpha, beta, rr;
     int    stop;
     int    it;                                           ///< the iterations of the flexible CG
+    double mu;                                           ///< ( `LinOptions::center` ) the mean taken out of the cycle's output
 };
 
-/// `r = b`, `p = b / dia`, `x = 0`; `( r.r, r.z )`
+/// the weight of row `i` in the norm a solve stops on: `1 / s_i^2` with the scales of the rows ( `CardLinear::row_scale`, a row of
+/// no scale left out ), 1 without
+__device__ inline double row_weight( const double *rs, SI i ) {
+    if ( ! rs ) return 1.0;
+    const double s = rs[ i ];
+    return s > 0 ? 1 / ( s * s ) : 0.0;
+}
+
+/// `r = b`, `p = b / dia`, `x = 0`; `( r.r, r.z )` ( `r.r` weighted by `rs`, see `row_weight` )
 struct CgInit {
     const double *b, *dia;
     double       *r, *p, *x;
+    const double *rs = nullptr;
     __device__ void operator()( SI i, Sum2 &acc ) const {
         const double ri = b[ i ], zi = ri / dia[ i ];
         r[ i ] = ri; p[ i ] = zi; x[ i ] = 0;
-        acc.s0 += ri * ri; acc.s1 += ri * zi;
+        acc.s0 += ri * ri * row_weight( rs, i ); acc.s1 += ri * zi;
     }
 };
+
+/// `v . v` weighted by `rs` ( see `row_weight` )
+struct WeightedSq {
+    const double *v, *rs;
+    __device__ void operator()( SI i, Sum1 &acc ) const { acc.s += v[ i ] * v[ i ] * row_weight( rs, i ); }
+};
+
+/// `( sum v, sum s )` over the rows of positive scale ( the remainder of `v` spread on the rows in proportion to `s` )
+struct SumAndScale {
+    const double *v, *s;
+    __device__ void operator()( SI i, Sum2 &acc ) const { acc.s0 += v[ i ]; acc.s1 += s[ i ] > 0 ? s[ i ] : 0.0; }
+};
+
+/// `v -= ( sum v / sum s ) s` ( `sums` from `SumAndScale` )
+__global__ void __launch_bounds__( BLOCK ) spread_by_scale( double *v, const Sum2 *sums, const double *s, SI n ) {
+    const SI i = SI( blockIdx.x ) * BLOCK + threadIdx.x;
+    if ( i < n && s[ i ] > 0 && sums->s1 > 0 ) v[ i ] -= sums->s0 / sums->s1 * s[ i ];
+}
 
 /// `y = A x`; `x . y`
 template<class TC>
@@ -187,12 +220,13 @@ struct CgUpdate {
     const double    *p, *q, *dia;
     double          *x, *r;
     const CgScalars *sc;
+    const double    *rs = nullptr;                       ///< ( `r.r` weighted, see `row_weight` )
     __device__ void operator()( SI i, Sum2 &acc ) const {
         const double a = sc->alpha;
         x[ i ] += a * p[ i ];
         const double ri = r[ i ] - a * q[ i ];
         r[ i ] = ri;
-        acc.s0 += ri * ri;
+        acc.s0 += ri * ri * row_weight( rs, i );
         if ( dia ) acc.s1 += ri * ri / dia[ i ];
     }
 };
@@ -218,7 +252,7 @@ struct FinCheck {
 
 /// the scalars of a flexible CG from `r.r` and the targets ( `rz = 0`: the first `beta` is zero )
 __global__ void fcg_init( CgScalars *sc, double rr ) {
-    sc->rz = 0; sc->alpha = 0; sc->beta = 0; sc->rr = rr; sc->stop = 0; sc->it = 0;
+    sc->rz = 0; sc->alpha = 0; sc->beta = 0; sc->rr = rr; sc->stop = 0; sc->it = 0; sc->mu = 0;
 }
 
 /// flexible `beta = - alpha z.q / rz` ( Polak-Ribiere: the preconditioner need not be a fixed operator )
@@ -938,6 +972,143 @@ __global__ void __launch_bounds__( 32 * GAL_WARPS ) sa_galerkin( CsrView<TC,TV> 
     }
 }
 
+// ---- the classical coarsening ( PMIS + extended+i, the CPU's `sdotplan/Multigrid.h`, its rules in `sdotplan/AmgRules.h` ) --------
+
+/// `rmt_i = AMG_THETA max_e c_ie` ( the strength threshold of row `i` )
+template<class TC,class TV>
+__global__ void __launch_bounds__( BLOCK ) amg_row_max( CsrView<TC,TV> A, TV *rmt ) {
+    const SI i = SI( blockIdx.x ) * BLOCK + threadIdx.x;
+    if ( i >= A.n )
+        return;
+    TV m = 0;
+    for ( SI e = A.row[ i ]; e < A.row[ i + 1 ]; ++e ) m = A.val[ e ] > m ? A.val[ e ] : m;
+    rmt[ i ] = TV( sdotplan::AMG_THETA ) * m;
+}
+
+/// the measure of PMIS: how many points `i` strongly influences, plus a hash of `i` in `[ 0, 1 )`; every point undecided
+template<class TC,class TV>
+__global__ void __launch_bounds__( BLOCK ) amg_measure( CsrView<TC,TV> A, const TV *rmt, double *w, unsigned char *st ) {
+    const SI i = SI( blockIdx.x ) * BLOCK + threadIdx.x;
+    if ( i >= A.n )
+        return;
+    int lam = 0;
+    for ( SI e = A.row[ i ]; e < A.row[ i + 1 ]; ++e ) lam += sdotplan::amg_strong( A.val[ e ], rmt[ A.col[ e ] ] );
+    w[ i ] = double( lam ) + sdotplan::amg_unit_hash( std::uint64_t( i ) );   // ( `i` is the tree rank, as the CPU's `rg[ i ]` )
+    st[ i ] = 0;
+}
+
+/// a round of PMIS, first pass: an undecided point whose measure beats every undecided point it is strongly connected to ( either
+/// way ) is flagged; `und` counts the undecided points
+template<class TC,class TV>
+__global__ void __launch_bounds__( BLOCK ) amg_pmis_pick( CsrView<TC,TV> A, const TV *rmt, const double *w, const unsigned char *st, unsigned char *fl, int *und ) {
+    const SI i = SI( blockIdx.x ) * BLOCK + threadIdx.x;
+    if ( i >= A.n )
+        return;
+    if ( st[ i ] ) { fl[ i ] = 0; return; }
+    atomicAdd( und, 1 );
+    bool top = true;
+    for ( SI e = A.row[ i ]; e < A.row[ i + 1 ] && top; ++e ) {
+        const SI j = SI( A.col[ e ] );
+        if ( st[ j ] || ! ( sdotplan::amg_strong( A.val[ e ], rmt[ i ] ) || sdotplan::amg_strong( A.val[ e ], rmt[ j ] ) ) ) continue;
+        top = w[ j ] < w[ i ] || ( w[ j ] == w[ i ] && j < i );
+    }
+    fl[ i ] = top;
+}
+
+/// ... second pass: a flagged point becomes C, an undecided point that strongly depends on a flagged one F ( each writes its own row )
+template<class TC,class TV>
+__global__ void __launch_bounds__( BLOCK ) amg_pmis_mark( CsrView<TC,TV> A, const TV *rmt, unsigned char *st, const unsigned char *fl ) {
+    const SI i = SI( blockIdx.x ) * BLOCK + threadIdx.x;
+    if ( i >= A.n || st[ i ] )
+        return;
+    if ( fl[ i ] ) { st[ i ] = 1; return; }
+    for ( SI e = A.row[ i ]; e < A.row[ i + 1 ]; ++e )
+        if ( fl[ A.col[ e ] ] && sdotplan::amg_strong( A.val[ e ], rmt[ i ] ) ) { st[ i ] = 2; return; }
+}
+
+/// `cnt[ i ] = 1` on the C points ( their coarse numbers by a scan: the order of the ranks, which keeps the locality )
+__global__ void __launch_bounds__( BLOCK ) amg_c_flags( SI n, const unsigned char *st, SI *cnt ) {
+    const SI i = SI( blockIdx.x ) * BLOCK + threadIdx.x;
+    if ( i < n ) cnt[ i ] = st[ i ] == 1;
+}
+
+/// the graph of a level as `amg_ext_i` reads it
+template<class TC,class TV>
+struct AmgGraph {
+    CsrView<TC,TV>       A;
+    const TV            *rmt;
+    const unsigned char *st;
+    const SI            *ci;
+    __device__ SI beg( SI i ) const { return A.row[ i ]; }
+    __device__ SI end( SI i ) const { return A.row[ i + 1 ]; }
+    __device__ SI col( SI e ) const { return SI( A.col[ e ] ); }
+    __device__ double c( SI e ) const { return double( A.val[ e ] ); }
+    __device__ double dia( SI i ) const { return double( A.dia[ i ] ); }
+    __device__ bool strong( SI i, SI e ) const { return sdotplan::amg_strong( A.val[ e ], rmt[ i ] ); }
+    __device__ bool is_c( SI j ) const { return st[ j ] == 1; }
+    __device__ SI coarse( SI j ) const { return ci[ j ]; }
+};
+
+/// `C^_i` of `amg_ext_i` on the card: a short list per thread ( a point past `EXT_CAP` is left out of the set: its contributions
+/// go to the diagonal, as a weak one's -- a coarser interpolation of that row, never a failure )
+constexpr int EXT_CAP = 64;
+struct AmgHat {
+    SI     key[ EXT_CAP ];
+    double v[ EXT_CAP ];
+    int    m = 0;
+    __device__ int find( SI a ) const { for ( int q = 0; q < m; ++q ) if ( key[ q ] == a ) return q; return -1; }
+    __device__ void add( SI a ) { if ( m < EXT_CAP && find( a ) < 0 ) { key[ m ] = a; v[ m ] = 0; ++m; } }
+    __device__ bool has( SI a ) const { return find( a ) >= 0; }
+    __device__ void acc( SI a, double x ) { const int q = find( a ); if ( q >= 0 ) v[ q ] += x; }
+};
+
+/// THE ROW `i` OF THE CLASSICAL `P`: a C point its coarse number with 1; an F point its extended+i weights, the `AMG_PMAX` largest
+/// ( ties to the smaller coarse number ) rescaled to sum to one -- or, degenerate, its C neighbours weighted by `c` ( as the CPU ).
+/// `FILL`: written at `prow[ i ]`, else counted in `cnt[ i ]`.
+template<class TC,class TV,bool FILL>
+__global__ void __launch_bounds__( BLOCK ) amg_p_rows( AmgGraph<TC,TV> g, SI *cnt, const SI *prow, TC *pcol, TV *pval ) {
+    const SI i = SI( blockIdx.x ) * BLOCK + threadIdx.x;
+    if ( i >= g.A.n )
+        return;
+    if ( g.st[ i ] == 1 ) {
+        if constexpr ( FILL ) { pcol[ prow[ i ] ] = TC( g.ci[ i ] ); pval[ prow[ i ] ] = TV( 1 ); }
+        else cnt[ i ] = 1;
+        return;
+    }
+    AmgHat h;
+    const double dg = sdotplan::amg_ext_i( g, i, h );
+    for ( int q = 0; q < h.m; ++q ) h.v[ q ] = dg != 0 ? - h.v[ q ] / dg : 0.0;
+    constexpr int K = sdotplan::AMG_PMAX;
+    SI ka[ K ];
+    double kv[ K ];
+    int k = 0;
+    double sum = 0;
+    for ( ; k < K; ++k ) {                               // the largest `|w|`, ties to the smaller number ( `nth_element` of the CPU )
+        int b = -1;
+        for ( int q = 0; q < h.m; ++q ) {
+            if ( h.key[ q ] < 0 || h.v[ q ] == 0 ) continue;
+            if ( b < 0 || fabs( h.v[ q ] ) > fabs( h.v[ b ] ) || ( fabs( h.v[ q ] ) == fabs( h.v[ b ] ) && h.key[ q ] < h.key[ b ] ) ) b = q;
+        }
+        if ( b < 0 ) break;
+        ka[ k ] = h.key[ b ]; kv[ k ] = h.v[ b ]; sum += h.v[ b ];
+        h.key[ b ] = -1;
+    }
+    if ( sum > 0 ) {
+        if constexpr ( FILL ) for ( int q = 0; q < k; ++q ) { pcol[ prow[ i ] + q ] = TC( ka[ q ] ); pval[ prow[ i ] + q ] = TV( kv[ q ] / sum ); }
+        else cnt[ i ] = k;
+        return;
+    }
+    // degenerate ( none on a laplacian ): the C neighbours, weighted by `c`
+    double sc = 0;
+    SI c = 0;
+    for ( SI e = g.A.row[ i ]; e < g.A.row[ i + 1 ]; ++e ) if ( g.st[ g.A.col[ e ] ] == 1 && g.A.val[ e ] > 0 ) { sc += double( g.A.val[ e ] ); ++c; }
+    if constexpr ( FILL ) {
+        SI q = prow[ i ];
+        for ( SI e = g.A.row[ i ]; e < g.A.row[ i + 1 ]; ++e )
+            if ( g.st[ g.A.col[ e ] ] == 1 && g.A.val[ e ] > 0 ) { pcol[ q ] = TC( g.ci[ g.A.col[ e ] ] ); pval[ q ] = TV( double( g.A.val[ e ] ) / sc ); ++q; }
+    } else cnt[ i ] = c;
+}
+
 // ---- the solver ------------------------------------------------------------------------------------------------------
 
 /// `x = sum_j c_j U_j`, `r = b - sum_j c_j AU_j` ( the recycled start, `k <= 4` coefficients as arguments )
@@ -960,13 +1131,26 @@ struct FcgUpdate {
     double          *x, *r;
     TV              *rf;
     const CgScalars *sc;
+    const double    *rs = nullptr;                       ///< ( `r.r` weighted, see `row_weight` )
     __device__ void operator()( SI i, Sum1 &acc ) const {
         const double a = sc->alpha;
         x[ i ] += a * p[ i ];
         const double ri = r[ i ] - a * q[ i ];
         r[ i ] = ri;
         if ( rf ) rf[ i ] = TV( ri );
-        acc.s += ri * ri;
+        acc.s += ri * ri * row_weight( rs, i );
+    }
+};
+
+/// THE TRUE RESIDUAL `b - A x`, weighted ( see `row_weight` ): watched only. ( Replacing the updated residual by it was tried: on the
+/// rows of cells 1e-21 it is rounding noise, and the flexible CG fed with it diverged -- spike3 1e5, first system, 3.8e6. )
+template<class TC>
+struct TrueResidual {
+    CsrView<TC>   A;
+    const double *b, *x, *rs;
+    __device__ void operator()( SI i, Sum1 &acc ) const {
+        const double ri = b[ i ] - row_product( A, x, i );
+        acc.s += ri * ri * row_weight( rs, i );
     }
 };
 
@@ -986,8 +1170,39 @@ struct FcgDots {
 
 __global__ void __launch_bounds__( BLOCK ) fcg_direction( SI n, const double *z, double *p, const CgScalars *sc ) {
     const SI i = SI( blockIdx.x ) * BLOCK + threadIdx.x;
-    if ( i < n ) p[ i ] = z[ i ] + sc->beta * p[ i ];
+    if ( i < n ) p[ i ] = ( z[ i ] - sc->mu ) + sc->beta * p[ i ];
 }
+
+/// five sums ( the dots of the flexible CG with the cycle's output centred )
+struct FcgSum5 {
+    double s0, s1, s2, s3, s4;
+    __host__ __device__ static FcgSum5 identity() { return { 0.0, 0.0, 0.0, 0.0, 0.0 }; }
+    __device__ void combine( const FcgSum5 &o ) { s0 += o.s0; s1 += o.s1; s2 += o.s2; s3 += o.s3; s4 += o.s4; }
+};
+
+/// `z = zf`; `( z . q, r . z, sum z, sum q, sum r )`: the dots of `z - mean( z )` without a pass to centre it ( `LinOptions::center`,
+/// as the CPU's CG centres the output of its cycle: a constant in the direction is noise in the products of the rows of small cells )
+template<class TV>
+struct FcgDotsC {
+    const TV     *zf;
+    double       *z;
+    const double *q, *r;
+    __device__ void operator()( SI i, FcgSum5 &acc ) const {
+        const double zi = zf[ i ];
+        z[ i ] = zi;
+        acc.s0 += zi * q[ i ]; acc.s1 += r[ i ] * zi; acc.s2 += zi; acc.s3 += q[ i ]; acc.s4 += r[ i ];
+    }
+};
+struct FinBetaFcgC {
+    CgScalars *sc;
+    double     inv_n;
+    __device__ void operator()( const FcgSum5 &s ) const {
+        const double mu = s.s2 * inv_n, zq = s.s0 - mu * s.s3, rz = s.s1 - mu * s.s4;
+        sc->beta = sc->rz != 0 ? - sc->alpha * zq / sc->rz : 0.0;
+        sc->rz = rz;
+        sc->mu = mu;
+    }
+};
 
 template<class TA,class TB>
 __global__ void __launch_bounds__( BLOCK ) convert_values( SI n, const TA *src, TB *dst ) {
@@ -1038,9 +1253,10 @@ struct Graph {
 
 /// `SDOT_CARD_LIN_DUMP=prefix`: every system the card solves written to `prefix_<k>.bin` ( a debugging and benchmarking
 /// aid: the systems of a Newton solve replayed outside of it ). Layout: `n`, `nnz`, `sizeof( TC )` as int64, then `row`
-/// ( int64 ), `col` ( `TC` ), `val`, `dia`, `b` ( double ).
+/// ( int64 ), `col` ( `TC` ), `val`, `dia`, `b` ( double ), and the scales of the rows ( `n` doubles, `CardLinear::row_scale` )
+/// when the solve has some -- a trailer the readers that do not know it never reach.
 template<class TC>
-void dump_system( const CudaQueue &queue, const CsrView<TC> &A, const double *b ) {
+void dump_system( const CudaQueue &queue, const CsrView<TC> &A, const double *b, const double *rs = nullptr ) {
     static const char *prefix = std::getenv( "SDOT_CARD_LIN_DUMP" );
     static int count = 0;
     if ( ! prefix || ! *prefix )
@@ -1064,6 +1280,10 @@ void dump_system( const CudaQueue &queue, const CsrView<TC> &A, const double *b 
         std::fwrite( val.data(), sizeof( double ), nnz, f );
         std::fwrite( dia.data(), sizeof( double ), n, f );
         std::fwrite( rhs.data(), sizeof( double ), n, f );
+        if ( rs ) {
+            read_back( queue, rhs.data(), rs, n );
+            std::fwrite( rhs.data(), sizeof( double ), n, f );
+        }
         std::fclose( f );
     }
 }
@@ -1125,6 +1345,8 @@ struct CardLinear {
         TC         *pcol = nullptr, *tcol = nullptr;
         TV         *pval = nullptr, *tval = nullptr;
         SI          p_cap = 0, t_cap = 0;
+        SI          cap = 0;                             ///< ( a level made by `make_level` ) the rows its vectors hold
+        SI          prow_cap = 0, trow_cap = 0;          ///< ( idem ) the rows of `prow`, `trow`
     };
 
     LinOptions         o;
@@ -1137,22 +1359,35 @@ struct CardLinear {
     /// ABSOLUTE residual that is enough whatever the relative one ( 0: none ) -- what the step needs to reach the Newton's
     /// tolerance -- never looser than `rel_cap` relatively
     double             rel_tol = 0, enough = 0, rel_cap = 1;
+    /// THE SCALES OF THE ROWS ( a device array of `n`, in the order of `b`; null: none ), as `sdotplan/Linear.h::LinearSolver::row_scale`:
+    /// the solve stops on `| r_i / s_i |_2 <= tol | b_i / s_i |_2` ( `enough` is then left out: it is a plain norm ), and the
+    /// remainder of the recycled start is spread on the rows in proportion to them ( `sdotplan/NewtonRules.h::rows_scaled` )
+    const double      *row_scale = nullptr;
     SI                 n = 0, nnz_cap = 0;
     double            *r = nullptr, *z = nullptr, *p = nullptr, *q = nullptr;
     CgScalars         *sc = nullptr;
     WideSlot<Sum1>     w1;
     WideSlot<Sum2>     w2;
+    WideSlot<FcgSum5>     w5;
     std::vector<Level> lev;
     LapWork<SI>        scan;
     double            *U = nullptr, *AU = nullptr;       ///< the recycled solutions ( `recycle x n` ), and `A U`
     double            *bottom = nullptr;                 ///< the exact inverse of the coarsest level ( `BOTTOM_DENSE^2` )
     TV                *val0 = nullptr, *dia0 = nullptr;  ///< the fine level in `TV` ( when it is not double )
     TV                *rf = nullptr, *zf = nullptr;      ///< the cycle's input and output on the fine level ( idem )
+    double            *xb = nullptr;                     ///< ( `LinOptions::watch` ) the best iterate of a solve, taken at the first one watched
     int               *fail = nullptr;
     int                nb_u = 0, since = 0, since_slot = 0;
     bool               built = false;
     int                generation = 0;                   ///< bumped when a level's storage moves: the graphs are captured again
     Graph              g_iter;
+    const double      *g_iter_rs = nullptr;              ///< ( the `row_scale` `g_iter` was captured with )
+    std::vector<Level> spare;                            ///< ( classical ) coarse levels made by a former hierarchy, not in use
+    TV                *amg_rmt = nullptr;                ///< ( classical ) the work of the coarsening, `n` rows: the strength thresholds,
+    double            *amg_w = nullptr;                  ///< the measures of PMIS, its states and flags, the coarse numbers
+    unsigned char     *amg_st = nullptr, *amg_fl = nullptr;
+    SI                *amg_ci = nullptr;
+    int               *amg_und = nullptr;
 
     ~CardLinear() { g_iter.release(); }
 
@@ -1190,7 +1425,7 @@ struct CardLinear {
         r = wvec( n ); z = wvec( n ); p = wvec( n ); q = wvec( n );
         sc = static_cast<CgScalars *>( take( allocator, SI( sizeof( CgScalars ) ) ) );
         fail = static_cast<int *>( take( allocator, SI( sizeof( int ) ) ) );
-        bool ok = r && z && p && q && sc && fail && w1.take_from( allocator ) && w2.take_from( allocator );
+        bool ok = r && z && p && q && sc && fail && w1.take_from( allocator ) && w2.take_from( allocator ) && w5.take_from( allocator );
         if ( o.method == 1 ) {
             bottom = vec( SI( BOTTOM_DENSE ) * BOTTOM_DENSE );
             if ( scan_ )
@@ -1226,7 +1461,7 @@ struct CardLinear {
                     ok = ok && L.row && L.dia && L.bk && L.e && L.v1 && L.v2 && L.t && L.rc;
                 }
                 lev.push_back( L );
-                if ( m <= o.stop || lev.size() >= 24 )
+                if ( m <= o.stop || lev.size() >= 24 || o.classical )   // ( classical: the coarse levels are made by `build`, their sizes known then )
                     break;
                 m = ( m + S - 1 ) / S;
             }
@@ -1325,8 +1560,157 @@ struct CardLinear {
         return true;
     }
 
+    /// the plain aggregation `F -> C` ( packets of `2^shift` ranks ): the coarse rows by a merge of the sorted fine rows ( `merge` ),
+    /// or by the warp product
+    bool plain_coarse( const CudaQueue &queue, auto &allocator, Level &F, Level &C, bool merge ) {
+        const SI nc = C.A.n;
+        if ( ! merge )
+            return galerkin( queue, allocator, F, C );
+        with_shift( o.shift, [&]( auto c ) { launch_kernel( queue, &coarse_count<decltype( c )::value,TC,TV>, blocks_for( nc ), BLOCK, 0, F.A, nc, scan.cnt ); } );
+        if ( ! csr_room( queue, allocator, nc, C.row, C.nnz_cap, C.col, C.val ) )
+            return false;
+        with_shift( o.shift, [&]( auto c ) {
+            launch_kernel( queue, &coarse_fill<decltype( c )::value,TC,TV>, blocks_for( nc ), BLOCK, 0, F.A, nc, ( const SI * ) C.row, C.col, C.val, C.dia );
+        } );
+        return true;
+    }
+
+    /// ( classical ) a coarse level of `m` rows: one of `spare` if it holds them, else its vectors taken from the pool ( with room:
+    /// the next hierarchies have about the same sizes )
+    bool make_level( auto &allocator, SI m, Level &L ) {
+        for ( size_t q = 0; q < spare.size(); ++q )
+            if ( spare[ q ].cap >= m ) {
+                L = spare[ q ];
+                spare.erase( spare.begin() + q );
+                L.A = CsrView<TC,TV>{ m, L.row, L.col, L.val, L.dia };
+                return true;
+            }
+        ++generation;                                    // ( new storage: the graphs are captured again )
+        const SI c = m + m / 4 + 64;
+        auto tvec = [&]( SI k ) { return static_cast<TV *>( take( allocator, SI( sizeof( TV ) ) * k ) ); };
+        L = Level{};
+        L.cap = c;
+        L.deg = o.nu;
+        L.rlx = tvec( c ); L.x = tvec( c ); L.r = tvec( c ); L.y = tvec( c ); L.z = tvec( c ); L.rho = tvec( c ); L.xp = tvec( c );
+        L.dia = tvec( c ); L.bk = tvec( c ); L.e = tvec( c ); L.v1 = tvec( c ); L.v2 = tvec( c ); L.t = tvec( c ); L.rc = tvec( c );
+        L.row = static_cast<SI *>( take( allocator, SI( sizeof( SI ) ) * ( c + 1 ) ) );
+        L.cc = static_cast<ChebCoef *>( take( allocator, SI( sizeof( ChebCoef ) ) ) );
+        L.kc = static_cast<KCoef *>( take( allocator, SI( sizeof( KCoef ) ) ) );
+        L.A = CsrView<TC,TV>{ m, L.row, nullptr, nullptr, L.dia };
+        return L.rlx && L.x && L.r && L.y && L.z && L.rho && L.xp && L.dia && L.bk && L.e && L.v1 && L.v2 && L.t && L.rc && L.row && L.cc && L.kc
+               && L.lmax.take_from( allocator ) && L.s2.take_from( allocator ) && L.s3.take_from( allocator );
+    }
+
+    /// ( classical ) the C points of `F` by PMIS and their coarse numbers ( `amg_ci` ); returns their count
+    SI classical_points( const CudaQueue &queue, Level &F ) {
+        const SI nf = F.A.n;
+        launch_kernel( queue, &amg_row_max<TC,TV>, blocks_for( nf ), BLOCK, 0, F.A, amg_rmt );
+        launch_kernel( queue, &amg_measure<TC,TV>, blocks_for( nf ), BLOCK, 0, F.A, ( const TV * ) amg_rmt, amg_w, amg_st );
+        for ( int round = 0; round < 1000; ++round ) {
+            zero_fill( queue, amg_und, SI( sizeof( int ) ) );
+            launch_kernel( queue, &amg_pmis_pick<TC,TV>, blocks_for( nf ), BLOCK, 0, F.A, ( const TV * ) amg_rmt, ( const double * ) amg_w,
+                           ( const unsigned char * ) amg_st, amg_fl, amg_und );
+            int und = 0;
+            read_back( queue, &und, ( const int * ) amg_und, 1 );
+            if ( und == 0 )
+                break;
+            launch_kernel( queue, &amg_pmis_mark<TC,TV>, blocks_for( nf ), BLOCK, 0, F.A, ( const TV * ) amg_rmt, amg_st, ( const unsigned char * ) amg_fl );
+        }
+        launch_kernel( queue, &amg_c_flags, blocks_for( nf ), BLOCK, 0, nf, ( const unsigned char * ) amg_st, scan.cnt );
+        zero_fill( queue, scan.cnt + nf, SI( sizeof( SI ) ) );
+        exclusive_scan( queue, scan.sums, static_cast<const SI *>( scan.cnt ), amg_ci, nf + 1 );
+        SI nc = 0;
+        read_back( queue, &nc, static_cast<const SI *>( amg_ci + nf ), 1 );
+        return nc;
+    }
+
+    /// ( classical ) `P` of `F` ( extended+i ) and `P^t`, `C` already of `nc` rows ( `lap_sort` writes the sums of the rows of `P^t`
+    /// into `C.dia`, which the Galerkin product writes again )
+    bool classical_transfer( const CudaQueue &queue, auto &allocator, Level &F, Level &C ) {
+        const SI nf = F.A.n, nc = C.A.n;
+        if ( F.prow_cap < nf + 1 ) { F.prow_cap = nf + nf / 4 + 64; F.prow = static_cast<SI *>( take( allocator, SI( sizeof( SI ) ) * F.prow_cap ) ); ++generation; }
+        if ( F.trow_cap < nc + 1 ) { F.trow_cap = nc + nc / 4 + 64; F.trow = static_cast<SI *>( take( allocator, SI( sizeof( SI ) ) * F.trow_cap ) ); ++generation; }
+        if ( ! F.prow || ! F.trow )
+            return false;
+        const AmgGraph<TC,TV> g{ F.A, amg_rmt, amg_st, amg_ci };
+        launch_kernel( queue, &amg_p_rows<TC,TV,false>, blocks_for( nf ), BLOCK, 0, g, scan.cnt, ( const SI * ) nullptr, ( TC * ) nullptr, ( TV * ) nullptr );
+        if ( ! csr_room( queue, allocator, nf, F.prow, F.p_cap, F.pcol, F.pval ) )
+            return false;
+        launch_kernel( queue, &amg_p_rows<TC,TV,true>, blocks_for( nf ), BLOCK, 0, g, scan.cnt, ( const SI * ) F.prow, F.pcol, F.pval );
+        F.P = RectView<TC,TV>{ nf, F.prow, F.pcol, F.pval };
+        zero_fill( queue, scan.cnt, SI( sizeof( SI ) ) * ( nc + 1 ) );
+        launch_kernel( queue, &pt_count<TC,TV>, blocks_for( nf ), BLOCK, 0, F.P, scan.cnt );
+        if ( ! csr_room( queue, allocator, nc, F.trow, F.t_cap, F.tcol, F.tval ) )
+            return false;
+        cuda_check( cudaMemcpyAsync( scan.at, F.trow, sizeof( SI ) * nc, cudaMemcpyDeviceToDevice, queue.stream ), "copy of the row starts" );
+        launch_kernel( queue, &pt_fill<TC,TV>, blocks_for( nf ), BLOCK, 0, F.P, scan.at, F.tcol, F.tval );
+        launch_kernel( queue, &lap_sort<SI,TC,TV>, blocks_for( nc ), BLOCK, 0, ( const SI * ) F.trow, F.tcol, F.tval, C.dia, nc );
+        F.Pt = RectView<TC,TV>{ nc, F.trow, F.tcol, F.tval };
+        return true;
+    }
+
+    /// THE CLASSICAL HIERARCHY ( `o.classical` ): PMIS + extended+i at every level while the coarsening goes ( `nc < 0.9 nf` ) and the
+    /// level is above `stop`, then packets of ranks down to `stop` ( the coarse numbers keep the order of the ranks ); the Galerkin
+    /// products by the warp kernels of the smoothed aggregation ( `P` any CSR ). The levels are made as their sizes are known.
+    bool build_classical( const CudaQueue &queue, auto &allocator ) {
+        ++generation;                                    // ( the sizes of the levels change: the graphs are captured again )
+        if ( ! amg_rmt ) {
+            amg_rmt = static_cast<TV *>( take( allocator, SI( sizeof( TV ) ) * n ) );
+            amg_w = static_cast<double *>( take( allocator, SI( sizeof( double ) ) * n ) );
+            amg_st = static_cast<unsigned char *>( take( allocator, n ) );
+            amg_fl = static_cast<unsigned char *>( take( allocator, n ) );
+            amg_ci = static_cast<SI *>( take( allocator, SI( sizeof( SI ) ) * ( n + 1 ) ) );
+            amg_und = static_cast<int *>( take( allocator, SI( sizeof( int ) ) ) );
+            if ( ! amg_rmt || ! amg_w || ! amg_st || ! amg_fl || ! amg_ci || ! amg_und )
+                return false;
+        }
+        while ( lev.size() > 1 ) { spare.push_back( lev.back() ); lev.pop_back(); }   // ( the former coarse levels, to be taken again )
+        relax( queue, lev[ 0 ] );
+        set_lanes( queue, lev[ 0 ] );
+        bool cls = true;
+        for ( size_t l = 0; lev[ l ].A.n > o.stop && l < 23; ++l ) {
+            const SI nf = lev[ l ].A.n;
+            SI nc = cls ? classical_points( queue, lev[ l ] ) : 0;
+            cls = cls && nc >= 1 && double( nc ) < 0.9 * double( nf );
+            if ( ! cls ) {
+                if ( nf <= BOTTOM_DENSE ) break;
+                nc = ( nf + ( SI( 1 ) << o.shift ) - 1 ) >> o.shift;
+            }
+            Level C;
+            if ( ! make_level( allocator, nc, C ) )
+                return false;
+            lev.push_back( C );
+            Level &F = lev[ l ];
+            Level &Cr = lev[ l + 1 ];
+            F.sa = cls;
+            bool ok;
+            if ( cls )
+                ok = classical_transfer( queue, allocator, F, Cr ) && galerkin( queue, allocator, F, Cr );
+            else {
+                SI fnnz = 0;
+                read_back( queue, &fnnz, F.A.row + nf, 1 );
+                ok = plain_coarse( queue, allocator, F, Cr, fnnz <= o.plain_warp * nf );
+            }
+            if ( ! ok )
+                return false;
+            Cr.A = CsrView<TC,TV>{ nc, Cr.row, Cr.col, Cr.val, Cr.dia };
+            relax( queue, Cr );
+            set_lanes( queue, Cr );
+        }
+        lev.back().sa = false;
+        if ( lev.back().A.n <= BOTTOM_DENSE )
+            launch_kernel( queue, &bottom_invert<TC,TV>, 1, 256, 0, lev.back().A, bottom );
+        else if ( lev.back().A.n > 3000 ) {
+            std::printf( "sdot: the card's classical coarsening stopped at %lld unknowns\n", ( long long ) lev.back().A.n );
+            return false;
+        }
+        return true;
+    }
+
     /// the coarse levels from the fine one ( a few counts read back per level ); `false` if the pool said no
     bool build( const CudaQueue &queue, auto &allocator ) {
+        if ( o.classical )
+            return build_classical( queue, allocator );
         const int sh = o.shift;
         relax( queue, lev[ 0 ] );
         set_lanes( queue, lev[ 0 ] );
@@ -1336,15 +1720,8 @@ struct CardLinear {
             const SI nf = F.A.n, nc = C.A.n;
             SI fnnz = 0;
             if ( ! F.sa && l > 0 ) read_back( queue, &fnnz, F.A.row + nf, 1 );
-            if ( ! F.sa && ( l == 0 || fnnz <= o.plain_warp * nf ) ) {
-                with_shift( sh, [&]( auto c ) { launch_kernel( queue, &coarse_count<decltype( c )::value,TC,TV>, blocks_for( nc ), BLOCK, 0, F.A, nc, scan.cnt ); } );
-                if ( ! csr_room( queue, allocator, nc, C.row, C.nnz_cap, C.col, C.val ) )
-                    return false;
-                with_shift( sh, [&]( auto c ) {
-                    launch_kernel( queue, &coarse_fill<decltype( c )::value,TC,TV>, blocks_for( nc ), BLOCK, 0, F.A, nc, ( const SI * ) C.row, C.col, C.val, C.dia );
-                } );
-            } else if ( ! F.sa ) {
-                if ( ! galerkin( queue, allocator, F, C ) )
+            if ( ! F.sa ) {
+                if ( ! plain_coarse( queue, allocator, F, C, l == 0 || fnnz <= o.plain_warp * nf ) )
                     return false;
             } else {
                 // `P`
@@ -1475,7 +1852,7 @@ struct CardLinear {
     /// `L x = b` ( `b` of zero sum; `x` comes out centred ). `false`: the solver could not ( the relative residual stayed
     /// above 1 ), or the pool said no.
     bool solve( const CudaQueue &queue, auto &allocator, const CsrView<TC> &A, const double *b, double *x ) {
-        dump_system( queue, A, b );
+        dump_system( queue, A, b, row_scale );
         if ( o.method == 0 )
             return solve_cg( queue, A, b, x );
         return solve_mg( queue, allocator, A, b, x );
@@ -1483,7 +1860,7 @@ struct CardLinear {
 
     bool solve_cg( const CudaQueue &queue, const CsrView<TC> &A, const double *b, double *x ) {
         const double t0 = wall_now();
-        reduce_fin( queue, n, CgInit{ b, A.dia, r, p, x }, w2, FinStart{ sc } );
+        reduce_fin( queue, n, CgInit{ b, A.dia, r, p, x, row_scale }, w2, FinStart{ sc } );
         CgScalars h;
         read_back( queue, &h, sc, 1 );
         const double bb = h.rr;
@@ -1493,7 +1870,7 @@ struct CardLinear {
         int it = 0;
         while ( it < o.maxit ) {
             reduce_fin( queue, n, SpmvDot<TC>{ A, p, q }, w1, FinAlpha{ sc } );
-            reduce_fin( queue, n, CgUpdate{ p, q, A.dia, x, r, sc }, w2, FinBetaCg{ sc } );
+            reduce_fin( queue, n, CgUpdate{ p, q, A.dia, x, r, sc, row_scale }, w2, FinBetaCg{ sc } );
             launch_kernel( queue, &cg_direction, blocks_for( n ), BLOCK, 0, n, ( const double * ) r, A.dia, p, ( const CgScalars * ) sc );
             ++it;
             if ( it % std::max( o.check, 1 ) == 0 || it == o.maxit ) {
@@ -1539,7 +1916,7 @@ struct CardLinear {
         st.t_hierarchy += t1 - t0;
 
         // `bb`, and the recycled start ( `x = U ( U^t A U )^-1 U^t b`, `r = b - A x` )
-        reduce_fin( queue, n, DotOf{ b, b }, w1 );
+        reduce_fin( queue, n, WeightedSq{ b, row_scale }, w1 );
         Sum1 hb;
         read_back( queue, &hb, w1.out, 1 );
         const double bb = hb.s;
@@ -1570,7 +1947,11 @@ struct CardLinear {
                 launch_kernel( queue, &recycle_start, blocks_for( n ), BLOCK, 0, n, k, f[ 0 ], k > 1 ? f[ 1 ] : 0.0, k > 2 ? f[ 2 ] : 0.0,
                                k > 3 ? f[ 3 ] : 0.0, ( const double * ) U, ( const double * ) AU, b, x, r );
                 center( queue, x );
-                center( queue, r );
+                if ( row_scale ) {                       // ( the remainder in proportion to the scales, see `row_scale` )
+                    reduce_fin( queue, n, SumAndScale{ r, row_scale }, w2 );
+                    launch_kernel( queue, &spread_by_scale, blocks_for( n ), BLOCK, 0, r, ( const Sum2 * ) w2.out, row_scale, n );
+                } else
+                    center( queue, r );
                 started = true;
             }
         }
@@ -1590,17 +1971,65 @@ struct CardLinear {
         if constexpr ( ! SAME )                          // ( the first input of the cycle; then the update writes it )
             launch_kernel( queue, &convert_values<double,TV>, blocks_for( n ), BLOCK, 0, n, ( const double * ) r, rf );
         CgScalars h;
+        sdotplan::FloorWatch fw;
+        fw.period = o.watch;
+        int last_check = 0, nb_checks = 0;
+        // ( the watch keeps the BEST ITERATE, by its true residual: past the floor the true residual may go up again -- spike3 1e6, first
+        //   system: 2.1 times the right-hand side when the floor was seen -- and the solve then answers the best one, never worse than its start )
+        const bool watching = row_scale && o.watch > 0;
+        double best_tr = 0;
+        bool at_floor = false, improved = false;
+        if ( watching ) {
+            if ( ! xb && ! ( xb = static_cast<double *>( take( allocator, SI( sizeof( double ) ) * n ) ) ) )
+                return false;
+            reduce_fin( queue, n, TrueResidual<TC>{ A, b, x, row_scale }, w1 );
+            Sum1 tr;
+            read_back( queue, &tr, w1.out, 1 );
+            best_tr = tr.s;
+            launch_kernel( queue, &copy_values, blocks_for( n ), BLOCK, 0, xb, ( const double * ) x, n );
+        }
+        if ( g_iter_rs != row_scale ) { g_iter.release(); g_iter_rs = row_scale; }   // ( the graph holds the pointer )
         while ( true ) {
             g_iter.run( queue, x, generation, [&] {
                 precondition( queue );
-                reduce_fin( queue, n, FcgDots<TV>{ SAME ? ( const TV * ) z : ( const TV * ) zf, z, q, r }, w2, FinBetaFcg{ sc } );
+                if ( o.center && row_scale )             // ( only the solves in the norm of the rows' scales need it: gauss3 1e5 took 312 diagrams with it everywhere, 289 without )
+                    reduce_fin( queue, n, FcgDotsC<TV>{ SAME ? ( const TV * ) z : ( const TV * ) zf, z, q, r }, w5, FinBetaFcgC{ sc, 1.0 / double( n ) } );
+                else
+                    reduce_fin( queue, n, FcgDots<TV>{ SAME ? ( const TV * ) z : ( const TV * ) zf, z, q, r }, w2, FinBetaFcg{ sc } );
                 launch_kernel( queue, &fcg_direction, blocks_for( n ), BLOCK, 0, n, ( const double * ) z, p, ( const CgScalars * ) sc );
                 reduce_fin( queue, n, SpmvDot<TC>{ A, p, q }, w1, FinAlpha{ sc } );
-                reduce_fin( queue, n, FcgUpdate<TV>{ p, q, x, r, SAME ? nullptr : rf, sc }, w1, FinCheck{ sc } );
+                reduce_fin( queue, n, FcgUpdate<TV>{ p, q, x, r, SAME ? nullptr : rf, sc, row_scale }, w1, FinCheck{ sc } );
             } );
             read_back( queue, &h, sc, 1 );
             if ( h.rr <= target || h.stop || h.it >= o.maxit )
                 break;
+            if ( watching && h.it - last_check >= o.watch ) {
+                // ( `FloorWatch`: the true residual, which the updated one drifts from on the rows of small cells )
+                last_check = h.it;
+                reduce_fin( queue, n, TrueResidual<TC>{ A, b, x, row_scale }, w1 );
+                Sum1 tr;
+                read_back( queue, &tr, w1.out, 1 );
+                ++nb_checks;
+                if ( tr.s < best_tr ) {
+                    best_tr = tr.s;
+                    improved = true;
+                    launch_kernel( queue, &copy_values, blocks_for( n ), BLOCK, 0, xb, ( const double * ) x, n );
+                }
+                const int v = fw.check( tr.s, target );
+                if ( v == sdotplan::FloorWatch::FLOOR ) {   // ( the best iterate is the answer; none better than the start: the last one, as at `maxit` )
+                    at_floor = true;
+                    if ( improved ) {
+                        launch_kernel( queue, &copy_values, blocks_for( n ), BLOCK, 0, x, ( const double * ) xb, n );
+                        h.rr = best_tr;
+                    } else
+                        h.rr = tr.s;
+                    break;
+                }
+                if ( v == sdotplan::FloorWatch::DONE ) {
+                    h.rr = tr.s;
+                    break;
+                }
+            }
         }
         const int it = h.it;
         center( queue, x );
@@ -1614,14 +2043,16 @@ struct CardLinear {
         st.worst = std::max( st.worst, err );
         st.t_res += wall_now() - t1;
         last_residual = std::sqrt( std::max( h.rr, 0.0 ) );
-        if ( o.trace ) std::printf( "      lin mg: %d levels, %d it, rel. residual %.2e%s, hierarchy %.2f ms, iterations %.2f ms\n", int( lev.size() ), it, err,
-                                    started ? " ( recycled start )" : "", 1e3 * ( t1 - t0 ), 1e3 * ( wall_now() - t1 ) );
-        return err < 1 || h.rr <= target;
+        if ( o.trace ) std::printf( "      lin mg: %d levels, %d it, rel. residual %.2e%s%s, hierarchy %.2f ms, iterations %.2f ms\n", int( lev.size() ), it, err,
+                                    started ? " ( recycled start )" : "", nb_checks ? ( fw.since >= fw.patience ? " ( true, floor )" : " ( true )" ) : "",
+                                    1e3 * ( t1 - t0 ), 1e3 * ( wall_now() - t1 ) );
+        return err < 1 || h.rr <= target || at_floor;    // ( at its floor a solve has done what a double can: its answer is taken )
     }
 
     /// the squared residual a solve stops under, for `b.b = bb` ( the forcing term, see `rel_tol` )
     double target_of( double bb ) const {
         const double t = rel_tol > 0 ? rel_tol : o.tol;
+        if ( row_scale ) return t * t * bb;              // ( `enough` is a plain norm )
         return std::max( t * t * bb, std::min( enough * enough, rel_cap * rel_cap * bb ) );
     }
 
@@ -1667,7 +2098,7 @@ struct HostLinear {
     std::unique_ptr<sdot::sdotplan::LinearSolver> lin;
     sdot::sdotplan::Laplacian L;
     std::vector<TC>     col;
-    std::vector<double> b, d;
+    std::vector<double> b, d, rs;
 
     void prepare( int method, SI n, const sdot::sdotplan::LinearOptions &lo ) {
         lin = sdot::sdotplan::linear_solver( sdot::sdotplan::Lin( method ), n, 2, lo );
@@ -1676,7 +2107,9 @@ struct HostLinear {
         lin->order( identity );
     }
 
-    bool solve( const CudaQueue &queue, const CsrView<TC> &A, const double *b_dev, double *x_dev ) {
+    /// `rs_dev`: the scales of the rows ( `CardLinear::row_scale`, a device array; null: none )
+    bool solve( const CudaQueue &queue, const CsrView<TC> &A, const double *b_dev, double *x_dev, const double *rs_dev = nullptr ) {
+        dump_system( queue, A, b_dev, rs_dev );
         const SI n = A.n;
         L.n = n;
         L.row.resize( n + 1 );
@@ -1692,7 +2125,16 @@ struct HostLinear {
         read_back( queue, b.data(), b_dev, n );
         L.col.resize( nnz );
         for ( SI e = 0; e < nnz; ++e ) L.col[ e ] = SI( col[ e ] );
+        if ( rs_dev ) {
+            rs.resize( n );
+            read_back( queue, rs.data(), rs_dev, n );
+        }
+        lin->row_scale = rs_dev ? &rs : nullptr;
+        const int it0 = lin->st.nb_iter;
         const bool ok = lin->solves( L, b, d );
+        lin->row_scale = nullptr;
+        if ( const char *dp = std::getenv( "SDOT_CARD_LIN_DUMP" ); dp && *dp )   // ( the CPU's iterations beside the dumped systems )
+            std::printf( "      lin host: %d it, last residual %.3e%s\n", lin->st.nb_iter - it0, lin->last_residual, rs_dev ? " ( rows scaled )" : "" );
         if ( ! ok )
             return false;
         double mean = 0;

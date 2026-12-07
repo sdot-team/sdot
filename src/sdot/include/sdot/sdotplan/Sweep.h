@@ -37,16 +37,12 @@
 
 #include <loom/support/kernels/CpuQueue.h>
 #include "../diagram/Ops.h"
+#include "../integration/SimplexRule.h"
 #include "../bsp_build_level.h"
 #include "Laplacian.h"
 #include "Groups.h"
 #include "Rings2D.h"
-#include "Voronoi.h"
-#include "Morton.h"
-#include <sched.h>
-#include "SeedTree.h"
-#include "Guess.h"
-#include "Kinetic.h"
+#include "UnweightedSeeds.h"
 #include "Rings3D.h"
 
 #include <algorithm>
@@ -83,7 +79,31 @@ double density_facet_mass( const Dens &dens, const Pc &pc, int cut, double mes )
         return double( dens.value ) * mes;
     else if constexpr ( requires { dens.facet_mass( pc, cut ); } )
         return double( dens.facet_mass( pc, cut ) );
-    else
+    else if constexpr ( requires { pc.template for_each_facet_simplex<double>( cut, []( const auto &, double ) {} ); } &&
+                        ( requires { dens.value_at( Vector<double,Pc::ct_dim>() ); } || requires { dens.dens.value_at( Vector<double,Pc::ct_dim>() ); } ) ) {
+        // ANY DIMENSION: the rule of `integration/SimplexRule.h` on the ( D - 1 )-simplices of the facet, exact for a polynomial
+        // piece of known degree, of degree 5 otherwise ( a hessian, not a mass: the masses are exact elsewhere )
+        constexpr int D = Pc::ct_dim;
+        constexpr int degree = [] { if constexpr ( requires { Dens::degree; } ) return int( Dens::degree ); else return 5; }();
+        const auto &pointwise = [&]() -> const auto & {
+            if constexpr ( requires { dens.value_at( Vector<double,D>() ); } ) return dens;
+            else                                                             return dens.dens;
+        }();
+        auto value = [&]( const auto &x ) { return double( pointwise.value_at( x ) ); };
+        double res = 0;
+        pc.template for_each_facet_simplex<double>( cut, [&]( const auto &p, double vol ) {
+            integration::for_each_simplex_node<D-1,double>( degree, [&]( const double *bary, double w ) {
+                Vector<double,D> x;
+                for ( int d = 0; d < D; ++d ) {
+                    x[ d ] = 0;
+                    for ( int k = 0; k < D; ++k )
+                        x[ d ] += bary[ k ] * p[ k ][ d ];
+                }
+                res += vol * w * value( x );
+            } );
+        } );
+        return res;
+    } else
         static_assert( Dens::is_constant, "sdotplan : this distribution does not know how to integrate its density on a facet ( `facet_mass` )" );
     return 0;
 }
@@ -260,14 +280,10 @@ struct Sweep {
             img.setup( pd.nb_seeds(), int( pd.image_count() ), [&]( int t, int r, int c ) { return c == D ? double( pd.image_shift( t, r ) ) : double( pd.image_linear( t, r, c ) ); } );
     }
     Rings2D<is_periodic<PD>()> rings;
-    /// ... and in dimension 3 and more, from its topology ( `Kinetic.h` )
-    static constexpr bool kinetic_possible = D >= 3 && std::is_same_v<TK,double> && std::is_same_v<TF,double>
-                                          && std::is_same_v<Local,LocalN<double,D>>
-                                          && requires( PD &p ) { p.sorted_weights; };
-    Kinetic<D,is_periodic<PD>()> kin;
-    int kinetic_mode = 0;                                ///< ( `SDOT_KINETIC=1`: NOT a proof, facets only; off by default, the walk is exact )
-    /// in 3D, from the graph alone ( `Rings3D.h` )
-    static constexpr bool rings3_possible = kinetic_possible && D == 3;
+    /// ... and in 3D, from the graph alone ( `Rings3D.h` )
+    static constexpr bool rings3_possible = D == 3 && std::is_same_v<TK,double> && std::is_same_v<TF,double>
+                                         && std::is_same_v<Local,LocalN<double,D>>
+                                         && requires( PD &p ) { p.sorted_weights; };
     static constexpr bool rings3_flat = rings3_possible && ! ground && requires( const Dist1 &d ) { requires ! Dist1::is_polynomial; d.nb_pixels( 0 ); d.ramp; d.values; };
     Rings3D<is_periodic<PD>()> rings3;
     double  reject_floor = 0;                            ///< a trial under this mass will be refused: `Rings2D::floor` ( set by Newton, 0 otherwise )
@@ -285,7 +301,6 @@ struct Sweep {
         : queue( queue ), pd( pd ), dom( dom ), dist( &dist ), nt( std::max( queue.nb_workers(), 1 ) ), cap( std::max<SI>( cap0, 8 ) ) {
         const SI n = pd.nb_seeds();
         if ( const char *e = std::getenv( "SDOT_RINGS" ) ) rings_mode = std::atoi( e );
-        if ( const char *e = std::getenv( "SDOT_KINETIC" ) ) kinetic_mode = std::atoi( e );
         scratch.resize( nt );
         fa_th.resize( nt );
         rank_of.resize( n + off );
@@ -492,270 +507,13 @@ struct Sweep {
         } else
             return false;
     }
-    /// ( a probe, `SDOT_RINGS_VORPROBE`, `Voronoi.h` ): equal weights, every cell of the diagram by each method: times, planes proposed, cells compared
-    static constexpr bool voronoi_possible = rings_possible && ! is_periodic<PD>() && requires { std::declval<PD>().tree; };
-    void voronoi_probe() {
-        if constexpr ( voronoi_possible ) {
-            const SI n = pd.nb_seeds();
-            const char *pe = std::getenv( "SDOT_RINGS_VORPER" );
-            const double per = pe ? std::atof( pe ) : 2;
-            double t_grid = 1e30;
-            SeedGrid grid;
-            for ( int r = 0; r < 3; ++r ) { const double t0 = now(); grid.build( pd, per ); t_grid = std::min( t_grid, now() - t0 ); }
-            const UnweightedSeeds<PD> un{ pd };
-            struct Ref { std::vector<double> area; std::vector<SI> off; std::vector<int> ids; };
-            std::vector<double> area( n ), area0( n );
-            std::vector<long long> key( n ), key0( n );
-            std::vector<int> cnt( n ), cnt0( n );
-            struct alignas( 256 ) Work { Local c; long long planes; bool bad; };
-            std::vector<Work> wk( nt );
-            for ( int t = 0; t < nt; ++t ) { Carver cv{ scratch[ t ].data(), words }; wk[ t ].c.attach( cv, cap ); }
-            auto loop_once = [&]( auto &&make, bool counting ) {
-                const double t0 = now();
-                queue.run_threads( nt, [&]( int t ) {
-                    wk[ t ].planes = 0; wk[ t ].bad = false;
-                    Local &c = wk[ t ].c;
-                    double sum = 0;
-                    diagram::for_each_seed<PD>( n, t, nt, [&]( SI k ) {
-                        if ( ! make( t, k, c ) ) { wk[ t ].bad = true; return false; }
-                        if ( counting ) {
-                            double a = 0;
-                            long long h = 0;
-                            for ( int e = 0; e < c.nb; ++e ) {
-                                const int f = e + 1 == c.nb ? 0 : e + 1;
-                                const double l = std::fabs( c.vx[ f ] - c.vx[ e ] ) + std::fabs( c.vy[ f ] - c.vy[ e ] );
-                                a += ( c.vx[ e ] - c.vx[ 0 ] ) * ( c.vy[ f ] - c.vy[ 0 ] ) - ( c.vy[ e ] - c.vy[ 0 ] ) * ( c.vx[ f ] - c.vx[ 0 ] );
-                                if ( l > 1e-9 / std::sqrt( double( n ) ) ) h += ( long long )( ( unsigned long long )( c.cid[ e ] + 100 ) * 0x9E3779B97F4A7C15ull >> 8 );
-                            }
-                            area[ k ] = a / 2; key[ k ] = h; cnt[ k ] = c.nb;
-                        } else
-                            sum += c.nb ? c.vx[ 0 ] : 0;
-                        return true;
-                    } );
-                    if ( sum == 0.123456789 ) std::fprintf( stderr, "." );
-                } );
-                return now() - t0;
-            };
-            // a cell out of room ( `NO_ROOM` ): the room doubled and the whole loop again, as `measures` does -- not a failure
-            auto loop = [&]( auto &&make, bool counting ) {
-                while ( true ) {
-                    const double t = loop_once( make, counting );
-                    bool bad = false;
-                    for ( auto &w : wk ) bad |= w.bad;
-                    if ( ! bad ) return t;
-                    cap *= 2;
-                    grow_scratch();
-                    ++nb_overflowed;
-                    for ( int i = 0; i < nt; ++i ) { Carver cv{ scratch[ i ].data(), words }; wk[ i ].c.attach( cv, cap ); }
-                }
-            };
-            auto method = [&]( const char *name, auto &&fast, auto &&slow, bool ref ) {
-                double best = 1e30;
-                for ( int r = 0; r < 5; ++r ) best = std::min( best, loop( fast, false ) );
-                loop( slow, true );
-                long long np = 0; bool bad = false;
-                for ( auto &w : wk ) { np += w.planes; bad |= w.bad; }
-                double nbv = 0; for ( SI k = 0; k < n; ++k ) nbv += cnt[ k ];
-                if ( ref ) { area0 = area; key0 = key; cnt0 = cnt; }
-                double da = 0, s = 0; long long dk = 0;
-                for ( SI k = 0; k < n; ++k ) { da = std::max( da, std::fabs( area[ k ] - area0[ k ] ) ); s += area[ k ]; dk += key[ k ] != key0[ k ]; }
-                std::fprintf( stderr, "VOR %-9s n %lld nt %d per %.1f | ns/cell %.1f ( x threads %.1f ) planes %.2f nv %.2f | da x n %.1e other neighbours %lld area sum - 1 %.1e bad %d\n", name,
-                              ( long long ) n, nt, per, best * 1e9 / double( n ), best * 1e9 * nt / double( n ), double( np ) / double( n ), nbv / double( n ), da * double( n ), dk, s - 1, int( bad ) );
-            };
-            auto by = [&]( auto &&prov ) { return [&, prov]( int, SI k, Local &c ) { if ( ! c.load( dom ) ) return false; auto f = prov( k ); return run<true>( c, f ) != CutStatus::NO_ROOM; }; };
-            auto count = [&]( auto &&prov ) { return [&, prov]( int t, SI k, Local &c ) { if ( ! c.load( dom ) ) return false; CountPlanes<DECAYED_TYPE_OF( prov( k ) )> f{ prov( k ), wk[ t ].planes }; return run<true>( c, f ) != CutStatus::NO_ROOM; }; };
-            auto unit = [&]( int, SI k, Local &c ) { return diagram::make_cell( pd, c, k, dom ); };
-            auto w = [&]( SI k ) { return pd.template provider<TK>( k ); };
-            auto a = [&]( SI k ) { return un.template provider<TK>( k ); };
-            auto b = [&]( SI k ) { const auto p = pd.point( k ); return ProviderSeedGrid<TK>( grid, k, double( p[ 0 ] ), double( p[ 1 ] ) ); };
-            const bool build_only = std::getenv( "SDOT_RINGS_VORBUILDONLY" ) != nullptr;   // ( measures of the Morton build alone )
-            if ( ! build_only ) method( "unit", unit, count( w ), true );
-            if ( ! std::getenv( "SDOT_RINGS_VORONLY" ) ) method( "weighted", by( w ), count( w ), false );
-            if ( ! build_only ) method( "A tree", by( a ), count( a ), false );
-            if ( const char *me = std::getenv( "SDOT_RINGS_VORMORTON" ) ) {    // ( `Morton.h`: sort + radix tree, built from the seeds in a shuffled order )
-                constexpr int DM = PD::ct_dim;
-                std::vector<int> perm( n );
-                for ( SI k = 0; k < n; ++k ) perm[ k ] = int( k );
-                { uint64_t s = 12345; for ( SI k = n - 1; k > 0; --k ) { s = s * 6364136223846793005ull + 1442695040888963407ull; std::swap( perm[ k ], perm[ ( s >> 33 ) % uint64_t( k + 1 ) ] ); } }
-                std::vector<double> X[ DM ];
-                const double *xp[ DM ];
-                for ( int d = 0; d < DM; ++d ) { X[ d ].resize( n ); xp[ d ] = X[ d ].data(); }
-                for ( SI i = 0; i < n; ++i ) { const auto p = pd.point( perm[ i ] ); for ( int d = 0; d < DM; ++d ) X[ d ][ i ] = double( p[ d ] ); }
-                auto runner = [&]( int T, auto &&job ) { queue.run_threads( T, job ); };
-                for ( const char *c = me; *c; ) {
-                    const int leaf = std::atoi( c );
-                    while ( *c && *c != ',' ) ++c;
-                    if ( *c ) ++c;
-                    MortonTree<TK,DM> mt; mt.leaf = leaf;
-                    double tb = 1e30, tk = 0, ts = 0, tt = 0;
-                    const char *sm = std::getenv( "SDOT_RINGS_VORSORT" );
-                    for ( const char *c2 = sm ? sm : "1"; *c2; ) {   // ( the sort variants, timed; the last one is kept for the cells )
-                        const int mode = std::atoi( c2 );
-                        while ( *c2 && *c2 != ',' ) ++c2;
-                        if ( *c2 ) ++c2;
-                        tb = 1e30; int passes = 0;
-                        for ( int r = 0; r < 5; ++r ) { MortonTree<TK,DM> m2; m2.leaf = leaf; m2.sort_mode = mode; const double t0 = now(); m2.build( runner, now, nt, int( n ), xp ); const double t = now() - t0; if ( t < tb ) { tb = t; tk = m2.t_keys; ts = m2.t_sort; tt = m2.t_tree; passes = m2.passes; } }
-                        std::fprintf( stderr, "MORTON sort mode %d n %lld nt %d | ns/seed %.1f ( keys %.1f sort %.1f tree %.1f ) shared passes %d\n", mode, ( long long ) n, nt, tb * 1e9 / double( n ), tk * 1e9 / double( n ), ts * 1e9 / double( n ), tt * 1e9 / double( n ), passes );
-                        mt.sort_mode = mode;
-                    }
-                    if ( build_only ) continue;
-                    mt.build( runner, now, nt, int( n ), xp );
-                    UninitBuf<int> ids, where; ids.resize( n ); where.resize( n );
-                    queue.run_threads( nt, [&]( int t ) { for ( SI q = n * t / nt; q < n * ( t + 1 ) / nt; ++q ) { ids[ q ] = perm[ mt.rank[ q ] ]; where[ ids[ q ] ] = int( q ); } } );
-                    long long nl = 0, sl = 0; for ( const auto &nd : mt.nodes ) if ( nd.right < 0 ) { ++nl; sl += nd.end - nd.beg; }
-                    std::fprintf( stderr, "MORTON build leaf %d n %lld nt %d | ns/seed %.1f ( keys %.1f sort %.1f tree %.1f ) | nodes %zu leaves %lld avg %.2f depth %d | B/seed %.1f\n", leaf, ( long long ) n, nt,
-                                  tb * 1e9 / double( n ), tk * 1e9 / double( n ), ts * 1e9 / double( n ), tt * 1e9 / double( n ), mt.nodes.size(), nl, double( sl ) / double( std::max( nl, 1LL ) ), mt.depth, double( mt.bytes() ) / double( n ) );
-                    char name[ 32 ];
-                    auto mv = [&]<int V>( const char *tag ) {
-                        auto fast = [&]( SI q ) { return ProviderMorton<TK,DM,V>( mt, ids.data(), int( q ) ); };
-                        auto slow = [&]( SI k ) { return ProviderMorton<TK,DM,V>( mt, ids.data(), where[ k ] ); };
-                        std::snprintf( name, sizeof( name ), "M%s %d", tag, leaf );
-                        method( name, by( fast ), count( slow ), false );
-                    };
-                    mv.template operator()<0>( "" );
-                    if ( std::getenv( "SDOT_RINGS_VORSQUARE" ) ) mv.template operator()<1>( "sq" );
-                    if ( std::getenv( "SDOT_RINGS_VORSCALE" ) ) {   // ( where the threads lose: how the cells are dealt, and cells kept in cache )
-                        static const char *mode_names[] = { "blocks 256 interleaved", "contiguous slices", "dynamic chunks 4096", "cache-resident 2048 per thread" };
-                        for ( int mode = 0; mode < 4; ++mode ) {
-                            double best = 1e30;
-                            for ( int r = 0; r < 5; ++r ) {
-                                std::atomic<SI> next{ 0 };
-                                const double t0 = now();
-                                queue.run_threads( nt, [&]( int t ) {
-                                    Local &c = wk[ t ].c;
-                                    double sum = 0;
-                                    auto one = [&]( SI q ) { c.load( dom ); ProviderMorton<TK,DM,0> f( mt, ids.data(), int( q ) ); run<true>( c, f ); sum += c.nb; };
-                                    if ( mode == 0 ) diagram::for_each_seed<PD>( n, t, nt, [&]( SI q ) { one( q ); return true; } );
-                                    else if ( mode == 1 ) { for ( SI q = n * t / nt; q < n * ( t + 1 ) / nt; ++q ) one( q ); }
-                                    else if ( mode == 2 ) { for ( SI b; ( b = next.fetch_add( 4096 ) ) < n; ) for ( SI q = b; q < std::min<SI>( n, b + 4096 ); ++q ) one( q ); }
-                                    else { const SI b = n * t / nt, tot = n * ( t + 1 ) / nt - b, m = std::min<SI>( 2048, tot ); for ( SI i = 0; i < tot; ++i ) one( b + i % m ); }
-                                    if ( sum == 0.5 ) std::fprintf( stderr, "." );
-                                } );
-                                best = std::min( best, now() - t0 );
-                            }
-                            std::fprintf( stderr, "SCALE leaf %d n %lld nt %d %-32s ns/cell %.1f ( x threads %.1f )\n", leaf, ( long long ) n, nt, mode_names[ mode ], best * 1e9 / double( n ), best * 1e9 * nt / double( n ) );
-                        }
-                        // per thread: the time of its contiguous slice, then a pure ALU loop ( the speed of its core under full load )
-                        std::vector<double> tt( nt ), ta( nt );
-                        std::vector<int> cpu( nt );
-                        queue.run_threads( nt, [&]( int t ) {
-                            Local &c = wk[ t ].c;
-                            double sum = 0;
-                            const double t0 = now();
-                            for ( SI q = n * t / nt; q < n * ( t + 1 ) / nt; ++q ) { c.load( dom ); ProviderMorton<TK,DM,0> f( mt, ids.data(), int( q ) ); run<true>( c, f ); sum += c.nb; }
-                            tt[ t ] = now() - t0;
-                            if ( sum == 0.5 ) std::fprintf( stderr, "." );
-                            #ifdef __linux__
-                            cpu[ t ] = sched_getcpu();
-                            #else
-                            cpu[ t ] = -1;
-                            #endif
-                        } );
-                        queue.run_threads( nt, [&]( int t ) {
-                            const double t0 = now();
-                            uint64_t x = uint64_t( t ) + 1;
-                            for ( int i = 0; i < 100000000; ++i ) x = x * 6364136223846793005ull + 1442695040888963407ull;
-                            ta[ t ] = now() - t0;
-                            if ( x == 7 ) std::fprintf( stderr, "." );
-                        } );
-                        auto stats = [&]( const char *what, std::vector<double> v ) {
-                            std::vector<int> o( nt ); for ( int t = 0; t < nt; ++t ) o[ t ] = t;
-                            std::sort( o.begin(), o.end(), [&]( int a, int b ) { return v[ a ] < v[ b ]; } );
-                            std::fprintf( stderr, "THREADS n %lld nt %d %-6s ms min %.1f med %.1f max %.1f | slowest ( thread@cpu ms ):", ( long long ) n, nt, what, v[ o[ 0 ] ] * 1e3, v[ o[ nt / 2 ] ] * 1e3, v[ o[ nt - 1 ] ] * 1e3 );
-                            for ( int i = nt - 1; i >= std::max( 0, nt - 6 ); --i ) std::fprintf( stderr, " %d@%d %.1f", o[ i ], cpu[ o[ i ] ], v[ o[ i ] ] * 1e3 );
-                            std::fprintf( stderr, " | fastest: %d@%d\n", o[ 0 ], cpu[ o[ 0 ] ] );
-                        };
-                        stats( "cells", tt ); stats( "alu", ta );
-                    }
-                }
-            }
-            if ( std::getenv( "SDOT_RINGS_VORONLY" ) ) return;
-            if ( std::getenv( "SDOT_RINGS_VORWALK" ) ) {    // ( measures: where the time of A goes )
-                {
-                    std::vector<int> roff( n + 1, 0 ), rids;
-                    Local &c = wk[ 0 ].c;
-                    for ( SI k = 0; k < n; ++k ) { c.load( dom ); RecordPlanes<DECAYED_TYPE_OF( a( k ) )> f{ a( k ), rids }; run<true>( c, f ); roff[ k + 1 ] = int( rids.size() ); }
-                    auto r = [&]( SI k ) { const auto q = pd.point( k ); return ProviderFinalOnly<PD,TK>{ pd, rids.data() + roff[ k ], rids.data() + roff[ k + 1 ], { double( q[ 0 ] ), double( q[ 1 ] ) } }; };
-                    method( "replay A", by( r ), count( r ), false );
-                }
-                CompactTree<TK,PD::ct_dim> ctree;
-                { const double t0 = now(); ctree.build( pd.tree, SI( pd.tree.node_begin.shape( 0 ) ) ); std::fprintf( stderr, "WALK compact copy %.1f ns/seed, %.1f B/seed\n", ( now() - t0 ) * 1e9 / double( n ), double( ctree.box.size() * sizeof( TK ) + ctree.be.size() * 4 ) / double( n ) ); }
-                const double ghz = [&] { const double t0 = now(); const auto c0 = vor_tsc(); for ( int i = 0; i < 20000000; ++i ) __asm__ volatile( "" ); return double( vor_tsc() - c0 ) / ( now() - t0 ) * 1e-9; }();
-                auto wv = [&]<int V>( const char *name ) {
-                    for ( auto &x : walk_stat ) x = 0;
-                    for ( auto &x : walk_cyc ) x = 0;
-                    auto f = [&]( SI k ) { return WalkProbe<PD,TK,V>( pd, &ctree, k ); };
-                    method( name, by( f ), count( f ), false );
-                    const double nc = double( walk_stat[ 0 ] );
-                    std::fprintf( stderr, "WALK %-10s per cell: pops %.1f, box tests %.1f, refused %.1f, leaves %.2f, seeds %.1f", name, walk_stat[ 1 ] / nc, walk_stat[ 2 ] / nc, walk_stat[ 3 ] / nc, walk_stat[ 4 ] / nc, walk_stat[ 5 ] / nc );
-                    if ( V & 1 ) std::fprintf( stderr, " | ns: box tests %.1f, ordering %.1f, next %.1f", walk_cyc[ 0 ] / ghz / nc, walk_cyc[ 1 ] / ghz / nc, walk_cyc[ 2 ] / ghz / nc );
-                    std::fprintf( stderr, "\n" );
-                };
-                wv.template operator()<0>( "walk" ); wv.template operator()<8>( "leaf simd" ); wv.template operator()<10>( "leaf compact" );
-            }
-            if ( ! std::getenv( "SDOT_RINGS_VORNOGRID" ) ) {
-                auto stats = [&]( const char *name ) { std::fprintf( stderr, "VORSTAT %-9s rings past 1 %.3f, refused seeds %.2f, see %.2f per cell\n", name, double( vor_stat[ 1 ] ) / double( vor_stat[ 0 ] ), double( vor_stat[ 2 ] ) / double( vor_stat[ 0 ] ), double( vor_stat[ 3 ] ) / double( vor_stat[ 0 ] ) ); for ( auto &x : vor_stat ) x = 0; };
-                for ( auto &x : vor_stat ) x = 0;
-                method( "B grid", by( b ), count( b ), false ); stats( "B grid" );
-                SeedGrid gm; gm.morton = true; gm.build( pd, per );
-                bool use_m = false;
-                auto bv = [&]<int V>( const char *name ) { auto f = [&]( SI k ) { const auto p = pd.point( k ); return ProviderSeedGrid<TK,V>( use_m ? gm : grid, k, double( p[ 0 ] ), double( p[ 1 ] ) ); }; method( name, by( f ), count( f ), false ); stats( name ); };
-                bv.template operator()<2>( "B 2" );
-                bv.template operator()<5120>( "B 5120" ); bv.template operator()<5121>( "B 5121" ); bv.template operator()<7168>( "B 7168" );
-                for ( int v : { 0, 2 } ) {                // the same planes, in the same order, replayed from lists
-                    std::vector<int> roff( n + 1, 0 ), rids;
-                    Local &c = wk[ 0 ].c;
-                    for ( SI k = 0; k < n; ++k ) {
-                        c.load( dom );
-                        const auto q = pd.point( k );
-                        if ( v ) { RecordPlanes<ProviderSeedGrid<TK,2>> f{ { grid, k, double( q[ 0 ] ), double( q[ 1 ] ) }, rids }; run<true>( c, f ); }
-                        else     { RecordPlanes<ProviderSeedGrid<TK,0>> f{ { grid, k, double( q[ 0 ] ), double( q[ 1 ] ) }, rids }; run<true>( c, f ); }
-                        roff[ k + 1 ] = int( rids.size() );
-                    }
-                    auto r = [&]( SI k ) { const auto q = pd.point( k ); return ProviderFinalOnly<PD,TK>{ pd, rids.data() + roff[ k ], rids.data() + roff[ k + 1 ], { double( q[ 0 ] ), double( q[ 1 ] ) } }; };
-                    method( v ? "replay B2" : "replay B", by( r ), count( r ), false );
-                }
-            }
-            const char *he = std::getenv( "SDOT_RINGS_VORTOP" );
-            SeedTree st;
-            double t_st = 1e30;
-            for ( int r = 0; r < 3; ++r ) { const double t0 = now(); st.build( pd, 4, 12, he ? std::atof( he ) : 1.5 ); t_st = std::min( t_st, now() - t0 ); }
-            auto hier = [&]( SI k ) { const auto p = pd.point( k ); return ProviderSeedTree<TK>( st, k, double( p[ 0 ] ), double( p[ 1 ] ) ); };
-            method( "B hier", by( hier ), count( hier ), false );
-            std::fprintf( stderr, "VOR hier build ns/cell %.1f ( 1 thread ) depth %d B/seed %.1f\n", t_st * 1e9 / double( n ), st.depth, double( st.bytes() ) / double( n ) );
-            std::vector<int> hoff( n + 1, 0 ), hids;
-            for ( SI k = 0; k < n; ++k ) {
-                Local &c = wk[ 0 ].c;
-                diagram::make_cell( pd, c, k, dom );
-                const size_t b0 = hids.size();
-                for ( int e = 0; e < c.nb; ++e ) if ( c.cid[ e ] >= 0 ) hids.push_back( c.cid[ e ] );
-                std::sort( hids.begin() + b0, hids.end() );
-                hoff[ k + 1 ] = int( hids.size() );
-            }
-            const HintedSeeds<PD> hs{ { pd }, hoff, hids };
-            auto h = [&]( SI k ) { return hs.template provider<TK>( k ); };
-            auto l = [&]( SI k ) { const auto q = pd.point( k ); return ProviderFinalOnly<PD,TK>{ pd, hids.data() + hoff[ k ], hids.data() + hoff[ k + 1 ], { double( q[ 0 ] ), double( q[ 1 ] ) } }; };
-            method( "A+final", by( h ), count( h ), false );
-            method( "final", by( l ), count( l ), false );
-            std::fprintf( stderr, "VOR grid build ns/cell %.1f ( 1 thread ) squares %d x %d\n", t_grid * 1e9 / double( n ), grid.gx, grid.gy );
-        }
-    }
-    void guess_measures() {
-        if constexpr ( voronoi_possible && ! groups ) {
-            Carver cv{ scratch[ 0 ].data(), words };
-            Local c; c.attach( cv, cap );
-            guess_probe<PD,Local,TK>( pd, c, [&]( Local &l ) { l.load( dom ); }, [&]( SI k, Local &l ) { diagram::make_cell( pd, l, k, dom ); } );
-        }
-    }
-    bool voronoi_done = false;
-    int  voronoi_mode = [] { const char *e = std::getenv( "SDOT_RINGS_VOR" ); return e ? std::atoi( e ) : 1; }();   ///< 0: the weighted walk always
     bool equal_weights = false;                          ///< of the diagram ( `set_weights` )
     /// the cell of `k`; with equal weights, the tree without majorants ( the same planes, the same cell )
     bool make_cell( Local &c, SI k ) {
         if constexpr ( requires { pd.tree; pd.template provider<TK>( SI( 0 ) ); } ) {
             constexpr bool canonical = [] { if constexpr ( requires { Local::canonical; } ) return bool( Local::canonical ); else return false; }();
             if constexpr ( ! canonical )
-                if ( equal_weights && voronoi_mode ) {
+                if ( equal_weights ) {
                     if ( ! c.load( dom ) ) return false;
                     const UnweightedSeeds<PD> un{ pd };
                     auto f = un.template provider<TK>( k );
@@ -781,7 +539,6 @@ struct Sweep {
             SI b, e; thread_range( n, t, nt, b, e );
             for ( SI k = b; k < e; ++k ) rings.W[ k ] = double( pd.weight( k ) );
         } );
-        if ( ! voronoi_done && std::getenv( "SDOT_RINGS_VORPROBE" ) ) { voronoi_done = true; ensure_majorants(); if ( std::getenv( "SDOT_RINGS_GUESS" ) ) guess_measures(); else voronoi_probe(); }
         struct alignas( 256 ) Work { Local c, piece; };  // ( one cache line each: the cells are written all the time )
         std::vector<Work> wk( nt );
         for ( ;; ) {
@@ -873,10 +630,8 @@ struct Sweep {
             const bool fresh = ! rings3.ready;
             if ( ! rings3.setup( c, n, nt, pos ) ) return false;
             if ( rings3.img.n == 0 ) set_images( rings3.img );
-            if ( fresh || ! rings3.zones_ready ) {
+            if ( fresh || ! rings3.zones_ready )
                 if constexpr ( groups ) for ( SI k = 0; k < n; ++k ) rings3.forced[ k ] = pd.seed_parent( k ) >= 0;
-                rings3.set_zones( pos );
-            }
             rings3.flat = false;
             rings3.rho = 1;
             rings3.rho_max = std::numeric_limits<double>::infinity();
@@ -895,100 +650,8 @@ struct Sweep {
         } else
             return false;
     }
-    /// EXPERIMENT ( `Morton.h` ), 3D: equal weights, every cell by A ( the tree without majorants ) and by the Morton tree; times, volumes, neighbours
-    bool voronoi3_done = false;
-    void voronoi_probe3() {
-        if constexpr ( rings3_possible && ! is_periodic<PD>() && requires { pd.tree; } ) {
-            const SI n = pd.nb_seeds();
-            const UnweightedSeeds<PD> un{ pd };
-            std::vector<double> vol( n ), vol0( n );
-            std::vector<long long> key( n ), key0( n );
-            struct alignas( 256 ) Work { Local c; long long planes; bool bad; };
-            std::vector<Work> wk( nt );
-            for ( int t = 0; t < nt; ++t ) { Carver cv{ scratch[ t ].data(), words }; wk[ t ].c.attach( cv, cap ); }
-            const double tiny = 1e-9 * std::pow( double( n ), -2.0 / 3 );
-            auto loop_once = [&]( auto &&make, bool counting ) {
-                const double t0 = now();
-                queue.run_threads( nt, [&]( int t ) {
-                    wk[ t ].planes = 0; wk[ t ].bad = false;
-                    Local &c = wk[ t ].c;
-                    double sum = 0;
-                    diagram::for_each_seed<PD>( n, t, nt, [&]( SI k ) {
-                        if ( ! make( t, k, c ) ) { wk[ t ].bad = true; return false; }
-                        if ( counting ) {
-                            long long h = 0;
-                            c.template for_each_facet<double>( [&]( int cut, double m ) { if ( m > tiny ) h += ( long long )( ( unsigned long long )( c.cid[ cut ] + 100 ) * 0x9E3779B97F4A7C15ull >> 8 ); } );
-                            vol[ k ] = double( c.template measure<double>() ); key[ k ] = h;
-                        } else
-                            sum += double( c.nb_vertices() );
-                        return true;
-                    } );
-                    if ( sum == 0.123456789 ) std::fprintf( stderr, "." );
-                } );
-                return now() - t0;
-            };
-            // a cell out of room ( `NO_ROOM` ): the room doubled and the whole loop again, as `measures` does -- not a failure
-            auto loop = [&]( auto &&make, bool counting ) {
-                while ( true ) {
-                    const double t = loop_once( make, counting );
-                    bool bad = false;
-                    for ( auto &w : wk ) bad |= w.bad;
-                    if ( ! bad ) return t;
-                    cap *= 2;
-                    grow_scratch();
-                    ++nb_overflowed;
-                    for ( int i = 0; i < nt; ++i ) { Carver cv{ scratch[ i ].data(), words }; wk[ i ].c.attach( cv, cap ); }
-                }
-            };
-            auto method = [&]( const char *name, auto &&fast, auto &&slow, bool ref ) {
-                double best = 1e30;
-                for ( int r = 0; r < 3; ++r ) best = std::min( best, loop( fast, false ) );
-                loop( slow, true );
-                long long np = 0; bool bad = false;
-                for ( auto &w : wk ) { np += w.planes; bad |= w.bad; }
-                if ( ref ) { vol0 = vol; key0 = key; }
-                double dv = 0, s = 0; long long dk = 0;
-                for ( SI k = 0; k < n; ++k ) { dv = std::max( dv, std::fabs( vol[ k ] - vol0[ k ] ) ); s += vol[ k ]; dk += key[ k ] != key0[ k ]; }
-                std::fprintf( stderr, "VOR %-9s n %lld nt %d | ns/cell %.1f planes %.2f | dv x n %.1e other neighbours %lld vol sum - 1 %.1e bad %d cap %lld\n", name,
-                              ( long long ) n, nt, best * 1e9 / double( n ), double( np ) / double( n ), dv * double( n ), dk, s - 1, int( bad ), ( long long ) cap );
-            };
-            auto by = [&]( auto &&prov ) { return [&, prov]( int, SI k, Local &c ) { if ( ! c.load( dom ) ) return false; auto f = prov( k ); return run<true>( c, f ) != CutStatus::NO_ROOM; }; };
-            auto count = [&]( auto &&prov ) { return [&, prov]( int t, SI k, Local &c ) { if ( ! c.load( dom ) ) return false; CountPlanes<DECAYED_TYPE_OF( prov( k ) )> f{ prov( k ), wk[ t ].planes }; return run<true>( c, f ) != CutStatus::NO_ROOM; }; };
-            auto a = [&]( SI k ) { return un.template provider<TK>( k ); };
-            method( "A tree", by( a ), count( a ), true );
-            std::vector<int> perm( n );
-            for ( SI k = 0; k < n; ++k ) perm[ k ] = int( k );
-            { uint64_t s = 12345; for ( SI k = n - 1; k > 0; --k ) { s = s * 6364136223846793005ull + 1442695040888963407ull; std::swap( perm[ k ], perm[ ( s >> 33 ) % uint64_t( k + 1 ) ] ); } }
-            std::vector<double> X[ 3 ];
-            const double *xp[ 3 ];
-            for ( int d = 0; d < 3; ++d ) { X[ d ].resize( n ); xp[ d ] = X[ d ].data(); }
-            for ( SI i = 0; i < n; ++i ) { const auto p = pd.point( perm[ i ] ); for ( int d = 0; d < 3; ++d ) X[ d ][ i ] = double( p[ d ] ); }
-            auto runner = [&]( int T, auto &&job ) { queue.run_threads( T, job ); };
-            const char *me = std::getenv( "SDOT_RINGS_VORMORTON" );
-            for ( const char *c = me ? me : "8"; *c; ) {
-                const int leaf = std::atoi( c );
-                while ( *c && *c != ',' ) ++c;
-                if ( *c ) ++c;
-                MortonTree<TK,3> mt; mt.leaf = leaf;
-                double tb = 1e30, tk = 0, ts = 0, tt = 0;
-                for ( int r = 0; r < 5; ++r ) { MortonTree<TK,3> m2; m2.leaf = leaf; const double t0 = now(); m2.build( runner, now, nt, int( n ), xp ); const double t = now() - t0; if ( t < tb ) { tb = t; tk = m2.t_keys; ts = m2.t_sort; tt = m2.t_tree; } }
-                mt.build( runner, now, nt, int( n ), xp );
-                std::vector<int> ids( n ), where( n );
-                for ( SI q = 0; q < n; ++q ) { ids[ q ] = perm[ mt.rank[ q ] ]; where[ ids[ q ] ] = int( q ); }
-                long long nl = 0, sl = 0; for ( const auto &nd : mt.nodes ) if ( nd.right < 0 ) { ++nl; sl += nd.end - nd.beg; }
-                std::fprintf( stderr, "MORTON build leaf %d n %lld nt %d | ns/seed %.1f ( keys %.1f sort %.1f tree %.1f ) | nodes %zu leaves %lld avg %.2f depth %d | B/seed %.1f\n", leaf, ( long long ) n, nt,
-                              tb * 1e9 / double( n ), tk * 1e9 / double( n ), ts * 1e9 / double( n ), tt * 1e9 / double( n ), mt.nodes.size(), nl, double( sl ) / double( std::max( nl, 1LL ) ), mt.depth, double( mt.bytes() ) / double( n ) );
-                char name[ 32 ];
-                std::snprintf( name, sizeof( name ), "M %d", leaf );
-                auto fast = [&]( SI q ) { return ProviderMorton<TK,3,0>( mt, ids.data(), int( q ) ); };
-                auto slow = [&]( SI k ) { return ProviderMorton<TK,3,0>( mt, ids.data(), where[ k ] ); };
-                method( name, by( fast ), count( slow ), false );
-            }
-        }
-    }
     void measures_by_rings3( std::vector<double> &a_all, std::vector<Facet> *fa ) {
         look_at_weights();
-        if ( ! voronoi3_done && std::getenv( "SDOT_RINGS_VORPROBE" ) ) { voronoi3_done = true; ensure_majorants(); voronoi_probe3(); }
         double *a = a_all.data() + off;
         const SI n = pd.nb_seeds();
         struct alignas( 256 ) Work { Local c, piece; };
@@ -1068,176 +731,6 @@ struct Sweep {
             a_all[ 0 ] = total_mass - s;
         }
         rings3.store( queue, pd );
-    }
-
-    /// DIMENSION >= 3: the cells that keep their topology, the others by the walk, until every facet is the same from both sides
-    bool kinetic_ready() {
-        if constexpr ( kinetic_possible ) {
-            Carver cv{ scratch[ 0 ].data(), words };
-            Local c;
-            c.attach( cv, cap );
-            const bool l = c.load( dom ), ok = l && kin.set_walls( c, int( pd.nb_seeds() ) );
-            if ( kin.img.n == 0 ) set_images( kin.img );
-            if ( ! ok && rings_mode >= 2 ) { std::fprintf( stderr, "RINGS n %lld D %d not ready: load %d unbounded %d nc %d ids", ( long long ) pd.nb_seeds(), D, int( l ), int( c.unbounded ), c.nc ); for ( int k = 0; k < c.nc && k < 12; ++k ) std::fprintf( stderr, " %d", c.cid[ k ] ); std::fprintf( stderr, "\n" ); }
-            return ok;
-        } else
-            return false;
-    }
-    void measures_by_kinetic( std::vector<double> &a_all, std::vector<Facet> *fa ) {
-        ensure_majorants();
-        double *a = a_all.data() + off;
-        const SI n = pd.nb_seeds();
-        struct alignas( 256 ) Work { Local c, piece; std::vector<Facet> again; std::vector<int> walked, start, olds, bad; void clear() { walked.clear(); start.clear(); olds.clear(); } };
-        std::vector<Work> wk( nt );
-        std::vector<char> stale( n, 0 );
-        auto attach = [&] {
-            for ( int t = 0; t < nt; ++t ) {
-                Carver cv{ scratch[ t ].data(), words };
-                wk[ t ].c.attach( cv, cap );
-                if constexpr ( nbc > 1 ) wk[ t ].piece.attach( cv, cap );
-                else                     wk[ t ].piece = wk[ t ].c;
-            }
-        };
-        attach();
-        // too few cells to keep ( on a sample ): a plain sweep, which only stores the topologies
-        bool all = ! kin.ready;
-        if ( ! all ) {
-            const SI m = std::min<SI>( n, 512 );
-            std::atomic<SI> no{ 0 };
-            queue.run_threads( nt, [&]( int t ) {
-                SI b, e, f = 0; thread_range( m, t, nt, b, e );
-                for ( SI q = b; q < e; ++q ) f += ! kin.keeps( wk[ t ].c, q * n / m, pd );
-                no += f;
-            } );
-            all = no > m * 7 / 10;
-        }
-        // the cells walked at the previous sweep whose facets are not the same from both sides ( seeds the doubles do not separate,
-        // degenerate vertices ) cannot be kept: the certificate starts from a diagram that fits together
-        if ( ! all )
-            queue.run_threads( nt, [&]( int t ) {
-                diagram::for_each_seed<PD>( n, t, nt, [&]( SI k ) {
-                    if ( kin.state[ k ].load( std::memory_order_relaxed ) ) kin.check_fit( int( k ) );
-                    return true;
-                } );
-            } );
-        // one cell: kept if it may be, walked otherwise ( `force`: walked )
-        auto one = [&]( int t, SI k, bool force, std::vector<Facet> &fv ) {
-            Work &w = wk[ t ];
-            Local &c = w.c;
-            const bool kept = ! force && ! ( groups && pd.seed_parent( k ) >= 0 ) && kin.keeps( c, k, pd );
-            kin.state[ k ].store( kept ? 0 : 1, std::memory_order_relaxed );
-            if ( ! kept ) {
-                if ( ! diagram::make_cell( pd, c, k, dom ) )
-                    return false;
-                c.tidy();
-                if ( ! all ) {                           // ( those of its neighbours that it loses have to know )
-                    w.walked.push_back( int( k ) );
-                    w.start.push_back( int( w.olds.size() ) );
-                    for ( int id : kin.topo[ k ].cid )
-                        if ( id >= 0 ) w.olds.push_back( id );
-                }
-                kin.store( c, k );
-                if constexpr ( requires { PD::has_memo; } )
-                    if constexpr ( PD::has_memo )
-                        diagram::memorize( c, k, pd.memo_nbrs, pd.memo_counts );
-            }
-            const SI i = pd.user_id( k );
-            double cs = 0;
-            const size_t f0 = fv.size();
-            if ( ! measure_and_facets_of( pd, k, c, w.piece, *dist, a[ i ], [&]( SI j, double cij ) { fv.push_back( Facet{ off + i, off + pd.user_id( j ), cij } ); }, fa != nullptr, ground ? &cs : nullptr ) ) {
-                fv.resize( f0 );
-                return false;
-            }
-            if ( ground && fa != nullptr && cs > 0 ) {
-                fv.push_back( Facet{ off + i, 0, cs } );
-                fv.push_back( Facet{ 0, off + i, cs } );
-            }
-            return true;
-        };
-        for ( ;; ) {
-            std::atomic<bool> overflowed{ false };
-            queue.run_threads( nt, [&]( int t ) {
-                fa_th[ t ].clear();
-                wk[ t ].clear();
-                diagram::for_each_seed<PD>( n, t, nt, [&]( SI k ) {
-                    if ( one( t, k, all, fa_th[ t ] ) ) return true;
-                    overflowed = true;
-                    return false;
-                } );
-            } );
-            if ( ! overflowed ) break;
-            all = true;                                  // ( a sweep half done: every cell walked )
-            cap *= 2;
-            grow_scratch();
-            ++nb_overflowed;
-            attach();
-        }
-        kin.ready = true;
-        long long walked = 0, again = 0, rounds = 0, todo = 0;
-        auto count = [&] { todo = 0; for ( auto &w : wk ) todo += ( long long ) w.walked.size(); };
-        count();
-        walked = all ? n : todo;
-        while ( ! all && todo && walked < n ) {
-            ++rounds;
-            queue.run_threads( nt, [&]( int t ) {
-                Work &w = wk[ t ];
-                w.bad.clear();
-                auto mark = [&]( int i ) { char x = 0; if ( kin.state[ i ].compare_exchange_strong( x, 2 ) ) w.bad.push_back( i ); };
-                for ( size_t q = 0; q < w.walked.size(); ++q ) {
-                    const int k = w.walked[ q ];
-                    const int *ob = w.olds.data() + w.start[ q ], *oe = w.olds.data() + ( q + 1 < w.walked.size() ? size_t( w.start[ q + 1 ] ) : w.olds.size() );
-                    const auto &T = kin.topo[ k ];
-                    if ( T.nv == 0 ) {                   // empty: whoever has a facet with it is wrong; no room to keep it: they cannot tell
-                        for ( int id : T.cid ) if ( id >= 0 ) { const int j = kin.img.seed_of( id ); if ( kin.state[ j ] == 0 ) mark( j ); }
-                        for ( ; ob != oe; ++ob ) { const int j = kin.img.seed_of( *ob ); if ( kin.state[ j ] == 0 && kin.sees( j, k, *ob ) ) mark( j ); }
-                        continue;
-                    }
-                    for ( int id : T.cid ) if ( id >= 0 ) { const int j = kin.img.seed_of( id ); if ( kin.state[ j ] == 0 && ! kin.same( k, id ) ) mark( j ); }
-                    for ( ; ob != oe; ++ob ) { const int j = kin.img.seed_of( *ob ); if ( kin.state[ j ] == 0 && ! kin.same( k, *ob ) ) mark( j ); }
-                }
-            } );
-            for ( auto &w : wk ) w.clear();
-            std::vector<int> bad;
-            for ( auto &w : wk ) bad.insert( bad.end(), w.bad.begin(), w.bad.end() );
-            if ( bad.empty() ) break;
-            for ( int i : bad ) stale[ i ] = 1;
-            again += ( long long ) bad.size();
-            walked += ( long long ) bad.size();
-            for ( ;; ) {
-                std::atomic<bool> overflowed{ false };
-                std::vector<char> done( bad.size(), 0 );
-                for ( size_t q = 0; q < bad.size(); ++q ) done[ q ] = kin.state[ bad[ q ] ] == 1;
-                std::atomic<size_t> next{ 0 };
-                queue.run_threads( nt, [&]( int t ) {
-                    for ( size_t q; ( q = next.fetch_add( 1 ) ) < bad.size(); )
-                        if ( ! done[ q ] && ! one( t, bad[ q ], true, wk[ t ].again ) ) { kin.state[ bad[ q ] ] = 2; overflowed = true; }
-                } );
-                if ( ! overflowed ) break;
-                cap *= 2;
-                grow_scratch();
-                ++nb_overflowed;
-                attach();
-            }
-            count();
-        }
-        kin.nb_walked += walked; kin.nb_again += again;
-        if ( fa ) {
-            fa->clear();
-            if ( again ) {
-                std::vector<char> old( n + off, 0 );
-                for ( SI k = 0; k < n; ++k ) if ( stale[ k ] ) old[ off + pd.user_id( k ) ] = 1;
-                queue.run_threads( nt, [&]( int t ) { std::erase_if( fa_th[ t ], [&]( const Facet &f ) { return old[ f.i ] || ( ground && f.i == 0 && old[ f.j ] ); } ); } );
-            }
-            for ( auto &v : fa_th ) fa->insert( fa->end(), v.begin(), v.end() );
-            for ( auto &w : wk ) fa->insert( fa->end(), w.again.begin(), w.again.end() );
-        }
-        if constexpr ( ground ) {
-            double s = 0;
-            for ( SI i = 0; i < n; ++i ) s += a[ i ];
-            a_all[ 0 ] = total_mass - s;
-        }
-        if ( rings_mode >= 2 )
-            std::fprintf( stderr, "RINGS n %lld D %d have %d | walked %.2f %% ( again %.2f %%, rounds %lld ) | %.1f MB\n", ( long long ) n, D, int( ! all ), 100. * walked / n, 100. * again / n, rounds, kin.bytes.load() * 1e-6 );
     }
 
     /// `SDOT_RINGS=3`: the same diagram by the usual walk, every mass and facet compared ( one line per sweep )
@@ -1339,16 +832,6 @@ struct Sweep {
         if constexpr ( rings3_possible ) {
             if ( rings_mode && rings3_ready() ) {
                 measures_by_rings3( a_all, fa );
-                t_diag += now() - t0;
-                ++nb_diag;
-                if ( rings_mode >= 3 && fa )
-                    rings_check( a_all, *fa );
-                return;
-            }
-        }
-        if constexpr ( kinetic_possible ) {
-            if ( rings_mode && kinetic_mode && kinetic_ready() ) {
-                measures_by_kinetic( a_all, fa );
                 t_diag += now() - t0;
                 ++nb_diag;
                 if ( rings_mode >= 3 && fa )

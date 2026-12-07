@@ -112,6 +112,7 @@ if test( "a_periodic_solve_on_the_grid" ):
     q = OtProblem( SumOfDiracs( _host( g.positions ) ), _image(), periodicity = True ).solve( Iterative( tol = 1e-10 ) )
     assert p.converged and numpy.allclose( _host( p.weights ), _host( q.weights ), atol = 1e-9 )
     assert type( p._pd ).__name__ != "PowerDiagram_Grid"         # ( a periodicity: the positions, made for the solve )
+    assert "periodicity" in p.stats[ "grid_fallback" ]           # ( ... and said )
 
 if test( "a_3d_solve_on_the_grid" ):
     import numpy
@@ -289,6 +290,7 @@ if test( "what_the_dedicated_solver_does_not_take_goes_to_the_cells" ):
                        ( SumOfDiracsOnAGrid( ( 32, 32 ), frame = [ 0.5, 0.5 ] ), Box( [ 0.0, 0.0 ], [ 1.0, 1.0 ] ) ) ):
         p = OtProblem( g, target ).solve( Iterative( tol = 1e-10 ) )
         assert p.converged and "grid_solver" not in p.stats and type( p._pd ).__name__ == "PowerDiagram_Grid"
+        assert "dedicated grid solver declined" in p.stats[ "grid_fallback" ], p.stats.get( "grid_fallback" )   # ( said )
         try:
             OtProblem( g, target ).solve( Iterative( tol = 1e-10, tuning = Tuning( grid_solver = "dedicated" ) ) )
             assert False, "grid_solver = 'dedicated' where it does not apply"

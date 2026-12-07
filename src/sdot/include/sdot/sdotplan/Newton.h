@@ -135,7 +135,9 @@ struct NewtonOptions {
     double crush_residual = CRUSH_RESIDUAL; ///< ... but `residual` again in any iteration where `min a / nu < crush_residual` ( 0: never )
     double surprise   = 0;       ///< > 0: the first iteration stops ( SURPRISED ) if the masses of its step miss the linear model
                                  ///< by more than this ( relative, `| a( w + t d ) - a - t b |_2 / | t b |_2` ) ...
-    double surprise_step = 0.5;  ///< ... and that step is under this ( see the head of the file )
+    double surprise_step = SurpriseRule::STEP;  ///< ... and that step is under this ( see the head of the file )
+    bool   mixed      = false;   ///< the FLOAT kernel of a mixed solve: the loop stops ( SWITCH ) when `NewtonRules.h::MixedRule` hands
+                                 ///< over to the double kernel ( `Solve.h::solve_mixed` )
     /// called after each ACCEPTED step ( and at the start, `it = 0` ): `w` and `a` are those of the step
     std::function<void( int it, double t, int nb_evals )> after_step;
 };
@@ -145,7 +147,7 @@ static_assert( int( NewtonOptions::SEARCH ) == int( STEP_SEARCH ) && int( Newton
 
 struct NewtonStats {
     int    status = 0;              ///< why the loop stopped ( `Status` )
-    enum Status : int { RUNNING = 0, CONVERGED = 1, MAX_ITERATIONS = 2, STAGNATION = 3, LINEAR_FAILURE = 4, SURPRISED = 8 };   // ( 8: never a `SolveStatus`, it does not leave `Solve.h` )
+    enum Status : int { RUNNING = 0, CONVERGED = 1, MAX_ITERATIONS = 2, STAGNATION = 3, LINEAR_FAILURE = 4, SURPRISED = 8, SWITCH = 9 };   // ( 8, 9: never a `SolveStatus`, they do not leave `Solve.h` )
     double residual  = 0;           ///< the `max_i |a_i - nu_i|` reached
     double residual0 = 0;           ///< the same AT THE START
     double residual_rel = 0;        ///< the `max_i |a_i - nu_i| / nu_i` reached ( `NewtonRules.h::far_stagnation` )
@@ -161,6 +163,7 @@ struct NewtonStats {
     double surprise = -1;        ///< the surprise of the first accepted step ( -1: not measured ), and that step
     double t_surprise = 0;
     int    nb_polish = 0;        ///< diagrams of the re-splitting of the clusters ( `Aggregation.h` )
+    const char *switch_why = nullptr;   ///< SWITCH: the rule of `MixedRule` that handed over to the double kernel
     static const char *text( int status ) {
         switch ( status ) {
             case CONVERGED:      return "CONVERGED";
@@ -168,6 +171,7 @@ struct NewtonStats {
             case STAGNATION:     return "STAGNATION";
             case LINEAR_FAILURE: return "LINEAR SOLVER FAILURE";
             case SURPRISED:      return "SURPRISED";
+            case SWITCH:         return "SWITCH";
             default:             return "?";
         }
     }
@@ -195,9 +199,9 @@ struct Newton {
     const LocalBounds *bounds = nullptr;
 
     std::vector<double> nu;      ///< the target mass, per seed
-    std::vector<double> w;       ///< the current weights, `w[ 0 ] == 0`
+    std::vector<double> w;       ///< the current weights, `w[ anchor ] == 0`
     std::vector<double> a;       ///< the current masses
-    std::vector<double> d;       ///< the last Newton direction ( `d[ 0 ] == 0` )
+    std::vector<double> d;       ///< the last Newton direction ( `d[ anchor ] == 0` )
     std::vector<Facet> fa;     ///< the facets of the current diagram ( that of `w` )
     NewtonStats         st;
     double              t_last = 1;   ///< the last accepted step
@@ -206,6 +210,13 @@ struct Newton {
     double              beta;            ///< LIMITS: the next trial -- KEPT from one `solves` to the next ( the
                                          ///< steps of a continuation: a close start accepts `t = 1` right away )
     Aggregation         agg;             ///< the clusters of near-coincident seeds ( `Aggregation.h` ): the tests read their masses
+    /// THE ANCHOR of the weights: the seed whose weight is kept at 0 during the loop ( `w[ anchor ] == 0`, `d[ anchor ] == 0` ), seed 0
+    /// unless the cells span decades ( `NewtonRules.h::rows_scaled` ): then the SMALLEST cell. The weights are known up to a constant,
+    /// and a double resolves them to `ulp( |w| )`: the plane between two seeds `delta` apart moves by `ulp( |w| ) / delta`, the width
+    /// of a cell 1e-9 wide when `|w|` is 1e-2 -- the weights of the smallest cells, near 0 in their own gauge, keep their digits.
+    /// Measured: a 2D cloud over 6 decades of radii, 3e5 seeds, stagnated at 1e-2 with seed 0 at the rim, converged with it at the
+    /// centre. Not with groups nor a ground ( their gauge is seed 0's ). The weights `Solve.h` writes out are put back in seed 0's gauge
+    SI                  anchor = 0;
 
     Newton( Bal &bal, LinearSolver &lin, NewtonOptions o = {} ) : bal( bal ), lin( lin ), o( o ), beta( o.beta0 ) {}
 
@@ -281,13 +292,24 @@ struct Newton {
     /// ( the gauge ) dump that remainder as a POINT SOURCE on seed 0, whose response the next diagram sees. Measured: at n = 5e5 ( 2D
     /// and 3D ) Cholesky and AMG stagnate at 6.5e-6 -- 44 diagrams, 34 backtracks -- and converge in 10 diagrams ( 2D ) once `b` is
     /// projected. The multigrid, whose gauge is the zero mean, always did.
-    static void project_on_range( std::vector<double> &b ) {
+    /// The remainder goes to the rows IN PROPORTION TO THEIR SCALES ( `scale`, the one of the linear solve: the masses for the log
+    /// residual, `nu` for the lin one ), not evenly: it is the rounding of a sum over the large cells ( 1e-17 for cells of 0.05 ),
+    /// the whole right-hand side of a cell 1e-12 smaller -- spread evenly over 2000 seeds, measured, it asked the smallest cells of
+    /// a 3D cloud over 6 decades of radii for 30 times their mass, and the steps were refused down to 1e-10
+    /// ( `scale`: null, evenly, see `NewtonRules.h::rows_scaled` )
+    static void project_on_range( std::vector<double> &b, const std::vector<double> *scale ) {
         if ( b.empty() )
             return;
-        double s = 0;
+        double s = 0, z = 0;
         for ( double v : b ) s += v;
-        s /= double( b.size() );
-        for ( double &v : b ) v -= s;
+        if ( scale )
+            for ( PI i = 0; i < b.size(); ++i ) z += ( *scale )[ i ] > 0 ? ( *scale )[ i ] : 0.0;
+        if ( ! ( z > 0 ) ) {
+            s /= double( b.size() );
+            for ( double &v : b ) v -= s;
+            return;
+        }
+        for ( PI i = 0; i < b.size(); ++i ) b[ i ] -= ( *scale )[ i ] > 0 ? s * ( *scale )[ i ] / z : 0.0;
     }
 
     /// the merit of the damping: `| a - nu |_2` for LIN, `| g( a / nu ) - mean |_2` otherwise
@@ -326,12 +348,13 @@ struct Newton {
         agg.prepare( nu );
 
         w = w_init;
-        const double gauge = w[ 0 ];
+        const double gauge = w[ anchor ];               // ( the last call's anchor: the weights of a stage come in its gauge )
         for ( SI i = 0; i < n; ++i )                     // the gauge, imposed here and maintained by
-            if ( level0( i ) )                           // `d[ 0 ] = 0` afterwards ( on the outer weights: a group's gaps stay )
+            if ( level0( i ) )                           // `d[ anchor ] = 0` afterwards ( on the outer weights: a group's gaps stay )
                 w[ i ] -= gauge;
         if ( ! already_measured )
             measures_and_facets( w, a, fa );
+        choose_anchor();
         t_last = 1;
         nb_evals_last = 1;
         if ( o.after_step ) o.after_step( 0, 0, 1 );
@@ -360,6 +383,18 @@ struct Newton {
                     x_min = std::min( x_min, A[ i ] / nu[ i ] );
             }
             st.residual_rel = worst_rel;
+            // MIXED ( the float kernel ): the double one takes over here when `MixedRule` says so ( `Solve.h::solve_mixed` )
+            if ( o.mixed ) {
+                bool grouped_now = false;
+                if constexpr ( requires { bal.grp; } ) grouped_now = bal.grp.active;
+                double s_lo = 1e300, s_hi = 0;
+                if ( nb_empty > 0 )
+                    for ( SI i = 0; i < n; ++i ) if ( a[ i ] > 0 ) { s_lo = std::min( s_lo, a[ i ] ); s_hi = std::max( s_hi, a[ i ] ); }
+                if ( const char *why = MixedRule::at_iteration( agg.any(), grouped_now, nb_empty, s_lo, s_hi ) ) {
+                    st.residual = worst;
+                    return switch_to_double( why );
+                }
+            }
             // THE RESIDUAL, decided BEFORE the right-hand side and the merit so that `b`, `nr` and `n2r` all speak the same one
             if ( o.residual != NewtonOptions::LIN ) {
                 const bool redo = rule.redo_lin;
@@ -375,7 +410,12 @@ struct Newton {
                 res_cur = r;
             }
             rhs( a, b );
-            project_on_range( b );
+            // the scales of the rows ( `NewtonRules.h::rows_scaled` ): the masses for the log residual, the targets for the lin one
+            const std::vector<double> &row_sc = res_cur == NewtonOptions::LIN ? nu : a;
+            double sc_min = 1e300, sc_max = 0;
+            for ( SI i = 0; i < n; ++i ) if ( row_sc[ i ] > 0 ) { sc_min = std::min( sc_min, row_sc[ i ] ); sc_max = std::max( sc_max, row_sc[ i ] ); }
+            const bool scaled = rows_scaled( sc_min, sc_max );
+            project_on_range( b, scaled ? &row_sc : nullptr );
             if ( it == 0 ) {                             // the mass floor of the damping
                 double am = agg.floor_min( a ), nm = nu[ 0 ];
                 for ( SI i = 0; i < n; ++i ) nm = std::min( nm, nu[ i ] );
@@ -436,7 +476,15 @@ struct Newton {
                 }
                 st.t_asm += now() - t0;
                 t0 = now();
+                // each row solved RELATIVELY to its cell ( `LinearSolver::row_scale` ): the log residual asks every cell for a relative
+                // change of its mass, so its rows scale with the masses; the lin one asks `nu - a`, rows on the scale of `nu`
+                lin.row_scale = scaled ? &row_sc : nullptr;
                 const bool solved = lin.solves( L, b, d );
+                lin.row_scale = nullptr;
+                if ( solved && anchor != 0 ) {          // ( the solvers' gauge is `d[ 0 ] = 0`: shifted to the anchor's )
+                    const double dk = d[ anchor ];
+                    for ( SI i = 0; i < n; ++i ) d[ i ] -= dk;
+                }
                 st.t_lin += now() - t0;
                 if ( ! solved ) {
                     st.status = NewtonStats::LINEAR_FAILURE;
@@ -479,7 +527,7 @@ struct Newton {
                 double t_done = -1;                      // the step whose diagram is in `a2`
                 for ( int limit_round = 0; limit_round < 8; ++limit_round ) {
                     for ( SI i = 0; i < n; ++i ) w2[ i ] = w[ i ] + t * d[ i ];
-                    w2[ 0 ] = 0;
+                    w2[ anchor ] = 0;
                     measures_and_facets( w2, a2, fa2, eps );
                     ++nb_evals;
                     t_done = t;
@@ -523,7 +571,7 @@ struct Newton {
             for ( int trial = 0; trial < o.max_backtracks; ++trial ) {
                 if ( ! ( trial == 0 && already ) ) {        // otherwise, already done at `t`
                     for ( SI i = 0; i < n; ++i ) w2[ i ] = w[ i ] + t * d[ i ];
-                    w2[ 0 ] = 0;                         // the gauge, imposed and not hoped for
+                    w2[ anchor ] = 0;                    // the gauge, imposed and not hoped for
                     measures_and_facets( w2, a2, fa2, eps );
                     ++nb_evals;
                 }
@@ -586,6 +634,12 @@ struct Newton {
             // at 5e-9 of its target, at the Voronoi start where the aggregation cannot see them ( weights 0 ) -- and the merit,
             // which does see that cell, refuses the step. LIN asks for the whole gap: the iteration is done again with it
             // ( the start phase ends here, and the crushed trigger waits for a cell ten times deeper: see the head of the file )
+            if ( ! taken && o.mixed ) {                  // MIXED: the float step stagnates, the iteration again in double
+                bal.set_weights( w );
+                --st.nb_iter;
+                st.residual = worst;
+                return switch_to_double( "the float step stagnates" );
+            }
             if ( ! taken && res_cur != NewtonOptions::LIN ) {
                 bal.set_weights( w );
                 res_cur = NewtonOptions::LIN;
@@ -624,6 +678,18 @@ struct Newton {
             a.swap( a2 );
             fa.swap( fa2 );
             if ( o.after_step ) o.after_step( it + 1, t, nb_evals );
+            if ( o.mixed && t < 1 ) {                    // MIXED: a short float step near the solution, the double kernel from here
+                double mr = 0;
+                const std::vector<double> &A2 = agg.shares( a, nu, ae );
+                for ( SI i = 0; i < n; ++i ) if ( nu[ i ] > 0 ) mr = std::max( mr, std::fabs( nu[ i ] - A2[ i ] ) / nu[ i ] );
+                const char *why = MixedRule::short_step_near( t, mr ) ? "a short float step near the solution"
+                                : MixedRule::crawls( t, nr, merit( A2 ) ) ? "the float step crawls" : nullptr;
+                if ( why ) {
+                    st.residual = 0;
+                    for ( SI i = 0; i < n; ++i ) st.residual = std::max( st.residual, std::fabs( nu[ i ] - A2[ i ] ) );
+                    return switch_to_double( why );
+                }
+            }
         }
         // the last point: what it is worth
         const std::vector<double> &A = agg.shares( a, nu, ae );
@@ -636,6 +702,42 @@ struct Newton {
         st.residual_rel = worst_rel;
         st.status = NewtonStats::MAX_ITERATIONS;
         return false;
+    }
+
+    /// MIXED: the loop hands over to the double kernel ( `w`, `a`, `fa`: the accepted step, measured by the float one )
+    bool switch_to_double( const char *why ) {
+        if ( o.trace ) std::printf( "      switch: kernel float -> double ( %s )\n", why );
+        st.status = NewtonStats::SWITCH;
+        st.switch_why = why;
+        return false;
+    }
+
+    /// the ANCHOR ( see `anchor` ), from the masses `a` of `w`; `w` shifted to it ( the diagram does not change )
+    void choose_anchor() {
+        const SI n = bal.n();
+        const SI before = anchor;                        // ( the gauge `w` came in: the last call's anchor )
+        anchor = 0;
+        bool grouped = false;
+        if constexpr ( requires { bal.grp; } ) grouped = bal.grp.active;
+        bool ground = false;
+        if constexpr ( requires { Bal::ground; } ) ground = Bal::ground;
+        if ( ! grouped && ! ground && n >= 2 ) {
+            double x_lo = 1e300, x_hi = 0;
+            for ( SI i = 0; i < n; ++i ) {
+                if ( ! ( nu[ i ] > 0 ) || ! ( a[ i ] > 0 ) || agg.is_dup( i ) ) continue;
+                const double x = a[ i ] / nu[ i ];
+                if ( x < x_lo ) { x_lo = x; anchor = i; }
+                x_hi = std::max( x_hi, x );
+            }
+            if ( ! rows_scaled( x_lo, x_hi ) )
+                anchor = 0;
+        }
+        if ( anchor == before )
+            return;
+        // ( a new anchor, seed 0 again included: the weights shifted to it, the trials impose `w2[ anchor ] = 0` )
+        const double wk = w[ anchor ];
+        for ( SI i = 0; i < n; ++i ) if ( level0( i ) ) w[ i ] -= wk;
+        bal.set_weights( w );
     }
 
     /// THE RE-SPLITTING, once the aggregated problem has converged ( `Aggregation.h` ): local Newton steps on the members of
@@ -655,7 +757,7 @@ struct Newton {
                 return;
             L.assemble( n, fa );
             const double before = agg.local_step( L, a, nu, dw );
-            const double d0 = dw[ 0 ];                   // the gauge `w_0 = 0`, kept by a shift of everyone
+            const double d0 = dw[ anchor ];              // the gauge `w_anchor = 0`, kept by a shift of everyone
             w2.resize( n );
             for ( SI i = 0; i < n; ++i ) w2[ i ] = w[ i ] + dw[ i ] - d0;
             measures_and_facets( w2, a2, fa2 );

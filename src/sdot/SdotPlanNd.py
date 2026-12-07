@@ -87,6 +87,8 @@ Python side.
 """
 
 import copy
+import os
+import sys
 import warnings
 
 import numpy as np
@@ -172,23 +174,63 @@ def _periodicity_of( problem ):
     return None if p is False else p
 
 
+def _static_value( v ):
+    """the value of `v` as a float when it is known on the host, even under a trace: a host array, a tracer of a differentiation
+    ( Jax's `jvp` / `vjp`, Torch's `torch.func.grad`: its primal is concrete ), a constant of a `jit` ( a literal the trace only
+    wraps ). `None` when it is only known when the traced function runs ( an argument of a `jit`, a batch of a `vmap` )."""
+    from loom.tensor.host import to_host     # a cupy array refuses `np.asarray`
+    for _ in range( 16 ):                    # ( nested transforms: one layer per turn )
+        if not loom.is_traced( v ):
+            return float( np.asarray( to_host( v ) ).reshape( -1 )[ 0 ] )
+        nxt = None
+        try:
+            if hasattr( v, "to_concrete_value" ):                    # Jax: a differentiation's primal
+                nxt = v.to_concrete_value()
+            if nxt is None and hasattr( v, "get_const" ):            # Jax: a constant of a `jit`
+                nxt = v.get_const()
+            if nxt is None and not hasattr( v, "to_concrete_value" ):  # Torch: a `torch.func` wrapper, unless it is a batch
+                import torch
+                f = torch._C._functorch
+                if not f.is_batchedtensor( v ):
+                    nxt = f.get_unwrapped( v )
+        except ( AttributeError, ImportError, RuntimeError, TypeError ):
+            nxt = None
+        if nxt is None:
+            return None
+        v = nxt
+    return None
+
+
 def _declared_mass( dist ):
-    """the mass a distribution is normalized to: its `target_mass`, or its own mass when it has none ( `None` when it is only known
-    under a trace )"""
+    """`( value, raw )`: the mass a distribution is normalized to -- its `target_mass`, or its own mass when it has none -- as a
+    float when it is known on the host ( `_static_value` ), else `None`; and the raw array it was read from ( a tracer )"""
     tm = getattr( dist, "target_mass", None )
     v = tm.raw if tm is not None and tm.is_defined else getattr( dist.mass, "raw", dist.mass )
-    if loom.is_traced( v ):
-        return None
-    from loom.tensor.host import to_host     # a cupy array refuses `np.asarray`
-    return float( np.asarray( to_host( v ) ).reshape( -1 )[ 0 ] )
+    return _static_value( v ), v
 
 
 def _sink_of( problem ):
     """`0.0` ( the weight of the sink ) when the transport is PARTIAL -- the source weighs less than the target ( `target_mass` ),
     and the rest of the target goes to a sink: the cells are capped by balls ( `PowerDiagram( sink_weight = ... )` ) -- `None`
-    when the masses balance. Two equal `target_mass` balance exactly; otherwise up to a relative `1e-12`."""
-    ms, mt = _declared_mass( problem.source ), _declared_mass( problem.target )
-    if ms is None or mt is None or ms == mt or abs( ms - mt ) <= 1e-12 * max( abs( ms ), abs( mt ) ):
+    when the masses balance. Two equal `target_mass` balance exactly; otherwise up to a relative `1e-12`.
+
+    The choice picks the kernels, so it is made on the host, also under a trace: from the masses' values when they are known there
+    ( `_static_value` ), or from the same traced value on both sides ( balanced ). Otherwise it can not be made, and solving the
+    balanced problem in place of a partial one would be wrong without a word: an error says how to declare the masses."""
+    known = getattr( problem, "_sink_decision", None )         # ( decided before the problem was detached, `OtProblem._detached` )
+    if known is not None:
+        return known[ 0 ]
+    ( ms, rs ), ( mt, rt ) = _declared_mass( problem.source ), _declared_mass( problem.target )
+    if ms is None or mt is None:
+        if rs is rt:
+            return None
+        which = " and ".join( n for n, m in ( ( "the source", ms ), ( "the target", mt ) ) if m is None )
+        raise ValueError( f"OtProblem: the mass of { which } is only known when the traced function runs ( a `target_mass` passed "
+                          "as an argument of a `jit`, a `vmap`, or `target_mass = None` with traced weights ), and it decides between "
+                          "the balanced and the partial transport, which take different kernels. Give a concrete `target_mass` "
+                          "( a Python float, or a constant closed over by the `jit` ) to both distributions -- the masses can still "
+                          "be traced, they are then normalized to it -- or the same traced value to both ( balanced )." )
+    if ms == mt or abs( ms - mt ) <= 1e-12 * max( abs( ms ), abs( mt ) ):
         return None
     if ms > mt:
         raise NotImplementedError( f"partial transport: the source ( mass { ms :g} ) weighs more than the target ( { mt :g} ) -- "
@@ -200,6 +242,24 @@ def _grid_source( dist ):
     """the source when it is the diracs of a grid ( `SumOfDiracsOnAGrid` ), else `None`"""
     from .distributions.SumOfDiracsOnAGrid import SumOfDiracsOnAGrid
     return dist if isinstance( dist, SumOfDiracsOnAGrid ) else None
+
+
+def _grid_path_refusal( problem ):
+    """why the grid's diagram ( `PowerDiagram_Grid` ) does not take this problem ( `_grid_path` ), `None` if it does"""
+    src = problem.source
+    if not loom.resolved_device().is_cpu:
+        return "the grid's diagram is the CPU's"
+    if int( src.nb_dims.value ) not in ( 2, 3 ):
+        return "the grid's diagram is 2D or 3D"
+    if _periodicity_of( problem ) is not None:
+        return "a periodicity: the grid's diagram has none yet"
+    if getattr( problem, "radial_func", None ) is not None:
+        return "a radial integrand: the grid's diagram has none"
+    if _sink_of( problem ) is not None:
+        return "a sink ( partial transport ): the grid's diagram has none"
+    if any( loom.is_traced( getattr( x, "raw", x ) ) for x in ( src.weights, src.origin, src.frame ) if getattr( x, "is_defined", True ) ):
+        return "traced masses or grid geometry ( a derivative is solved on positions )"
+    return None
 
 
 def _grid_path( problem ):
@@ -215,7 +275,7 @@ def _grid_path( problem ):
     return not any( loom.is_traced( getattr( x, "raw", x ) ) for x in ( src.weights, src.origin, src.frame ) if getattr( x, "is_defined", True ) )
 
 
-def _dedicated_grid( src, dst, tun ):
+def _dedicated_grid( src, dst, tun, why = None ):
     """`{ N, Nb, h, origin, kind, prm }` when the dedicated solver of a grid applies ( `grid/GridNewton2D.h` ): 2D, N x Nb seeds
     ( any sizes: a coarse level has ceil( N / 2^l ) x ceil( Nb / 2^l ) cells of side 2^l h over the same box ), square cells along the
     axes, the target's support the box of the grid; `None` otherwise
@@ -223,9 +283,11 @@ def _dedicated_grid( src, dst, tun ):
     "unit" ( a uniform density ), "image" ( constant pixels along the axes: `prm` = nx, ny, their physical edges, their
     values ), "gauss" ( at most 8 isotropic gaussians: `prm` = k, then cx, cy, sigma, mass for each ), or "cells" ( sdot's
     cells, any density )"""
-    def no( why ):
+    def no( reason ):
         if tun.grid_solver == "dedicated":
-            raise ValueError( f"Tuning( grid_solver = 'dedicated' ): { why }" )
+            raise ValueError( f"Tuning( grid_solver = 'dedicated' ): { reason }" )
+        if why is not None:                              # ( said by the caller: `stats[ "grid_fallback" ]` )
+            why.append( reason )
         return None
     if tun.grid_solver == "cells":
         return None
@@ -316,9 +378,15 @@ def _image_of_degree_1( dst ):
     """`( nx, ny, prm )` of an `Image( degree = 1 )` along the axes ( `SplineGrid( degree = 1 )`: the bilinear interpolation of pixel
     values ) readable on the host -- `prm` its physical knots ( `nx + 1`, `ny + 1` ) then its Bernstein coefficients `[ nx, ny, 4 ]`
     ( `gpu/GridNewton2D.cuh::DensImage1` ) -- or `None`"""
+    return _polynomial_image_2d( dst, degrees = ( 1, ) )
+
+
+def _polynomial_image_2d( dst, degrees = ( 1, 2, 3 ) ):
+    """`( nx, ny, prm )` of a 2D `Image( degree = P )`, `P` in `degrees`, along the axes, readable on the host: `prm` its physical knots
+    ( `nx + 1`, `ny + 1` ) then its Bernstein coefficients `[ nx, ny, ( P + 1 )^2 ]` ( `gpu/Density2D.cuh::DensImage1` ) -- or `None`"""
     from loom.tensor.host import to_host
     from .distributions.Image import Image
-    if not isinstance( dst, Image ) or not dst.is_polynomial or dst.degree != 1 or dst.batch_axes or not dst.coeffs.is_defined:
+    if not isinstance( dst, Image ) or not dst.is_polynomial or dst.degree not in degrees or dst.batch_axes or not dst.coeffs.is_defined:
         return None
     if loom.is_traced( dst.coeffs.raw ):
         return None
@@ -330,7 +398,7 @@ def _image_of_degree_1( dst ):
     if not ( np.all( frame == np.diag( f ) ) and np.all( f > 0 ) ):
         return None
     c = np.asarray( to_host( dst.coeffs.raw ), dtype = float )
-    if c.ndim != 3 or c.shape[ 2 ] != 4:
+    if c.ndim != 3 or c.shape[ 2 ] != ( dst.degree + 1 ) ** 2:
         return None
     nx, ny = c.shape[ :2 ]
     kn = np.asarray( to_host( dst.knots.raw ), dtype = float ).reshape( 2, -1 ) if dst.knots.is_defined else None
@@ -341,7 +409,7 @@ def _image_of_degree_1( dst ):
 
 #: the robustness of the dedicated grid solvers, bit by bit ( `grid/GridSteps.h::Robust`: 1 the log residual, 2 the first step from
 #: the last, 4 the fallback of a failed level, 8 a bad warm start, 16 the sdot cells blurred ( off ), 32 the generic solver after a
-#: failure, 64 the card's image continuation ); `SDOT_GRID_ROBUST` ( an integer ) for the measures of `experiments/grid_robust` ( TEMPORARY )
+#: failure, 64 the card's image continuation ): all but 16, measured ( `fix-grid2d.md` )
 _GRID_ROBUST_ALL = 111
 
 #: the step of the dedicated grid solvers for `step = "auto"` ( `grid/GridSteps.h::GridStep` ), measured ( `experiments/grid_robust`,
@@ -349,16 +417,11 @@ _GRID_ROBUST_ALL = 111
 _GRID_AUTO_STEP = { "cpu": "optimal", "card": "optimal" }
 
 
-def _grid_robust():
-    import os
-    return int( os.environ.get( "SDOT_GRID_ROBUST", _GRID_ROBUST_ALL ) )
-
-
 def _grid_robust_options( tun, step ):
     """`[ residual, robust, step ]`, the options of the grid solvers' Newton ( `grid/GridSteps.h` ): the residual of the tuning ( LIN or LOG:
     the power family is the generic solver's, LOG here ), in the iterations that crush a cell only ( no start phase:
     `residual_switch` is the generic solver's ); the step ( `_STEP`, `grid/GridSteps.h::GridStep` )"""
-    return [ 0.0 if tun.residual == "lin" else 1.0, float( _grid_robust() ), float( _STEP[ step ] ) ]
+    return [ 0.0 if tun.residual == "lin" else 1.0, float( _GRID_ROBUST_ALL ), float( _STEP[ step ] ) ]
 
 
 def _grid_density( dst ):
@@ -468,6 +531,36 @@ _DEPRECATED_TO_TUNING = ( "accelerator", "memory", "step", "linear_solver", "mas
                           "conv_threshold" )
 
 
+def _refuse_a_lost_card():
+    """A CARD THAT JAX COULD NOT OPEN ( a driver updated without a reboot: "Driver/library version mismatch" ) leaves Jax on the CPU
+    without a word, and a solve meant for the card runs on the CPU ( lmo, 2026-12-05: hours of "card" runs were CPU ones ): raised
+    here. Not when the CPU was asked for ( `LOOM_DEVICE=cpu`, `JAX_PLATFORMS=cpu`: Jax then does not try the card ), nor when the
+    machine has no card ( Jax's CUDA plugin without a device: a warning only ). `LOOM_DEVICE=cuda` refuses at Jax's first call."""
+    if os.environ.get( "LOOM_DEVICE", "" ).lower() == "cpu" or "jax" not in sys.modules:
+        return
+    try:
+        from jax._src import xla_bridge
+        err = getattr( xla_bridge, "_backend_errors", {} ).get( "cuda" )
+    except Exception:
+        return
+    if not err:
+        return
+    if any( k in str( err ) for k in ( "NO_DEVICE", "no CUDA-capable device", "No visible GPU" ) ):
+        warnings.warn( f"sdot: Jax's CUDA backend found no card, the solve runs on the CPU ( { err } )", RuntimeWarning, stacklevel = 3 )
+        return
+    raise RuntimeError( f"sdot: Jax could not open the CUDA card, and would solve on the CPU instead: { err }. Fix the card ( a driver "
+                        "updated without a reboot? `nvidia-smi` ), or ask for the CPU ( LOOM_DEVICE=cpu or JAX_PLATFORMS=cpu )." )
+
+
+def _after_kernel( settings ):
+    """the kernel of the diagrams made AFTER the solve ( the derivatives, the groups' split ): the solve's, except a MIXED solve,
+    whose outputs are the double kernel's -- on the CPU ( `sdotplan/Solve.h::solve_mixed` ) and on the card ( `gpu/Newton2D.cuh`,
+    whose moments are the double kernel's once it switched ): the derivatives in double either way, like an `auto` solve"""
+    if settings.precision == "mixed":
+        return "FP64"
+    return settings.kernel_dtype
+
+
 class _Options( Aggregate ):
     """the solver settings, as `sdotplan/Solve.h` reads them"""
     mass_tol       : RealTensor
@@ -512,7 +605,8 @@ _CARD_OPTIONS = [ "tol_abs", "tol_rel", "t_min", "mult_ok", "factor", "maxit", "
                   "lin_maxit", "trace", "mg_float", "mg_smoothed",
                   "continuation", "conv_threshold", "conv_s0", "conv_ratio", "conv_min", "conv_possible", "min_scale",
                   "img_x0", "img_y0", "img_hx", "img_hy", "img_nx", "img_ny", "agg_margin", "agg_gap", "agg_nb_dups", "sink", "sink_w",
-                  "start_box", "start_lo0", "start_lo1", "start_lo2", "start_hi0", "start_hi1", "start_hi2", "lin_forcing" ]
+                  "start_box", "start_lo0", "start_lo1", "start_lo2", "start_hi0", "start_hi1", "start_hi2", "lin_forcing",
+                  "rings", "rings_r2auto", "mg_classical", "mg_center", "mg_watch", "surprise", "radial_eps" ]
 
 
 def card_density_call( dens, d ):
@@ -531,9 +625,43 @@ def card_density_call( dens, d ):
         return "sdot::gpu2d::image_in( args.inputs.img_values )", dict( img_values = RealTensor[ axis( nx * ny, "num_card_pixel" ) ]( dens[ "values" ] ) )
     if dens[ "kind" ] == "image1":
         nx, ny = int( dens[ "geom" ][ 4 ] ), int( dens[ "geom" ][ 5 ] )
+        nq = ( int( dens[ "geom" ][ 2 ] or 1 ) + 1 ) ** 2           # ( `geom[ 2 ]`: the degree, 1 to 3 )
         return "sdot::gpu2d::image1_in( args.inputs.img1_knots, args.inputs.img1_coeffs )", dict(
             img1_knots = RealTensor[ axis( nx + ny + 2, "num_card_knot" ) ]( dens[ "knots" ] ),
-            img1_coeffs = RealTensor[ axis( 4 * nx * ny, "num_card_coeff" ) ]( dens[ "coeffs" ] ) )
+            img1_coeffs = RealTensor[ axis( nq * nx * ny, "num_card_coeff" ) ]( dens[ "coeffs" ] ) )
+    if dens[ "kind" ] in ( "image3", "image3p1", "image3p2", "image3p3" ):
+        # ( `DensityHost3D.cuh`: the values read in place, the knots in global coordinates, `( nx, ny, nz, blur )` )
+        nx, ny, nz = dens[ "shape" ]
+        deg = { "image3": 0, "image3p1": 1, "image3p2": 2, "image3p3": 3 }[ dens[ "kind" ] ]
+        ax = [ axis( nx, "num_card_i3x" ), axis( ny, "num_card_i3y" ), axis( nz, "num_card_i3z" ) ] + ( [ axis( ( deg + 1 ) ** 3, "num_card_i3c" ) ] if deg else [] )
+        return ( f"sdot::gpu2d::{ dens[ 'kind' ] + '_in' if deg else 'image3_in' }( args.inputs.i3_values, args.inputs.i3_knots, args.inputs.i3_geom )",
+                 dict( i3_values = RealTensor[ tuple( ax ) ]( dens[ "values" ] ),
+                       i3_knots = RealTensor[ axis( nx + ny + nz + 3, "num_card_i3k" ) ]( np.asarray( dens[ "knots" ], dtype = np.float64 ) ),
+                       i3_geom = RealTensor[ axis( 4, "num_card_i3g" ) ]( np.asarray( [ nx, ny, nz, float( bool( dens.get( "blur" ) ) ) ], dtype = np.float64 ) ) ) )
+    if dens[ "kind" ] in ( "codim", "codim3" ):
+        # ( a `CodimMesh`: `DensityHostCodim2D.cuh` / `DensityHostCodim3D.cuh` -- its envelope as a mesh, the distances, M )
+        ne, nn, nb = int( dens[ "tri" ].shape[ 0 ] ), int( dens[ "nodes" ].shape[ 0 ] ), int( dens[ "lo" ].shape[ 0 ] )
+        me, mn, mb = int( dens[ "m_seg" ].shape[ 0 ] ), int( dens[ "m_nodes" ].shape[ 0 ] ), int( dens[ "m_lo" ].shape[ 0 ] )
+        K = int( dens[ "m_seg" ].shape[ 1 ] )
+        I = lambda *ax: IntTensor[ ax + ( dict( size = 32 ), ) ]
+        return ( f"sdot::gpu2d::{ 'codim_in' if d == 2 else 'codim3_in' }( args.inputs.c_nodes, args.inputs.c_values, args.inputs.c_tri, args.inputs.c_grad, args.inputs.c_lo, "
+                 "args.inputs.c_hi, args.inputs.c_links, args.inputs.c_dists, args.inputs.c_mnodes, args.inputs.c_mrho, args.inputs.c_mseg, "
+                 "args.inputs.c_mlo, args.inputs.c_mhi, args.inputs.c_mlinks, args.inputs.c_geom )" ), dict(
+            c_nodes = RealTensor[ axis( nn, "num_card_cnode" ), axis( d, "num_card_cdim" ) ]( dens[ "nodes" ] ),
+            c_values = RealTensor[ axis( ne, "num_card_celem_v" ), axis( d + 1, "num_card_ccorner_v" ) ]( dens[ "values" ] ),
+            c_tri = I( axis( ne, "num_card_celem" ), axis( d + 1, "num_card_ccorner" ) )( dens[ "tri" ] ),
+            c_grad = RealTensor[ axis( ne, "num_card_celem_g" ), axis( d * ( d + 1 ), "num_card_cgrad" ) ]( dens[ "grad" ] ),
+            c_lo = RealTensor[ axis( nb, "num_card_cbnode_l" ), axis( d, "num_card_cdim_l" ) ]( dens[ "lo" ] ),
+            c_hi = RealTensor[ axis( nb, "num_card_cbnode_h" ), axis( d, "num_card_cdim_h" ) ]( dens[ "hi" ] ),
+            c_links = I( axis( nb, "num_card_cbnode_k" ), axis( 4, "num_card_clink" ) )( dens[ "links" ] ),
+            c_dists = RealTensor[ axis( ne, "num_card_celem_d" ), axis( d + 1, "num_card_ccorner_d" ) ]( dens[ "dists" ] ),
+            c_mnodes = RealTensor[ axis( mn, "num_card_cmnode" ), axis( d, "num_card_cmdim" ) ]( dens[ "m_nodes" ] ),
+            c_mrho = RealTensor[ axis( mn, "num_card_cmnode_r" ) ]( dens[ "m_rho" ] ),
+            c_mseg = I( axis( me, "num_card_cmseg" ), axis( K, "num_card_cmvert" ) )( dens[ "m_seg" ] ),
+            c_mlo = RealTensor[ axis( mb, "num_card_cmbnode_l" ), axis( d, "num_card_cmdim_l" ) ]( dens[ "m_lo" ] ),
+            c_mhi = RealTensor[ axis( mb, "num_card_cmbnode_h" ), axis( d, "num_card_cmdim_h" ) ]( dens[ "m_hi" ] ),
+            c_mlinks = I( axis( mb, "num_card_cmbnode_k" ), axis( 4, "num_card_cmlink" ) )( dens[ "m_links" ] ),
+            c_geom = RealTensor[ axis( 4, "num_card_cgeom" ) ]( np.asarray( dens[ "c_geom" ], dtype = np.float64 ) ) )
     if dens[ "kind" ] == "mesh":
         # ( 2D: triangles, `Density2D.cuh::DensMesh`; 3D: tetrahedra, `Density3D.cuh::DensMesh3` )
         ne, nn, nb = int( dens[ "tri" ].shape[ 0 ] ), int( dens[ "nodes" ].shape[ 0 ] ), int( dens[ "lo" ].shape[ 0 ] )
@@ -554,6 +682,71 @@ def card_density_call( dens, d ):
         g_pos = RealTensor[ axis( ng, "num_card_gauss" ), axis( d, "num_card_gdim" ) ]( dens[ "pos" ] ),
         g_sigma = RealTensor[ axis( ng, "num_card_gauss_s" ) ]( dens[ "sigma" ] ),
         g_mass = RealTensor[ axis( ng, "num_card_gauss_m" ) ]( dens[ "mass" ] ) )
+
+
+_CARD_SOLVE_UNITS = {}
+
+
+def _card_cpp_type( t ):
+    """= Internals
+
+    the C++ element type and the rank of the loom tensor `t` ( a density's, `card_density_call` ): what its `CView` is in the
+    heavy unit"""
+    raw = getattr( t, "raw", t )
+    dt = np.dtype( getattr( raw, "dtype", np.float64 ) )
+    rank = int( getattr( raw, "ndim", np.ndim( raw ) ) )
+    cpp = { "float64": "double", "float32": "float", "int32": "std::int32_t", "int64": "std::int64_t" }.get( dt.name )
+    if cpp is None:
+        raise TypeError( f"the card's solve does not take a density tensor of { dt.name }" )
+    return cpp, rank
+
+
+def _card_solve_unit( d, kind, variant, dens_expr, dens_args ):
+    """= Internals
+
+    THE HEAVY UNIT OF THE CARD'S SOLVE ( `gpu/CardSolveArgs.h` ): `gpu/Newton2D.cuh::solve< variant >` instantiated once on the
+    call-independent types of `CardSolveArgs< d >` and the density `kind` ( its tensors as `CView`s of their element types ), as a
+    unit of its own ( `loom.FfiModule`: named by its text, compiled once per compiler, linked by every call of that dimension,
+    density and precision ). Returns `( module, symbol, light expression of its density struct )`."""
+    import hashlib
+    import re
+    fields = [ ( name, *_card_cpp_type( t ) ) for name, t in dens_args.items() ]
+    key = f"{ d }|{ kind }|{ variant }|{ fields }|{ dens_expr }"
+    hit = _CARD_SOLVE_UNITS.get( key )
+    if hit is not None:
+        return hit
+    prec = "mixed" if variant.count( "Variant<" ) > 1 else "f32" if "Variant<float" in variant else "f64"
+    sym = f"sdot_card_solve_{ d }d_{ kind }_{ prec }_{ hashlib.sha256( key.encode() ).hexdigest()[ :8 ] }"
+    decl = "".join( f"    CView<{ c }, { r }> { name };\n" for name, c, r in fields )
+    header = ( "namespace sdot::gpu2d {\n"
+               f"struct { sym }_dens {{\n{ decl }}};\n"
+               f"LOOM_EXPORT void { sym }( const CudaQueue &queue, const CardSolveArgs<{ d }> &a, const { sym }_dens &dn );\n"
+               "}\n" )
+    heavy_dens = re.sub( r"\bargs\.inputs\.(\w+)", r"dn.\1", dens_expr )
+    source = ( "// the context a generated body gives the headers it includes ( `loom/drivers/FfiSource.py` )\n"
+               "#define SDOT_QUEUE CudaQueue\n"
+               "namespace sdot { using Queue = SDOT_QUEUE; }\n"
+               "#include <loom/support/algorithms/CartesianIndices.h>\n"
+               "#include <loom/support/kernels/run_parallel.h>\n"
+               "#include <loom/support/containers/NoneTensor.h>\n"
+               "#include <loom/support/containers/ZeroTensor.h>\n"
+               "#include <loom/support/containers/FillTensor.h>\n"
+               "#include <loom/support/containers/ScalarValue.h>\n"
+               "using namespace sdot;\n"
+               "#include \"sdot/gpu/Newton2D.cuh\"\n"
+               "namespace sdot::gpu2d {\n"
+               f"void { sym }( const CudaQueue &queue, const CardSolveArgs<{ d }> &a, const { sym }_dens &dn ) {{\n"
+               f"    solve<{ variant }>( queue, a.pd, a.nu, a.w0, a.dups, a.options, a.weights, a.hist, a.stats, a.masses, a.bary, a.cost,\n"
+               "        a.clusters, a.sorted_weights_out, a.node_wa_out, a.node_wb_out, a.work, a.errors, *a.allocator,\n"
+               f"        { heavy_dens }, a.max_vertices, a.overflow_warps, a.group_v_out, a.group_agg_v_out );\n"
+               "}\n"
+               "}\n" )
+    module = loom.FfiModule( f"sdot_card_solve_{ d }d_{ kind }_{ prec }", header = header, source = source,
+                             includes = [ "sdot/gpu/CardSolveArgs.h" ], needs = [ ( "sdot/sdotplan/Linear.cpp", {} ) ], suffix = ".cu" )
+    light_dens = ( f"sdot::gpu2d::{ sym }_dens dn{{ "
+                   + ", ".join( f"sdot::gpu2d::cview<{ c }>( args.inputs.{ name } )" for name, c, r in fields ) + " };" )
+    _CARD_SOLVE_UNITS[ key ] = res = ( module, sym, light_dens )
+    return res
 
 
 def _card_linear_solves( row, col, val, dia, rhs, method = "mg", tol = 1e-6, smoothed = None, precision = "float", recycle = 2, rebuild = 1,
@@ -658,11 +851,24 @@ class SdotPlanNd( Displayable ):
         and tree, or the CPU's ) follows them, not the default framework's card. The SOURCE decides ( its positions and masses ):
         a target is data, converted when it is another framework's -- and the detached solve of a derivative, whose positions are
         Jax arrays beside a target Torch built, stays on Jax."""
+        grid_note = None
+        if _grid_source( problem.source ) is not None and not _grid_path( problem ) and _card_grid( problem, settings ) is None:
+            # ( a grid the grid's diagram cannot take: its positions, made here -- and said, `stats[ "grid_fallback" ]` )
+            grid_note = f"the diracs of the grid solved as positions by the generic solver: { _grid_path_refusal( problem ) or 'no dedicated solver on this device' }"
+            if verbose:
+                print( f"  { grid_note }" )
+            problem = _on_positions( problem )
+        plan = cls._solve_on_driver( problem, settings, verbose, warm )
+        if grid_note is not None and hasattr( plan, "stats" ):
+            plan.stats.setdefault( "grid_fallback", grid_note )
+        return plan
+
+    @classmethod
+    def _solve_on_driver( cls, problem, settings, verbose, warm ):
+        """`_solve`, on the driver of the problem's distributions"""
         from loom.calls import _scan
         from loom.drivers import framework_defaults
         from loom.drivers.promotion import promote
-        if _grid_source( problem.source ) is not None and not _grid_path( problem ) and _card_grid( problem, settings ) is None:
-            problem = _on_positions( problem )           # ( a grid the grid's diagram cannot take: its positions, made here )
         default = framework_defaults.framework_name()
         tracing, plain = set(), set()
         _scan( problem.source, tracing, plain, set() )
@@ -732,11 +938,11 @@ class SdotPlanNd( Displayable ):
         # two solvers: the CPU's ( `sdotplan/Solve.h`, host code on the CPU queue ) and, on a CUDA device, the card's
         # ( `gpu/Newton2D.cuh`: 2D or 3D, a box -- see `_build_card` ); any other device is refused
         on_card = bool( getattr( loom.resolved_device(), "is_cuda_gpu", False ) )
+        if not on_card:
+            _refuse_a_lost_card()
         if not loom.resolved_device().is_cpu and not on_card:
-            raise NotImplementedError( f"SdotPlanNd: no solver for the device { loom.resolved_device() } ( the CPU, or a CUDA card in 2D )" )
+            raise NotImplementedError( f"SdotPlanNd: no solver for the device { loom.resolved_device() } ( the CPU, or a CUDA card in 2D and 3D )" )
         tun = settings.tuning
-        if settings.precision == "mixed" and not on_card:
-            raise ValueError( "precision = 'mixed' ( the float kernel, then the double one ) is the card's: on the CPU, 'fp64' or 'fp32'" )
         #: the problem this is the solution of
         self.problem = problem
         src_dist, dst_dist = problem.source, problem.target
@@ -769,8 +975,9 @@ class SdotPlanNd( Displayable ):
              and tun.step != "limits" and not loom.is_traced( pos_given ) ):
             self._solver_groups = self._groups_for( problem, settings, warm, periodicity )
         if self._radial is not None:
-            if on_card:
-                raise NotImplementedError( "radial_func: the CPU solves it, not the card yet ( `JAX_PLATFORMS=cpu`, `LOOM_DEVICE=cpu` )" )
+            if on_card and d != 2:
+                raise NotImplementedError( "radial_func on the card: 2D only for now ( `gpu/Cell2D.cuh::finish_radial`; 3D: the CPU, "
+                                           "`JAX_PLATFORMS=cpu`, `LOOM_DEVICE=cpu` )" )
             if periodicity is not None:
                 raise NotImplementedError( "radial_func with a periodicity: not written yet" )
             self._solver_groups = None                   # ( the tree of aggregates does not know the radial factor )
@@ -837,7 +1044,13 @@ class SdotPlanNd( Displayable ):
                 self._build_grid_card( problem, settings, dedicated, w0_given, verbose )
                 return self._after_grid( problem, settings, verbose, warm )
         if grid is not None:
-            dedicated = _dedicated_grid( src_dist, dst_dist, tun )
+            refusals = []
+            dedicated = _dedicated_grid( src_dist, dst_dist, tun, refusals )
+            if dedicated is None and refusals:
+                # ( the grid's diagram, with the generic solver: said, `stats[ "grid_fallback" ]` once the stats are read )
+                self._grid_note = f"the dedicated grid solver declined ( { refusals[ 0 ] } ): the generic solver on the grid's diagram"
+                if verbose:
+                    print( f"  { self._grid_note }" )
             if dedicated is not None and dedicated.get( "dims" ) == 3:
                 return self._build_grid3( problem, settings, dedicated, w0_given )
             if dedicated is not None:
@@ -941,6 +1154,12 @@ class SdotPlanNd( Displayable ):
         dom = pd._domain_cell()
         dist_expr, _, dist_kwargs = pd._dist_for()
         pd_expr, pd_kwargs, pd_produced = pd._solver_weights_call()
+        # MIXED ( `precision = "mixed"` ): the float kernel, then the double one from where `NewtonRules.h::MixedRule` says
+        # ( `sdotplan/Solve.h::solve_mixed`, the card's rules ): the domain in both floats
+        mixed = settings.precision == "mixed"
+        mixed_kwargs = dict( dom_cell_d = pd._domain_cell( "FP64" ) ) if mixed else {}
+        solve_call = ( "sdotplan::solve_mixed( queue, pd_sdotplan, inputs.power_diagram, inputs.dom_cell, inputs.dom_cell_d, " if mixed else
+                       "sdotplan::solve<TK_sdotplan>( queue, pd_sdotplan, inputs.power_diagram, inputs.dom_cell, " )
         groups_produced = None
         if pd.group_rep.is_defined:                      # the virtual weights of the tree are written by the solver too
             groups_produced = ( RealTensor[ pd.num_point ](), RealTensor[ pd.num_agg ]() )
@@ -980,11 +1199,12 @@ class SdotPlanNd( Displayable ):
                     "os.conv_s0 = double( inputs.options.conv_s0 ); os.conv_ratio = double( inputs.options.conv_ratio ); os.conv_min = double( inputs.options.conv_min );",
                     "os.agg_margin = double( inputs.options.agg_margin ); os.agg_gap = double( inputs.options.agg_gap ); os.agg_nb_dups = SI( inputs.options.agg_nb_dups ); os.keep_start = SI( inputs.options.keep_start ) != 0;",
                     "os.surprise = double( inputs.options.surprise );",
-                    f"sdotplan::solve<TK_sdotplan>( queue, pd_sdotplan, inputs.power_diagram, inputs.dom_cell, { dist_expr }, inputs.nu, inputs.w0, inputs.dups, inputs.start_box, os, "
+                    f"{ solve_call }{ dist_expr }, inputs.nu, inputs.w0, inputs.dups, inputs.start_box, os, "
                     "outputs.weights, outputs.history, outputs.stats, outputs.cell_masses, outputs.barycenters, outputs.cost, outputs.clusters );",
                 ] ) ),
             power_diagram = pd,
             dom_cell = dom,
+            **mixed_kwargs,
             nu = self._masses,
             w0 = w0,
             dups = self._agg_dups,
@@ -1023,6 +1243,8 @@ class SdotPlanNd( Displayable ):
         self.cost = cost
         self._clusters = clusters
         self._read_stats( stats, settings )
+        if getattr( self, "_grid_note", None ) is not None:
+            self.stats.setdefault( "grid_fallback", self._grid_note )
         self._read_history( history, settings, pd )
         self._settle_duplicates( settings )
         self._check_converged( settings )
@@ -1133,7 +1355,7 @@ class SdotPlanNd( Displayable ):
         grid's positions ( its own continuation, `sdotplan/Solve.h` ); `stats[ "grid_fallback" ]` then says what the dedicated one
         ended with"""
         st = self.stats
-        if ( _grid_robust() & 32 ) and not loom.is_traced( st[ "residual" ] ) and st[ "status" ] in ( "failure", "max iterations" ) \
+        if ( _GRID_ROBUST_ALL & 32 ) and not loom.is_traced( st[ "residual" ] ) and st[ "status" ] in ( "failure", "max iterations" ) \
                 and settings.continuation != "never":
             note = f"{ st[ 'grid_solver' ] }: { st[ 'status' ] }, residual { float( st[ 'residual' ] ):.3e} after { int( st[ 'nb_iter' ] ) } steps"
             if verbose:
@@ -1346,6 +1568,26 @@ class SdotPlanNd( Displayable ):
                      overflow_bytes = overflow_bytes, max_iter = int( settings.max_iter ),
                      keep_weights = bool( settings.keep_weights ), dim = dim )
 
+    def _card_image3_blur( self, dens, settings, pd ):
+        """whether the card's solve of a 3D image of degree 0 may continue ( `DensityHost3D.cuh`: two blurred images of doubles ):
+        not with `continuation = "never"`, nor when the card has no room for them -- `"always"` then refuses, toward the CPU"""
+        if settings.continuation == "never":
+            return False
+        from .CardMemory import card_pool, card_solve_bytes
+        extra = 2 * 8 * int( np.prod( dens[ "shape" ] ) )
+        pool = card_pool()
+        if pool is None:
+            return True
+        n = int( pd.nb_points.value )
+        need = extra + sum( card_solve_bytes( n, **self._card_memory_kw( n, settings, 3 ) ).values() )
+        if pool[ 0 ] - pool[ 1 ] >= need:
+            return True
+        if settings.continuation == "always":
+            raise NotImplementedError( f"SdotPlanNd on a CUDA device: the width continuation of this image blurs it twice on the card "
+                                       f"( { extra / 2 ** 30 :.2f} GiB ), which the card has no room for besides the solve. Use the "
+                                       "CPU device ( LOOM_DEVICE=cpu ), or `continuation = 'auto'` / `'never'`" )
+        return False
+
     @staticmethod
     def _check_card_memory( n, settings, jitted = False, dim = 2 ):
         """THE CARD'S MEMORY, before the tree and the solve ( `CardMemory.check_card_memory` ): a `MemoryError` that says what
@@ -1374,12 +1616,16 @@ class SdotPlanNd( Displayable ):
         with the BSP tree and a box domain ( `PowerDiagram_Bsp._card_takes` ); anything else is refused here rather than solved
         on another path.
 
-        IN 3D ( `gpu/Cell3D.cuh`'s cells, the same solver ): a constant density, the step `trials` ( `limits` is refused in
-        `_build`, as on the CPU ), the multigrid's packets of 8 tree ranks ( `_CARD_MG_PACK` ); a mixed solve that the float
+        IN 3D ( `gpu/Cell3D.cuh`'s cells, the same solver ): a constant density, a tetrahedral `Mesh`, gaussians, an `Image` of
+        degree 0 to 3 ( `gpu/DensImage3D.cuh`: its pixels read in place, the width continuation of degree 0 blurred on the card when it
+        has room for two copies, `_card_image3_blur` ) or a `CodimMesh` ( `gpu/DensCodim3D.cuh` ), the step `optimal` by default
+        ( the search; `limits` is refused in `_build`, as on the CPU ), the multigrid's packets of 8 tree ranks ( `_CARD_MG_PACK` ),
+        the rings for the sweeps after the first one ( `Tuning( card_rings )`, `gpu/Rings3D.cuh` ); a mixed solve that the float
         kernel finished takes its moments in float.
 
-        The DENSITY ( `PowerDiagram_Bsp._card_solve_density`, `gpu/Density2D.cuh` ): a constant, an `Image` on a regular grid
-        ( a diagonal frame, uniform knots ), or a sum of isotropic gaussians -- integrated on the cells' edges ( Green on the
+        The DENSITY in 2D ( `PowerDiagram_Bsp._card_solve_density`, `gpu/Density2D.cuh` ): a constant, an `Image` on a regular grid
+        ( a diagonal frame, uniform knots; degree 0 to 3 ), a triangle `Mesh` ( degree 0 or 1 ), a `CodimMesh` of segments
+        ( `gpu/DensCodim2D.cuh` ) or a sum of isotropic gaussians -- integrated on the cells' edges ( Green on the
         rows of the image, the polar corners and `erf`s of the gaussians ), never by cutting the cells. The WIDTH CONTINUATION
         is the CPU's ( `sdotplan/Continuation.h`: the same options, stages and targets; the image blurred on the card by the
         same filter, the gaussians widened ).
@@ -1403,25 +1649,36 @@ class SdotPlanNd( Displayable ):
             reason = "the card's cells take a box domain, the BSP tree and no neighbour memory"
         else:
             dens = pd._card_solve_density()
-            if d == 3 and dens is not None and dens[ "kind" ] not in ( "const", "mesh", "gauss" ):
+            if getattr( self, "_radial", None ) is not None and dens is not None and ( d != 2 or dens[ "kind" ] != "const" ):
                 dens = None
+                reason = ( "with a radial integrand ( `radial_func` ), the card integrates a constant density in 2D ( the gaussian of "
+                           "each seed, `gpu/Cell2D.cuh::finish_radial` ) -- not an image, gaussians nor a mesh" )
             if self._sink is not None and dens is not None and ( d != 2 or dens[ "kind" ] not in ( "const", "mesh" ) ):
                 dens = None
                 reason = ( "with a sink ( partial transport ), the card integrates in the balls a constant density or a triangle "
-                           "`Mesh`, in 2D -- not an image nor gaussians" )
-            if pd._periodic is not None and dens is not None and dens[ "kind" ] != "const" and not pd._periodized:
-                dens = None                              # ( the card's images are not repeated by a group; gaussians and meshes
-                                                         # repeat themselves: `Distribution.periodized` )
+                           "`Mesh`, in 2D only -- in 3D, or with an image or gaussians, the CPU solves it" )
+            if pd._periodic is not None and dens is not None and dens[ "kind" ] != "const" and not pd._periodized and not dens.get( "periodized" ):
+                dens = None                              # ( gaussians and meshes repeat themselves: `Distribution.periodized`; an image
+                                                         # is repeated for the card by `PowerDiagram_Bsp._card_periodic_tiles` )
                 reason = ( "with a periodicity, the card integrates a constant density ( a box, a polytope, an image of equal "
-                           "values ), gaussians or a mesh -- its images are not repeated by the group" )
+                           "values ), gaussians, a mesh, or an image whose box the group translates along its axes ( one period "
+                           "per axis: the card repeats its pixels ) -- not this one" )
+            if dens is None and reason is None and type( pd.distribution ).__name__ == "CodimMesh":
+                reason = ( "the card integrates a `CodimMesh` ( segments in 2D, segments or triangles in 3D ) without a batch, its smoothed "
+                           "pieces in closed form ( not `quadrature = True` )" )
+            if dens is None and reason is None and pd._periodic is not None and type( pd.distribution ).__name__ == "Image":
+                reason = ( "with a periodicity, the card repeats an image only when the group translates its box along its axes, "
+                           "one period per axis ( a diagonal frame ) -- not this one" )
             if dens is None and reason is None:
                 reason = ( "the card integrates a constant density, an `Image` on a regular grid ( a diagonal frame, uniform knots, "
-                           "covering the box ), an `Image( degree = 1 )` covering the box, isotropic gaussians or a triangle `Mesh` in 2D -- not this distribution" if d == 2 else
-                           "in 3D the card integrates a constant density ( Lebesgue on the box, or an `Image` of equal values "
-                           "covering it ), isotropic gaussians or a tetrahedral `Mesh` -- not this distribution" )
+                           "covering the box ), an `Image` of degree 1 to 3 covering the box, isotropic gaussians, a triangle `Mesh` or a `CodimMesh` of segments in 2D -- not this distribution" if d == 2 else
+                           "in 3D the card integrates a constant density, an `Image` of degree 0 to 3 on a grid of diagonal frame "
+                           "covering the box, isotropic gaussians, a tetrahedral `Mesh` or a `CodimMesh` -- not this distribution" )
         if reason is not None:
             raise NotImplementedError( f"SdotPlanNd on a CUDA device: { reason }. Use the CPU device ( LOOM_DEVICE=cpu ) "
                                        "for this problem." )
+        if dens[ "kind" ] == "image3":
+            dens = dict( dens, blur = self._card_image3_blur( dens, settings, pd ) )
         n = int( pd.nb_points.value )
         # THE KERNEL'S FLOAT, chosen here: `fp64` / `fp32` one kernel; `auto` / `mixed` the float kernel, then the double one
         # from the iteration where a float step stagnates ( `Newton2D.cuh`: a cut decided in float on a degenerate cloud stops
@@ -1471,21 +1728,41 @@ class SdotPlanNd( Displayable ):
             raise ValueError( f"mg_precision: 'float' or 'double' ( got { mg_precision !r } )" )
         put( "mg_float", int( mg_precision == "float" ) )
         put( "mg_smoothed", -1 if getattr( tun, "mg_smoothed", None ) is None else tun.mg_smoothed )
+        # ( `gpu/Linear2D.cuh::LinOptions`: the classical coarsening, the centred cycle, the true residual's watch -- 0 their defaults )
+        for k in ( "mg_classical", "mg_center", "mg_watch" ):
+            v = getattr( tun, k, None )
+            put( k, 0 if v is None else ( 1 if v is True else -1 if v is False else v ) )
         # inexact Newton ( `sdotplan/NewtonRules.h::ForcingRule` ): the default in 2D, unless a fixed `linear_tol` was asked for
         forcing = getattr( tun, "linear_forcing", None )
         if forcing is None and tun.linear_tol:
             forcing = False
         put( "lin_forcing", 0.0 if forcing is None else -1.0 if not forcing else 0.1 if forcing is True else float( forcing ) )
+        # THE RINGS ( `gpu/Rings3D.cuh` ): 3D, a constant density, a box, no groups, no periodicity -- the sweeps after the first one
+        # cut from the accepted diagram's graph; elsewhere the card walks. 0 the walk, 1 the rings ( stopped when they fall back too
+        # often ), 2 the rings checked against the walk, 3 the rings never stopped
+        rings = getattr( tun, "card_rings", True )
+        if rings not in ( True, False, "check", "always" ):
+            raise ValueError( f"card_rings: True, False, 'check' or 'always' ( got { rings !r } )" )
+        put( "rings", { "check": 2, "always": 3 }.get( rings, int( rings ) if rings in ( True, False ) else 0 ) )
+        put( "rings_r2auto", int( bool( getattr( tun, "card_rings_r2auto", False ) ) ) )
+        # the CPU's surprise continuation, blurs only ( `Newton2D.cuh::run_surprised` ): OFF by default on the card -- without the CPU's
+        # ramps it loses ( lmo 2026-12-06, bumps3 1e6 fp64, continuation auto: 43 it / 160 s against 39 it / 136 s without );
+        # `Tuning( card_surprise = 0.5 )` turns it on
+        put( "surprise", float( getattr( tun, "card_surprise", None ) or 0.0 ) )
         put( "continuation", _CONTINUATION[ settings.continuation ] ); put( "conv_threshold", tun.conv_threshold )
         put( "conv_s0", tun.conv_start or 0.0 ); put( "conv_ratio", tun.conv_ratio ); put( "conv_min", tun.conv_min or 0.0 )
         put( "conv_possible", int( dens.get( "conv_possible", True ) ) ); put( "min_scale", dens.get( "min_scale", 0.0 ) )
         for name, v in zip( ( "img_x0", "img_y0", "img_hx", "img_hy", "img_nx", "img_ny" ), dens.get( "geom", [ 0.0 ] * 6 ) ):
             put( name, v )
         grouped = pd.group_rep.is_defined                # ( the tree of aggregates: no aggregation, `Newton2D.cuh` )
-        sunk = self._sink is not None                    # ( a sink: no aggregation on the card -- its twins go through the tree: `Newton2D.cuh` )
+        radial = getattr( self, "_radial", None )
+        # ( a sink: no aggregation on the card -- its twins go through the tree: `Newton2D.cuh`; a RADIAL integrand runs as a sink of
+        #   weight 0 there: the diagonal `m_i / 2 eps` is the sink's coupling, `Cell2D.cuh::finish_radial` )
+        sunk = self._sink is not None or radial is not None
         put( "agg_margin", 0.0 if grouped or sunk else self._agg_margin ); put( "agg_gap", self._agg_gap )
         put( "agg_nb_dups", 0 if grouped or sunk else self._agg_nb_dups )
-        put( "sink", int( sunk ) ); put( "sink_w", float( self._sink ) if sunk else 0.0 )
+        put( "sink", int( sunk ) ); put( "sink_w", float( self._sink ) if self._sink is not None else 0.0 )
+        put( "radial_eps", float( radial.eps ) if radial is not None else 0.0 )
         options = RealTensor[ Axis( ShapeVar( len( _CARD_OPTIONS ) ), name = "num_card_opt" ) ]( np.asarray( opts, dtype = np.float64 ) )
 
         weights = RealTensor[ pd.num_point ]()
@@ -1498,12 +1775,13 @@ class SdotPlanNd( Displayable ):
         w0 = RealTensor[ pd.num_point ]( pd.weights.raw )
         work = _CardSolveWork()
         pd_expr, pd_kwargs, pd_produced = pd._solver_weights_call()
-        limits = f"{ int( pd.card_max_vertices ) }, { overflow_warps }"
+        limits = "SI( args.inputs.max_vertices ), SI( args.inputs.overflow_warps )"     # ( attributes of the call: one kernel for every n )
 
         # the density: its tensors, and how the handler hands them over ( `DensityHost2D.cuh` )
         dens_expr, dens_args = card_density_call( dens, d )
         name = { "const": "sdotplan_solve_card_2d", "image": "sdotplan_solve_card_2d_image",
-                 "image1": "sdotplan_solve_card_2d_image1", "mesh": f"sdotplan_solve_card_{ d }d_mesh",
+                 "image3": "sdotplan_solve_card_3d_image", "image3p1": "sdotplan_solve_card_3d_image1", "image3p2": "sdotplan_solve_card_3d_image2", "image3p3": "sdotplan_solve_card_3d_image3",
+                 "image1": "sdotplan_solve_card_2d_image1", "mesh": f"sdotplan_solve_card_{ d }d_mesh", "codim": "sdotplan_solve_card_2d_codim", "codim3": "sdotplan_solve_card_3d_codim",
                  "gauss": f"sdotplan_solve_card_{ d }d_gauss" }[ dens[ "kind" ] ]
 
         # GROUPS: the virtual weights of the tree come out too
@@ -1513,20 +1791,37 @@ class SdotPlanNd( Displayable ):
             group_outs = ", args.outputs.group_vweights_out, args.outputs.group_agg_vweights_out"
             group_kwargs = dict( group_vweights_out = loom.out( groups_produced[ 0 ] ), group_agg_vweights_out = loom.out( groups_produced[ 1 ] ) )
 
-        loom.ffi_call(
-            name,
-            FfiCode.inline(
+        # the handler is LIGHT ( a few seconds of nvcc ): it turns the call's arguments into `CardSolveArgs` and calls the solve, compiled
+        # in a heavy unit of its own once per dimension, density and precision ( `_card_solve_unit`, `gpu/CardSolveArgs.h` )
+        # ( `SDOT_CARD_SOLVE_UNIT=0`: the solve instantiated in the call's own unit, as before -- to compare, a unit per call )
+        if os.environ.get( "SDOT_CARD_SOLVE_UNIT", "1" ) != "0":
+            unit, sym, light_dens = _card_solve_unit( d, dens[ "kind" ], variant, dens_expr, dens_args )
+            code = FfiCode.inline(
+                f"auto a = sdot::gpu2d::card_solve_args<{ d }>( args.inputs.power_diagram, args.inputs.nu, args.inputs.w0, args.inputs.dups, args.inputs.options, "
+                "args.outputs.weights, args.outputs.history, args.outputs.stats, args.outputs.cell_masses, args.outputs.barycenters, "
+                "args.outputs.cost, args.outputs.clusters, args.outputs.sorted_weights_out, args.outputs.node_wa_out, args.outputs.node_wb_out, args.outputs.work, "
+                f"args.errors, args.allocator, { limits }{ group_outs.replace( 'sdot::gpu2d::NoOut{}', '0' ) } );\n"
+                f"    { light_dens }\n"
+                f"    sdot::gpu2d::{ sym }( queue, a, dn );",
+                sources = [ unit ], externals = [ "eigen" ], allocator = True )
+        else:
+            code = FfiCode.inline(
                 f"sdot::gpu2d::solve<{ variant }>( queue, args.inputs.power_diagram, args.inputs.nu, args.inputs.w0, args.inputs.dups, args.inputs.options, "
                 "args.outputs.weights, args.outputs.history, args.outputs.stats, args.outputs.cell_masses, args.outputs.barycenters, "
                 "args.outputs.cost, args.outputs.clusters, args.outputs.sorted_weights_out, args.outputs.node_wa_out, args.outputs.node_wb_out, args.outputs.work, "
                 f"args.errors, args.allocator, { dens_expr }, { limits }{ group_outs } );",
-                includes = [ "sdot/gpu/Newton2D.cuh" ], sources = [ "sdot/sdotplan/Linear.cpp" ], externals = [ "eigen" ], allocator = True ),
+                includes = [ "sdot/gpu/Newton2D.cuh" ], sources = [ "sdot/sdotplan/Linear.cpp" ], externals = [ "eigen" ], allocator = True )
+        loom.ffi_call(
+            name,
+            code,
             failures = pd._card_failures(),
             power_diagram = pd,
             nu = self._masses,
             w0 = w0,
             dups = self._agg_dups,
             options = options,
+            max_vertices = int( pd.card_max_vertices ),
+            overflow_warps = int( overflow_warps ),
             **dens_args,
             weights = loom.out( weights ),
             history = loom.out( history, writes = ( [ "rows", "nb_steps", "weights" ] if settings.keep_weights
@@ -1588,6 +1883,9 @@ class SdotPlanNd( Displayable ):
             self.stats[ "duplicates" ] = self._dup_note
             self.stats[ "warm_start" ] = self._warm_start
             return
+        # ( ONE read to the host: a JAX array of the card read item by item is a device op and a sync each -- 15 ms per solve on lmo )
+        from loom.tensor.host import to_host
+        st = np.asarray( to_host( st ), dtype = np.float64 ).reshape( -1 )
         self.stats = { name: float( st[ k ] ) for k, name in enumerate( _STATS ) }
         self.stats[ "status" ] = _STATUS.get( int( self.stats[ "status" ] ), "?" )
         self.stats[ "it_switch" ] = int( self.stats[ "it_switch" ] )
@@ -1617,7 +1915,8 @@ class SdotPlanNd( Displayable ):
             self.history = None                      # under a trace: not read ( it would be a host read of a tracer )
             return
         nb_steps = int( history.nb_steps.value )
-        rows = history.rows.raw[ :nb_steps ]
+        from loom.tensor.host import to_host     # ( one read to the host, as `_read_stats` )
+        rows = np.asarray( to_host( history.rows.raw ), dtype = np.float64 )[ :nb_steps ]
         self.history = []
         for s in range( nb_steps ):
             entry = { name: float( rows[ s, k ] ) for k, name in enumerate( _HISTORY ) }
@@ -1831,10 +2130,10 @@ class SdotPlanNd( Displayable ):
 
         def diagram( x, ts ):
             gx = g.with_virtual_weights( *ts.virtual_weights( x ) )
-            return PowerDiagram( pos_raw, W, distribution = self.problem.target, kernel_dtype = settings.kernel_dtype, memory = 0,
+            return PowerDiagram( pos_raw, W, distribution = self.problem.target, kernel_dtype = _after_kernel( settings ), memory = 0,
                                  sink_weight = self._sink, radial_func = getattr( self, "_radial", None ), groups = gx ), gx
 
-        pd = PowerDiagram( pos_raw, W, distribution = self.problem.target, kernel_dtype = settings.kernel_dtype, memory = 0,
+        pd = PowerDiagram( pos_raw, W, distribution = self.problem.target, kernel_dtype = _after_kernel( settings ), memory = 0,
                            sink_weight = self._sink, radial_func = getattr( self, "_radial", None ), groups = g )
         counts, ids, vals = pd.hessian_rows( items = members )
         ts = grp.TreeSystem( g, members, counts, ids, vals )
@@ -1873,8 +2172,9 @@ class SdotPlanNd( Displayable ):
         self.weights = RealTensor[ ax ]( ts.weights( x ) )
         self.cell_masses = RealTensor[ ax ]( m )
         d = int( pd.dim_count )
-        mass = grp._host( pd.moment( d + 1 ).raw ).reshape( -1 )
-        first = np.stack( [ grp._host( pd.moment( c ).raw ).reshape( -1 ) for c in range( d ) ], axis = 1 )
+        mom = pd.moments_of( [ *range( d ), d + 1 ] )
+        mass = grp._host( mom[ d ].raw ).reshape( -1 )
+        first = np.stack( [ grp._host( mom[ c ].raw ).reshape( -1 ) for c in range( d ) ], axis = 1 )
         bar = np.where( mass[ :, None ] > 0, first / np.where( mass > 0, mass, 1.0 )[ :, None ], P )
         self.barycenters = RealTensor[ ax, self._pd.dim ]( bar )
         self.stats[ "residual_full" ] = float( np.abs( m - nu ).max() )
@@ -1948,7 +2248,7 @@ class SdotPlanNd( Displayable ):
         src, dst = problem.source, problem.target
         fit = self._weights_fit
         ax = self._pd.num_point
-        kd = settings.kernel_dtype
+        kd = _after_kernel( settings )
         per = _periodicity_of( problem )
         sk = self._sink
         rf = getattr( self, "_radial", None )
@@ -1987,15 +2287,31 @@ class SdotPlanNd( Displayable ):
             acc = AaBsp( frozen_pos, fit_w ) if on_card and per is None and builds_on_card( frozen_pos ) else None
             frozen = PowerDiagram( frozen_pos, fit_w, accelerator = acc, distribution = self.problem.target, kernel_dtype = kd, memory = 0,
                                    periodicity = per, sink_weight = sk, radial_func = rf )
-        # ( on a card, a tree for the live diagrams too: under a trace, without one they would be the plain O( n^2 ) diagram )
+        # A TREE for the live diagrams too: their seeds are traced, and without one they would be the plain O( n^2 ) diagram
+        # ( `diagram_class_for`: 14 s for the gradient of the cost at 1e5 seeds on the Mac, 0.4 s with it ). On a card, the card
+        # builds it from the live positions; on the CPU, from the frozen ones ( the same values ) when they are readable, EVALUATED
+        # here ( `concrete_eval` ) -- under a `jit` they are not, and the diagrams stay plain. Not with a periodicity ( the tree
+        # of a periodic diagram is that of its folded seeds )
         from .AaBsp import AaBsp, builds_on_card
         live_tree = on_card and per is None and builds_on_card( live_pos )
+        host_pos = None
+        if not on_card and per is None and not loom.is_traced( frozen_pos ):
+            from loom.tensor.host import to_host
+            host_pos = np.asarray( to_host( frozen_pos ), dtype = np.float64 )
+
+        def live_accelerator( w ):
+            if live_tree:
+                return AaBsp( live_pos, w )
+            if host_pos is None:
+                return None
+            with loom.concrete_eval():
+                return AaBsp( host_pos )
         nu = RealTensor[ axc ]( nu_raw )
         if layout is None and not _traced( src.positions ) and not _traced( problem.target ):
             # only the masses are live: the measures are a constant, the solver's ( their sweep would add nothing to the derivative )
             m = RealTensor[ axc ]( self.cell_masses.raw )
         else:
-            live = PowerDiagram( live_pos, fit_w, accelerator = AaBsp( live_pos, fit_w ) if live_tree else None, distribution = dst,
+            live = PowerDiagram( live_pos, fit_w, accelerator = live_accelerator( fit_w ), distribution = dst,
                                  kernel_dtype = kd, memory = 0, periodicity = per, sink_weight = sk, radial_func = rf )
             m = RealTensor[ axc ]( live.measures.raw )
         # ( partial: no rescaling -- the sink takes the rest of the density; radial: the masses are not a partition )
@@ -2007,15 +2323,16 @@ class SdotPlanNd( Displayable ):
 
         def outputs():
             """the other outputs, on the live diagram at the live weights ( `_defer`: computed when one of them is read )"""
-            at = PowerDiagram( live_pos, weights.raw, accelerator = AaBsp( live_pos, weights.raw ) if live_tree else None, distribution = dst,
+            at = PowerDiagram( live_pos, weights.raw, accelerator = live_accelerator( weights.raw ), distribution = dst,
                                kernel_dtype = kd, memory = 0, periodicity = per, sink_weight = sk, radial_func = rf )
             m = RealTensor[ axc ]( at.measures.raw )
 
             # the moments at the live weights: `first_c`, `second`, and the mass by the SAME quadrature
             d = int( at.dim_count )
-            first = [ RealTensor[ axc ]( at.moment( c ).raw ) for c in range( d ) ]
-            second = RealTensor[ axc ]( at.moment( d ).raw )
-            mass = RealTensor[ axc ]( at.moment( d + 1 ).raw )
+            mom = at.moments_of( range( d + 2 ) )        # ( one call, forward and backward: `PowerDiagram.moments_of` )
+            first = [ RealTensor[ axc ]( mom[ c ].raw ) for c in range( d ) ]
+            second = RealTensor[ axc ]( mom[ d ].raw )
+            mass = RealTensor[ axc ]( mom[ d + 1 ].raw )
             # the moments are those of the cells around the FOLDED seeds ( periodicity ): the cost reads the same positions
             folded = live_pos if per is None else at._periodic.fold( live_pos, at._periodic.together )[ 0 ]
             pos = [ RealTensor[ axc ]( folded[ :, c ] ) for c in range( d ) ]
@@ -2098,7 +2415,7 @@ class SdotPlanNd( Displayable ):
         g = self._groups
         gpd = self._group_pd
         ax = self._pd.num_point
-        kd = settings.kernel_dtype
+        kd = _after_kernel( settings )
         sk = self._sink
         rf = getattr( self, "_radial", None )
         n = len( g.parent )
@@ -2148,8 +2465,9 @@ class SdotPlanNd( Displayable ):
             at = grouped( x1 )
             m = RealTensor[ ax ]( at.measures.raw )
             d = int( at.dim_count )
-            first = [ RealTensor[ ax ]( at.moment( c ).raw ) for c in range( d ) ]
-            mass = RealTensor[ ax ]( at.moment( d + 1 ).raw )
+            mom = at.moments_of( [ *range( d ), d + 1 ] )
+            first = [ RealTensor[ ax ]( mom[ c ].raw ) for c in range( d ) ]
+            mass = RealTensor[ ax ]( mom[ d ].raw )
             pos = [ RealTensor[ ax ]( live_pos[ :, c ] ) for c in range( d ) ]
 
             # THE COST, as the sites' dual functional at the mean `p_s` of their members' positions ( weighted by the masses: the
@@ -2175,9 +2493,10 @@ class SdotPlanNd( Displayable ):
                 _, gs = g.with_virtual_weights( sv1, av1 ).sites()
             sd = PowerDiagram( p_site, W1[ keep ], accelerator = tree( keep ), distribution = dst, kernel_dtype = kd, memory = 0, sink_weight = sk, radial_func = rf, groups = gs )
             ms = RealTensor[ axs ]( sd.measures.raw )
-            fs = [ RealTensor[ axs ]( sd.moment( c ).raw ) for c in range( d ) ]
-            ss = RealTensor[ axs ]( sd.moment( d ).raw )
-            qs = RealTensor[ axs ]( sd.moment( d + 1 ).raw )
+            ms_ = sd.moments_of( range( d + 2 ) )
+            fs = [ RealTensor[ axs ]( ms_[ c ].raw ) for c in range( d ) ]
+            ss = RealTensor[ axs ]( ms_[ d ].raw )
+            qs = RealTensor[ axs ]( ms_[ d + 1 ].raw )
             ps = [ RealTensor[ axs ]( p_site[ :, c ] ) for c in range( d ) ]
             nus = RealTensor[ axs ]( nu_s )
             nus_eff = nus if sk is not None or rf is not None else nus * ( ms.sum() / nus.sum() )

@@ -12,12 +12,17 @@ class CodimMesh( Distribution ):
     fewer than `d + 1` nodes per simplex gives one ). `values` is `rho` at the nodes of M ( P1, ones by default ): the measure is
     `rho` times the length ( area ) on M, and its cells are integrated exactly ( `CodimMeasureDensity` ).
 
-    THE WIDTH CONTINUATION of the solver goes through smoothed densities, `rho exp( -d^2 / s^2 )`, `d` the distance to M and `rho` its
-    value at the closest point of M, integrated in closed form on the ENVELOPE of M ( `sdot.envelope`: the generalized Voronoi
-    diagram of its elements, simplices where `d` and `rho` are affine, in the box of M widened by `margin` times its diagonal ), from
-    wide down to `width`, and then the measure itself ( `sdotplan/convolved/CodimMesh.h` ). Default `width`: `DEFAULT_WIDTH` times
-    the diagonal of M. `smoothed = True` gives the smoothed density at `width` instead of the measure ( a check, or a
-    density of its own ).
+    THE CONTINUATION of the solver ( when a start leaves cells without mass on M ) goes through smoothed densities,
+    `rho exp( -d^2 / s^2 ) / ( sqrt( pi ) s )^k` ( `k` the codimension: every stage has the mass of the measure ), `d` the distance
+    to M and `rho` its value at the closest point of M, integrated in closed form on the ENVELOPE of M ( `sdot.envelope`: the
+    generalized Voronoi diagram of its elements, simplices where `d` and `rho` are affine, in the box of M widened by `margin`
+    times its diagonal ), from wide down to `width`, and then the measure itself ( `sdotplan/convolved/CodimMesh.h` ).
+    `continuation = "blend"` ( the default ) adds to each stage a constant background on the box of the envelope, `2 T0 s / diag`
+    of the mass: the smoothed stages are optimal in LAYERS of cells along M down to widths of the order of `nu^2 / d` ( `nu` the
+    length of M per seed, `d` their distance to M ), and the background keeps the cells of the outer layers alive while the
+    widths go down there; `"smoothed"` has none. Default `width`: `DEFAULT_WIDTH` times the diagonal of M ( `1e-12` with the
+    blend: the descent stops as soon as the measure takes the weights, `1e-5` without ). `smoothed = True` gives the smoothed
+    density at `width` instead of the measure ( a check, or a density of its own ).
 
     `alpha`: the widest angle of the fans of the envelope, in degrees ( `d` is over-estimated by at most `1 / cos( alpha / 2 )`
     around the nodes, and the edges in 3D ). `quadrature = True` integrates the smoothed pieces by `PointwiseDensity` ( a check ).
@@ -27,7 +32,7 @@ class CodimMesh( Distribution ):
     The envelope is stored as a soup: every simplex has its own corners ( `nodes` = the corners, `simplices` their indices ),
     `values` is `w rho` and `dists` `d` at the corners ( `w` the weight of the fans around lines in 3D ). The rest is as `Mesh`:
     the gradients of the barycentric coordinates, the hierarchy of boxes. M itself is `m_nodes`, `m_simplices`, `m_rho`, with its
-    own hierarchy. `params = [ width, quadrature, smoothed ]`.
+    own hierarchy. `params = [ width, quadrature, smoothed, blend ]`.
     """
 
     nb_nodes         : ShapeVar
@@ -62,7 +67,7 @@ class CodimMesh( Distribution ):
     bvh_lo           : RealTensor[ "num_bnode", "dim" ]
     bvh_hi           : RealTensor[ "num_bnode", "dim" ]
     bvh_links        : IntTensor[ "num_bnode", "num_link", dict( size = 32 ) ]
-    params           : RealTensor[ "num_param" ]                             # width, quadrature, smoothed
+    params           : RealTensor[ "num_param" ]                             # width, quadrature, smoothed, blend
     m_nodes          : RealTensor[ "num_mnode", "dim" ]
     m_rho            : RealTensor[ "num_mnode" ]
     m_simplices      : IntTensor[ "num_melem", "num_mvert", dict( size = 32 ) ]
@@ -75,11 +80,12 @@ class CodimMesh( Distribution ):
     cuts_pieces = True
 
     #: the default `width`, times the diagonal of M: the last smoothed stage must be thin enough for every cell to cross M, the
-    #: measure has no mass elsewhere ( at `1e-3`, cells of the smoothed solution still lie in layers along M without crossing it )
-    DEFAULT_WIDTH = 1e-5
+    #: measure has no mass elsewhere ( cells of the smoothed solution lie in layers along M down to widths of about `nu^2 / d` --
+    #: `1e-9` for 1e5 seeds around a circle ). The blend descends adaptively and stops at the first width the measure takes
+    DEFAULT_WIDTH = { "blend": 1e-12, "smoothed": 1e-5 }
 
     def __init__( self, nodes, simplices, values = None, width = None, target_mass = 1.0, alpha = 15.0, margin = 0.25,
-                  quadrature = False, smoothed = False, **kwargs ):
+                  quadrature = False, smoothed = False, continuation = "blend", **kwargs ):
         """see the class docstring. The other keyword arguments are for the copies ( the envelope already built )"""
         if "grads" in kwargs:
             self._box = kwargs.pop( "box" )
@@ -96,7 +102,7 @@ class CodimMesh( Distribution ):
         rho = numpy.ones( len( nd ) ) if values is None else numpy.asarray( values, dtype = float )
         a, b = nd.min( 0 ), nd.max( 0 )
         if width is None:
-            width = self.DEFAULT_WIDTH * float( numpy.linalg.norm( b - a ) )
+            width = self.DEFAULT_WIDTH.get( continuation, 1e-5 ) * float( numpy.linalg.norm( b - a ) )
         m = margin * numpy.linalg.norm( b - a )
         lo, hi = a - m, b + m
         env = envelope( nd, sx, rho, lo = lo, hi = hi, alpha = alpha )
@@ -118,9 +124,16 @@ class CodimMesh( Distribution ):
         self._m_box = ( a, b )
         self.__base_init__( nodes = P.reshape( -1, d ), simplices = numpy.arange( P.shape[ 0 ] * ( d + 1 ), dtype = numpy.int32 ).reshape( -1, d + 1 ),
                             values = cv, dists = dv, grads = G, bvh_lo = bvh_lo, bvh_hi = bvh_hi, bvh_links = links.astype( numpy.int32 ),
-                            params = numpy.array( [ float( width ), float( bool( quadrature ) ), float( bool( smoothed ) ) ] ),
+                            params = numpy.array( [ float( width ), float( bool( quadrature ) ), float( bool( smoothed ) ), self._blend_flag( continuation ) ] ),
                             m_nodes = nd, m_rho = rho, m_simplices = sx[ mperm ].astype( numpy.int32 ), m_bvh_lo = m_lo, m_bvh_hi = m_hi,
                             m_bvh_links = m_links.astype( numpy.int32 ), target_mass = target_mass )
+
+    @staticmethod
+    def _blend_flag( continuation ):
+        modes = { "smoothed": 0.0, "blend": 1.0 }
+        if continuation not in modes:
+            raise ValueError( f"CodimMesh: `continuation` is one of { list( modes ) } ( got { continuation !r} )" )
+        return modes[ continuation ]
 
     def _copy( self, values = None, m_rho = None, params = None, current_mass = None ):
         return CodimMesh(
@@ -135,6 +148,11 @@ class CodimMesh( Distribution ):
     @property
     def width( self ):
         return float( numpy.asarray( self.params )[ 0 ] )
+
+    @property
+    def continuation( self ):
+        p = numpy.asarray( self.params )
+        return "blend" if len( p ) > 3 and p[ 3 ] != 0 else "smoothed"
 
     @property
     def smoothed( self ):
@@ -192,17 +210,19 @@ class CodimMesh( Distribution ):
         num_corner = Axis( ShapeVar( d + 1 ), name = "num_corner" )
         dim = Axis( ShapeVar( d ), name = "dim" )
         out = RealTensor[ num_elem ]()
-        loom.ffi_call(
-            "codim_mesh_integrals",
-            FfiCode.inline( f"sdot::codim::element_integrals<{ d }>( queue, args.inputs.pts, args.inputs.dists, args.inputs.rhos, args.inputs.params, args.outputs.out );",
-                            includes = [ "sdot/integration/CodimMeshIntegrals.h" ] ),
-            pts = RealTensor[ num_elem, num_corner, dim ]( P ),
-            dists = RealTensor[ num_elem, num_corner ]( numpy.ascontiguousarray( self.dists, dtype = float ) ),
-            rhos = RealTensor[ num_elem, num_corner ]( numpy.ascontiguousarray( self.values, dtype = float ) ),
-            params = RealTensor[ Axis( ShapeVar( len( numpy.asarray( self.params ) ) ), name = "num_param" ) ]( numpy.asarray( self.params, dtype = float ) ),
-            out = loom.out( out ),
-            has_dynamic_capacity = False,
-        )
+        from ..envelope import on_host
+        with on_host():
+            loom.ffi_call(
+                "codim_mesh_integrals",
+                FfiCode.inline( f"sdot::codim::element_integrals<{ d }>( queue, args.inputs.pts, args.inputs.dists, args.inputs.rhos, args.inputs.params, args.outputs.out );",
+                                includes = [ "sdot/integration/CodimMeshIntegrals.h" ] ),
+                pts = RealTensor[ num_elem, num_corner, dim ]( P ),
+                dists = RealTensor[ num_elem, num_corner ]( numpy.ascontiguousarray( self.dists, dtype = float ) ),
+                rhos = RealTensor[ num_elem, num_corner ]( numpy.ascontiguousarray( self.values, dtype = float ) ),
+                params = RealTensor[ Axis( ShapeVar( len( numpy.asarray( self.params ) ) ), name = "num_param" ) ]( numpy.asarray( self.params, dtype = float ) ),
+                out = loom.out( out ),
+                has_dynamic_capacity = False,
+            )
         return numpy.asarray( out ).reshape( -1 )
 
     def _update_current_mass( self ):

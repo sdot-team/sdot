@@ -201,12 +201,16 @@ HD decltype( auto ) cell_dist( const PD &pd, SI k, const auto &dist ) {
         // as for the ball of a sink: the radial factor goes UNDER the moment
         if constexpr ( requires { DECAYED_TYPE_OF( dist )::moment_order; } )
             return moment_dist<DECAYED_TYPE_OF( dist )::moment_order>( integration::radial_exp( dist.dist, pd.point( k ), pd.weight( k ), pd.radial() ) );
+        else if constexpr ( requires { DECAYED_TYPE_OF( dist )::moment_at_run_time; } )
+            return moment_dist_rt( integration::radial_exp( dist.dist, pd.point( k ), pd.weight( k ), pd.radial() ), dist.k );
         else
             return integration::radial_exp( dist, pd.point( k ), pd.weight( k ), pd.radial() );
     } else if constexpr ( has_sink<PD>() ) {
         // a moment of the density integrates its polynomial INSIDE the ball: the ball goes under it
         if constexpr ( requires { DECAYED_TYPE_OF( dist )::moment_order; } )
             return moment_dist<DECAYED_TYPE_OF( dist )::moment_order>( integration::in_ball( dist.dist, pd.point( k ), pd.weight( k ) - pd.sink() ) );
+        else if constexpr ( requires { DECAYED_TYPE_OF( dist )::moment_at_run_time; } )
+            return moment_dist_rt( integration::in_ball( dist.dist, pd.point( k ), pd.weight( k ) - pd.sink() ), dist.k );
         else
             return integration::in_ball( dist, pd.point( k ), pd.weight( k ) - pd.sink() );
     } else
@@ -244,6 +248,9 @@ HD bool integrate_into( auto &&res, const Local &cell, Local &piece, const auto 
                 sum = std::numeric_limits<TF>::max();
                 return;
             }
+            if constexpr ( requires { dens.integrate_piece( pc, sum ); } )   // ( a density that integrates a whole piece itself: `SlicedGaussians4` )
+                if ( dens.integrate_piece( pc, sum ) )
+                    return;
             pc.for_each_simplex( [&]( const auto &chain ) {
                 sum += dens.integrate_over_simplex( simplex_points<TF,D>( pc, chain ) );
             } );
@@ -291,6 +298,9 @@ HD bool integrate_moments_into( auto &&mass, auto &&first, auto &&second, const 
             return;
         }
         if constexpr ( ! DECAYED_TYPE_OF( dens )::is_constant ) {
+            if constexpr ( requires { dens.integrate_moments_piece( pc, m, mx, m2 ); } )   // ( as `integrate_into` )
+                if ( dens.integrate_moments_piece( pc, m, mx, m2 ) )
+                    return;
             pc.for_each_simplex( [&]( const auto &chain ) {
                 dens.integrate_moments_over_simplex( simplex_points<TF,D>( pc, chain ), m, mx, m2 );
             } );

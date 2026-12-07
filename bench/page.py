@@ -1,28 +1,33 @@
 """THE BENCHMARKS OF THE DOCUMENTATION ( `docs/guide/performance.md` ), on any machine errand reaches.
 
-    cd ~/Projects                                          # the errand root
-    python sdot-ffi/bench/page.py lmo-numpy lmo-jax        # the CPU suite in lmo-numpy, the GPU one in lmo-jax
-    python sdot-ffi/bench/page.py jz-h100-jax              # both suites in one environment ( the CPU one with --device=cpu )
-    python sdot-ffi/bench/page.py n22-jax --name n22-a6000 # one more machine
-    python sdot-ffi/bench/page.py lmo-numpy --only diagram,cgal --quick   # a smoke run of two jobs
-    python sdot-ffi/bench/page.py xyz-numpy --threads=1,8,-1             # 1, 8 threads and all the cores ( one more column each )
-    python sdot-ffi/bench/page.py --collect lmo-numpy lmo-jax             # rewrite the results file only
+    cd ~/Projects                                           # the errand root ( where the environments are declared )
+    python3 sdot-ffi/bench/page.py lmo-numpy lmo-jax        # the CPU suite in lmo-numpy, the GPU one in lmo-jax
+    python3 sdot-ffi/bench/page.py n22-jax --name n22-a6000 # both suites in one environment ( the CPU one with --device=cpu )
+    python3 sdot-ffi/bench/page.py lmo-numpy --only diagram,cgal --quick   # a smoke run of two jobs
+    python3 sdot-ffi/bench/page.py xyz-numpy --threads=1,8,-1             # 1, 8 threads and all the cores ( one more column each )
+    python3 sdot-ffi/bench/page.py --collect lmo-numpy lmo-jax             # rewrite the results file only
 
-    # a cluster ( Jean Zay ): page.py itself in one watched job, whose errand calls run in it directly
-    errand run --env jz-h100-img --time 10:00:00 --pull runs/sdot-page --pull sdot-ffi/docs/guide/bench/jz-h100.json \
-        python sdot-ffi/bench/page.py jz-h100-img --name jz-h100 --threads=1,8,-1 --no-queue
+    # a cluster ( Jean Zay ): the same, from here; each job is one errand run there, in an allocation of its own
+    python3 sdot-ffi/bench/page.py jz-h100-img --name jz-h100 --threads=1,8,-1 --time 2:00:00
+
+page.py launches and waits: it computes nothing itself, and needs nothing but Python's standard library and `errand` on
+the PATH ( launch it from a terminal that stays open, or `caffeinate -i` on the Mac: a job whose connection is lost goes on
+over there, `errand attach ID` brings it back, and `--collect` then reads it ).
 
 The CPU kernels are compiled for the machine ( `--kernels=compile` ), not served from the catalogue. An environment can
 run the `cpu` jobs ( any: they get `--device=cpu`, so an environment with a card computes them on the CPU ) and, when its
 driver runs on the card ( jax with `cuda` ), the `gpu` ones; each kind runs in the FIRST environment listed that can run
-it, so one environment with a card runs everything. `--kind` keeps one kind only. Every job is one `errand run` of a bench of this directory, with
-`-x` ( the machine to itself; `--no-queue` to skip the wait ), its runs recorded under
-`runs/sdot-page/<env>/<stamp>/<job>/`.
+it, so one environment with a card runs everything. `--kind` keeps one kind only. Every job is one
+`errand run -o -x --grid=, -n sdot-page:<stamp>:<job> bench_*.py::* ...` ( `-x`: the machine to itself, waiting its turn ),
+its runs recorded by errand under `errand-outputs/runs/sdot-ffi/bench/bench_*.py/<entry>/`, the label ( `--quick`:
+`sdot-page-quick:...` ) saying which batch and which job each run belongs to.
 
 The results land in `docs/guide/bench/<name>.json` ( `<name>`: `--name`, by default the prefix of the first environment,
 `lmo` for `lmo-numpy` ), which the page reads. Rows of an environment replace the rows of the same environment already in
 the file, so the CPU and the GPU suites of one machine can run at different times; within an environment, each job comes
-from the last batch that ran it, so `--only` reruns a few jobs without losing the others.
+from the last batch that ran it, so `--only` reruns a few jobs without losing the others. ( The records of before errand's
+Go rewrite, `runs/sdot-page/`, are in `~/Projects/archives/runs/sdot-page`; the files of `docs/guide/bench/` made from them
+keep their rows until a batch of the same environment replaces them. )
 
 `--quick`: small sizes and one repetition, to check that everything runs ( the file is written to `<name>-quick.json`,
 which the page ignores ). `--full`: also the long rows ( 6D, 1e7 on the card ).
@@ -35,18 +40,21 @@ program that cannot be built makes its rows failed, and the page shows a dash.
 
 1. A `Machine( ... )` line in `errand-envs.py` ( its prefix, say `xyz`, names the environments `xyz-numpy`, `xyz-jax` ),
    then `errand setup --env xyz-numpy` ( or `xyz-jax` alone for a card: it runs both suites ).
-2. `python sdot-ffi/bench/page.py xyz-numpy --quick`: every job, small, in a few minutes ( `docs/guide/bench/xyz-quick.json` ).
-3. `python sdot-ffi/bench/page.py xyz-numpy xyz-jax`: the page's numbers, `docs/guide/bench/xyz.json`. The page shows every
+2. `python3 sdot-ffi/bench/page.py xyz-numpy --quick`: every job, small, in a few minutes ( `docs/guide/bench/xyz-quick.json` ).
+3. `python3 sdot-ffi/bench/page.py xyz-numpy xyz-jax`: the page's numbers, `docs/guide/bench/xyz.json`. The page shows every
    machine of `docs/guide/bench/` ( `bench.data.js` ), side by side.
 
-The clouds of the lines / planes cases are files ( `bench/cases/`, not in git, copied by errand's rsync with the rest of the
-tree ): `cases.py` says where else they are looked for.
+The clouds of the lines / planes cases are files ( `bench/cases/`, not in git, copied by errand with the rest of the tree
+): `cases.py` says where else they are looked for.
 """
 
 import argparse
+import ast
 import datetime
+import functools
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -175,22 +183,38 @@ KEEP = { "n", "dim", "threads", "kernel", "output", "status", "converged", "iter
          "exact_path", "rounds", "mass_error" }
 
 
-def errand_root():
-    d = Path.cwd().resolve()
-    for p in ( d, *d.parents ):
-        if any( p.glob( "errand-*.py" ) ):
-            return p
-    sys.exit( "page.py: run it from inside an errand project ( no errand-*.py above the current directory )" )
+def errand( *args ):
+    """the errand of this run when page.py runs in one, else the one on the PATH"""
+    exe = os.environ.get( "ERRAND" ) or shutil.which( "errand" )
+    if not exe:
+        sys.exit( "page.py: no `errand` on the PATH" )
+    return [ exe, *args ]
 
 
-def env_kinds( root, name ):
+def project():
+    """what errand reads of the project the current directory is in: its root, its settings, its environments"""
+    r = subprocess.run( errand( "envs", "--json" ), capture_output = True, text = True )
+    if r.returncode:
+        sys.exit( f"page.py: `errand envs --json` failed ( { r.stderr.strip() } )" )
+    proj = json.loads( r.stdout )
+    root = Path( proj[ "root" ] )
+    if not proj.get( "envs" ) or HERE != root and root not in HERE.parents:
+        sys.exit( f"page.py: run it from the errand project that declares the environments and holds { HERE } ( cd ~/Projects ); "
+                  f"errand found { root } here" )
+    return proj
+
+
+def env_kinds( proj, name ):
     """the kinds of jobs the environment can run: `cpu` always ( `--device=cpu` ), `gpu` too when its driver runs on the card"""
-    from errand import config
-    config.load( root )
-    if name not in config.envs:
-        sys.exit( f"page.py: no errand environment { name !r } ( { ', '.join( sorted( config.envs ) ) } )" )
-    tags = config.envs[ name ].tags
+    if name not in proj[ "envs" ]:
+        sys.exit( f"page.py: no errand environment { name !r } ( { ', '.join( sorted( proj[ 'envs' ] ) ) } )" )
+    tags = proj[ "envs" ][ name ].get( "tags" ) or { }
     return ( "cpu", "gpu" ) if tags.get( "cuda" ) and tags.get( "driver" ) in ( "jax", "torch", "cupy" ) else ( "cpu", )
+
+
+def label( quick, stamp, job ):
+    """the name of a job's runs in errand: which batch, which job ( what `collect` reads back )"""
+    return f"{ 'sdot-page-quick' if quick else 'sdot-page' }:{ stamp }:{ job }"
 
 
 def with_quick( run, bench, quick ):
@@ -223,11 +247,12 @@ def split_process_wide( flags ):
 def run_jobs( root, env, kinds, jobs, stamp, args ):
     rel = os.path.relpath( HERE, root )
     with_threads = lambda r: r.replace( "{T}", args.threads )
-    queue = [ "--no-queue" ] if args.no_queue else [ "-x" ]
+    common = [ "--env", env, "-x", *( [ "--time", args.time ] if args.time else [ ] ) ]
+    failed = 0
     if not args.no_build and any( JOBS[ j ][ 0 ] in kinds and JOBS[ j ][ 1 ] in BASELINES for j in jobs ):
-        cmd = [ sys.executable, "-m", "errand", "run", "--env", env, *queue, f"{ rel }/build_baselines.py" ]
-        print( f"\n== { env }: the programs of CGAL and geogram ( { ' '.join( cmd[ 2: ] ) } )", flush = True )
-        if subprocess.call( cmd, cwd = root ):
+        cmd = errand( "run", *common, "-n", label( args.quick, stamp, "baselines" ), f"{ rel }/build_baselines.py" )
+        print( f"\n== { env }: the programs of CGAL and geogram ( { ' '.join( cmd[ 1: ] ) } )", flush = True )
+        if subprocess.call( cmd, cwd = root, stdin = subprocess.DEVNULL ):
             print( "   ( they could not be built: their jobs will fail )", flush = True )
     for job in jobs:
         jkind, bench, runs, _ = JOBS[ job ]
@@ -236,44 +261,86 @@ def run_jobs( root, env, kinds, jobs, stamp, args ):
         on_cpu = [ "--kernels=compile", "--device=cpu" ] if jkind == "cpu" and bench not in BASELINES else [ ]
         flags = lambda r: [ *with_quick( r, bench, args.quick ), *on_cpu ]
         for call in ( c for r in runs for c in split_process_wide( flags( with_threads( r ) ) ) ):
-            out = f"runs/sdot-page/{ env }/{ stamp }/{ job }/{{name}}-{{params}}"
-            # ( the target `bench_*.py::*` names the bench entries -- errand has no `-k` since its ADR 0011 --, and a comma in a value
-            # is a matrix only under `--grid=,` )
-            cmd = [ sys.executable, "-m", "errand", "run", "--env", env, "--grid=,", "--out", out,
-                    *queue, f"{ rel }/{ FILES[ bench ] }::*", *call ]
-            print( f"\n== { env } { job }: { ' '.join( cmd[ 2: ] ) }", flush = True )
-            code = subprocess.call( cmd, cwd = root )
+            # ( the target `bench_*.py::*` names the bench entries, and a comma in a value is a matrix only under `--grid=,` )
+            cmd = errand( "run", "-o", *common, "--grid=,", "-n", label( args.quick, stamp, job ), f"{ rel }/{ FILES[ bench ] }::*", *call )
+            print( f"\n== { env } { job }: { ' '.join( cmd[ 1: ] ) }", flush = True )
+            code = subprocess.call( cmd, cwd = root, stdin = subprocess.DEVNULL )
             if code:
+                failed += 1
                 print( f"   ( exit { code }: the failed runs are recorded as such )", flush = True )
+    return failed
 
 
-def collect( root, envs, name, quick ):
-    from errand import yamlish
+@functools.cache
+def defaults( bench ):
+    """{ entry: { parameter: default } } of a bench file, read from its `bench( "name", key = Param( default, ... ) )`: errand
+    records only the parameters given, the page matches on the others too ( `kernel`, `output`, ... ), as they were recorded"""
+    out = { }
+    for node in ast.walk( ast.parse( ( HERE / FILES[ bench ] ).read_text() ) ):
+        name = lambda f: getattr( f, "id", None ) or getattr( f, "attr", None )
+        if isinstance( node, ast.Call ) and name( node.func ) in ( "bench", "experiment" ) and node.args and isinstance( node.args[ 0 ], ast.Constant ):
+            params = out.setdefault( node.args[ 0 ].value, { } )
+            for kw in node.keywords:
+                v = kw.value
+                if kw.arg and isinstance( v, ast.Call ) and name( v.func ) == "Param":
+                    given = v.args[ 0 ] if v.args else next( ( k.value for k in v.keywords if k.arg == "default" ), None )
+                    try:
+                        params[ kw.arg ] = ast.literal_eval( given )
+                    except ( ValueError, TypeError, SyntaxError ):
+                        pass                                 # ( a default computed: left out, as when it was not recorded )
+    return out
+
+
+def records( root, proj, env ):
+    """the records of the page's runs in the environment: ( stamp, job, quick, result.json ), the runs of every bench entry"""
+    base = root / ( proj[ "settings" ].get( "outputs_directory" ) or "errand-outputs" ) / "runs" / HERE.relative_to( root )
+    # ( `bench_x.py::*` records a run per call under `bench_x.py/`, its entries inside; `bench_x.py::name`, under `bench_x.py/name/` )
+    for summary in sorted( [ *base.glob( "bench_*.py/summary.json" ), *base.glob( "bench_*.py/*/summary.json" ) ] ):
+        for run in json.loads( summary.read_text() ).get( "entries" ) or { }:
+            if f"-{ env }@" not in run:                     # ( the place is in the name: `<when>-<env>@<host>[-<params>]` )
+                continue
+            res = summary.parent / run / "result.json"
+            try:
+                rec = json.loads( res.read_text() )
+            except ( OSError, ValueError ):
+                continue
+            what, _, rest = ( rec.get( "label" ) or "" ).partition( ":" )
+            stamp, _, job = rest.partition( ":" )
+            if rec.get( "env" ) == env and what in ( "sdot-page", "sdot-page-quick" ) and job in JOBS:   # ( not the jobs gone )
+                yield stamp, job, what == "sdot-page-quick", rec
+
+
+def collect( root, proj, envs, name, quick ):
     path = DOCS / f"{ name }{ '-quick' if quick else '' }.json"
     data = json.loads( path.read_text() ) if path.exists() else { "name": name, "rows": [ ], "envs": { } }
     for env in envs:
-        base = root / "runs" / "sdot-page" / env
-        stamps = sorted( d.name for d in base.iterdir() if d.is_dir() ) if base.exists() else [ ]
-        if not stamps:
-            print( f"page.py: nothing recorded for { env } under { base }" )
+        recs = [ ( s, j, rec ) for s, j, q, rec in records( root, proj, env ) if q == quick ]
+        if not recs:
+            print( f"page.py: nothing recorded for { env }{ ' ( --quick )' if quick else '' }" )
             continue
         # each job from the LAST batch that ran it: `--only` reruns some jobs without losing the others
-        latest = { j.name: s for s in stamps for j in ( base / s ).iterdir() if j.is_dir() and j.name in JOBS }   # ( not the jobs gone )
-        stamp = stamps[ -1 ]
+        latest = { }
+        for s, j, _ in recs:
+            latest[ j ] = max( s, latest.get( j, s ) )
+        stamp = max( latest.values() )
         rows = [ ]
         data[ "envs" ].pop( env, None )
-        for res in sorted( r for j, s in latest.items() for r in ( base / s / j ).glob( "*/result.yaml" ) ):
-            if res.parent.is_symlink():                      # errand's `latest`, a second path to a run
+        for s, job, rec in sorted( recs, key = lambda x: ( x[ 1 ], x[ 2 ].get( "started" ) or 0 ) ):
+            if s != latest[ job ] or rec.get( "again" ):     # ( an older batch; a run stopped to be run again, its rerun counts )
                 continue
-            rec = yamlish.load( res.read_text() )
-            r = rec.get( "results" ) or { }
-            job = res.parent.parent.name
             kind, bench = JOBS[ job ][ :2 ]
-            hw = { k[ 3: ]: v for k, v in r.items() if k.startswith( "hw_" ) and not ( bench in BASELINES and k == "hw_kernels" ) }
-            if hw:                                           # ( the kernels of a baseline's run say nothing: it runs no loom kernel )
-                data[ "envs" ].setdefault( env, { } ).setdefault( "kinds", { } ).setdefault( kind, { } ).setdefault( "hw", { } ).update( hw )
-            rows.append( dict( env = env, job = job, kind = kind, bench = rec.get( "name" ), status = rec.get( "status" ),
-                               params = rec.get( "params" ) or { }, results = { k: v for k, v in r.items() if k in KEEP } ) )
+            # a record holds the entries its call ran ( `::*` ), each with its results; a record of one entry, its own
+            entries = rec.get( "entries" ) or [ dict( name = ( rec.get( "name" ) or "" ).rsplit( "/", 1 )[ -1 ], status = rec.get( "status" ),
+                                                      results = rec.get( "results" ) or { } ) ]
+            given = defaults( bench )
+            for e in entries:
+                r = e.get( "results" ) or { }
+                hw = { k[ 3: ]: v for k, v in r.items() if k.startswith( "hw_" ) and not ( bench in BASELINES and k == "hw_kernels" ) }
+                if hw:                                       # ( the kernels of a baseline's run say nothing: it runs no loom kernel )
+                    data[ "envs" ].setdefault( env, { } ).setdefault( "kinds", { } ).setdefault( kind, { } ).setdefault( "hw", { } ).update( hw )
+                rows.append( dict( env = env, job = job, kind = kind, bench = e.get( "name" ), status = e.get( "status" ),
+                                   params = { **given.get( e.get( "name" ), { } ), **( rec.get( "params" ) or { } ) },
+                                   results = { k: v for k, v in r.items() if k in KEEP } ) )
         data[ "envs" ].setdefault( env, { } ).update( stamp = stamp, stamps = latest,
                                                       date = stamp.split( "_" )[ 0 ], commit = git_commit() )
         data[ "rows" ] = [ x for x in data[ "rows" ] if x[ "env" ] != env ] + rows
@@ -299,11 +366,12 @@ def main():
     ap.add_argument( "--quick", action = "store_true", help = "small sizes, one repetition: a smoke run ( written to <name>-quick.json )" )
     ap.add_argument( "--threads", default = "1,-1", help = "the thread counts of the CPU sweeps ( -1: the physical cores ), e.g. 1,8,-1" )
     ap.add_argument( "--no-build", action = "store_true", help = "do not build CGAL's and geogram's programs first ( build_baselines.py )" )
-    ap.add_argument( "--no-queue", action = "store_true", help = "do not wait for the machine to be free ( timings may suffer )" )
+    ap.add_argument( "--time", default = None, help = "how long each job may take, for a batch system ( errand run --time, e.g. 2:00:00 )" )
     ap.add_argument( "--collect", action = "store_true", help = "do not run: rewrite the results file from the last recorded runs" )
     args = ap.parse_args()
 
-    root = errand_root()
+    proj = project()
+    root = Path( proj[ "root" ] )
     name = args.name or args.envs[ 0 ].split( "-" )[ 0 ]
     jobs = [ j for j in ( args.only.split( "," ) if args.only else JOBS ) if j ]
     if bad := [ j for j in jobs if j not in JOBS ]:
@@ -311,17 +379,20 @@ def main():
     if not args.only:
         jobs = [ j for j in jobs if JOBS[ j ][ 3 ] == "default" or args.full ]
 
+    failed = 0
     if not args.collect:
         stamp = datetime.datetime.now().strftime( "%Y-%m-%d_%Hh%Mm%S" )
         todo = [ args.kind ] if args.kind else [ "cpu", "gpu" ]
         for env in args.envs:
-            kinds = [ k for k in env_kinds( root, env ) if k in todo ]
+            kinds = [ k for k in env_kinds( proj, env ) if k in todo ]
             todo = [ k for k in todo if k not in kinds ]
             if kinds:
-                run_jobs( root, env, kinds, jobs, stamp, args )
+                failed += run_jobs( root, env, kinds, jobs, stamp, args )
             else:
                 print( f"page.py: nothing left for { env } ( its kinds run in an environment listed before )", flush = True )
-    collect( root, args.envs, name, args.quick )
+    collect( root, proj, args.envs, name, args.quick )
+    if failed:
+        sys.exit( f"page.py: { failed } errand calls failed ( their rows say which runs )" )
 
 
 if __name__ == "__main__":

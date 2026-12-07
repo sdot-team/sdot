@@ -40,7 +40,7 @@ struct System {
     SI n = 0, nnz = 0;
     std::vector<SI> row;
     std::vector<TC> col;
-    std::vector<double> val, dia, b;
+    std::vector<double> val, dia, b, rs;               ///< `rs`: the scales of the rows ( `CardLinear::row_scale` ), if the dump has them
     bool load( const std::string &name ) {
         FILE *f = std::fopen( name.c_str(), "rb" );
         if ( ! f ) return false;
@@ -51,16 +51,20 @@ struct System {
         bool ok = std::fread( row.data(), sizeof( SI ), n + 1, f ) == size_t( n + 1 ) && std::fread( col.data(), 4, nnz, f ) == size_t( nnz )
                && std::fread( val.data(), 8, nnz, f ) == size_t( nnz ) && std::fread( dia.data(), 8, n, f ) == size_t( n )
                && std::fread( b.data(), 8, n, f ) == size_t( n );
+        rs.resize( n );
+        if ( ! ok || std::fread( rs.data(), 8, n, f ) != size_t( n ) ) rs.clear();
         std::fclose( f );
         return ok;
     }
-    double relres( const std::vector<double> &d ) const {
+    /// the relative residual, in the norm the solve stops on ( weighted by `1 / rs^2` when the rows have scales )
+    double relres( const std::vector<double> &d, bool scaled ) const {
         double rr = 0, bb = 0;
         for ( SI i = 0; i < n; ++i ) {
             double s = dia[ i ] * d[ i ];
             for ( SI e = row[ i ]; e < row[ i + 1 ]; ++e ) s -= val[ e ] * d[ col[ e ] ];
-            rr += ( b[ i ] - s ) * ( b[ i ] - s );
-            bb += b[ i ] * b[ i ];
+            const double w = scaled && ! rs.empty() ? ( rs[ i ] > 0 ? 1 / ( rs[ i ] * rs[ i ] ) : 0.0 ) : 1.0;
+            rr += ( b[ i ] - s ) * ( b[ i ] - s ) * w;
+            bb += b[ i ] * b[ i ] * w;
         }
         return std::sqrt( rr / bb );
     }
@@ -82,7 +86,7 @@ static void warm_up() {
 }
 
 template<class TV>
-int run( std::vector<System> &sys, const LinOptions &lo, int reps, bool check ) {
+int run( std::vector<System> &sys, const LinOptions &lo, int reps, bool check, bool scaled ) {
     SI n = sys[ 0 ].n, nnz_cap = 0;
     for ( auto &s : sys ) nnz_cap = std::max( nnz_cap, s.nnz );
     cudaStream_t stream;
@@ -92,6 +96,7 @@ int run( std::vector<System> &sys, const LinOptions &lo, int reps, bool check ) 
     SI *row = data.view<SI>( n + 1 ).p;
     TC *col = data.view<TC>( nnz_cap ).p;
     double *val = data.view<double>( nnz_cap ).p, *dia = data.view<double>( n ).p, *b = data.view<double>( n ).p, *d = data.view<double>( n ).p;
+    double *rs = data.view<double>( n ).p;
     std::vector<double> best_t( sys.size(), 1e30 ), hd( n );
     std::vector<int> its( sys.size() );
     std::vector<double> res( sys.size() );
@@ -109,6 +114,9 @@ int run( std::vector<System> &sys, const LinOptions &lo, int reps, bool check ) 
             cudaMemcpy( val, s.val.data(), sizeof( double ) * s.nnz, cudaMemcpyHostToDevice );
             cudaMemcpy( dia, s.dia.data(), sizeof( double ) * n, cudaMemcpyHostToDevice );
             cudaMemcpy( b, s.b.data(), sizeof( double ) * n, cudaMemcpyHostToDevice );
+            const bool sk = scaled && ! s.rs.empty();
+            if ( sk ) cudaMemcpy( rs, s.rs.data(), sizeof( double ) * n, cudaMemcpyHostToDevice );
+            lin.row_scale = sk ? rs : nullptr;
             cudaDeviceSynchronize();
             const int it0 = lin.st.nb_iter;
             const double t0 = wall_now();
@@ -121,7 +129,7 @@ int run( std::vector<System> &sys, const LinOptions &lo, int reps, bool check ) 
             if ( ! ok ) std::printf( "  system %zu: FAILED\n", k );
             if ( check && rep == 0 ) {
                 cudaMemcpy( hd.data(), d, sizeof( double ) * n, cudaMemcpyDeviceToHost );
-                res[ k ] = s.relres( hd );
+                res[ k ] = s.relres( hd, scaled );
                 std::uint64_t hsh = 1469598103934665603ull;
                 for ( double v : hd ) { std::uint64_t u; std::memcpy( &u, &v, 8 ); hsh = ( hsh ^ u ) * 1099511628211ull; }
                 checksum ^= hsh + k;
@@ -142,8 +150,8 @@ int run( std::vector<System> &sys, const LinOptions &lo, int reps, bool check ) 
     int it_tot = 0;
     for ( size_t k = 0; k < sys.size(); ++k ) {
         it_tot += its[ k ];
-        std::printf( "  sys %2zu  n %8lld  nnz %9lld  it %4d  %8.3f ms  %6.3f ms/it  relres %.2e\n", k, sys[ k ].n, sys[ k ].nnz, its[ k ], 1e3 * best_t[ k ],
-                     1e3 * best_t[ k ] / std::max( its[ k ], 1 ), check ? res[ k ] : 0.0 );
+        std::printf( "  sys %2zu  n %8lld  nnz %9lld  it %4d  %8.3f ms  %6.3f ms/it  relres %.2e%s\n", k, sys[ k ].n, sys[ k ].nnz, its[ k ], 1e3 * best_t[ k ],
+                     1e3 * best_t[ k ] / std::max( its[ k ], 1 ), check ? res[ k ] : 0.0, scaled && ! sys[ k ].rs.empty() ? "  ( rows scaled )" : "" );
     }
     std::printf( "  checksum %016llx\n", ( unsigned long long ) checksum );
     double sum_best = 0;
@@ -166,6 +174,7 @@ int main( int argc, char **argv ) {
     LinOptions lo;
     lo.method = int( get( "method", lo.method ) );
     lo.tol = get( "tol", lo.tol );
+    lo.maxit = int( get( "maxit", lo.maxit ) );
     lo.shift = int( get( "shift", lo.shift ) );
     lo.nu = int( get( "nu", lo.nu ) );
     lo.cheb = get( "cheb", lo.cheb );
@@ -181,6 +190,10 @@ int main( int argc, char **argv ) {
     lo.kfrom = int( get( "kfrom", lo.kfrom ) );
     lo.plain_warp = int( get( "pw", lo.plain_warp ) );
     lo.lanes = int( get( "lanes", lo.lanes ) );
+    lo.classical = int( get( "classical", lo.classical ) );
+    lo.center = int( get( "center", lo.center ) );
+    lo.watch = int( get( "watch", lo.watch ) );
+    lo.bottom_sweeps = int( get( "bsweeps", lo.bottom_sweeps ) );
     const int reps = int( get( "reps", 3 ) );
     const bool check = get( "check", 1 ) != 0;
     std::vector<System> sys;
@@ -191,5 +204,6 @@ int main( int argc, char **argv ) {
     }
     std::printf( "%s %d..%d: n %lld\n", prefix.c_str(), first, first + count - 1, sys[ 0 ].n );
     warm_up();
-    return get( "float", 0 ) != 0 ? run<float>( sys, lo, reps, check ) : run<double>( sys, lo, reps, check );
+    const bool scaled = get( "scaled", 1 ) != 0;         // ( the rows' scales of the dump, when it has them; `scaled=0`: the plain norm )
+    return get( "float", 0 ) != 0 ? run<float>( sys, lo, reps, check, scaled ) : run<double>( sys, lo, reps, check, scaled );
 }

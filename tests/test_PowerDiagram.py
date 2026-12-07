@@ -2903,6 +2903,60 @@ if test( "moments_of_a_diagram_are_differentiable_like_the_measures" ):
         check_grad( lambda p, q: PowerDiagram( p, q, distribution = tri, memory = 0, kernel_dtype = "FP64" ).moment( k ), pos * 0.7, w, seed = 51 + k, **tight )
 
 
+if test( "moments_chosen_at_run_time_are_the_static_ones" ):
+    import numpy
+    import jax
+    import jax.numpy as jnp
+    import sys
+    from sdot.PowerDiagram import PowerDiagram, box_half_spaces
+    PD = sys.modules[ "sdot.PowerDiagram" ]             # ( the module: `sdot.PowerDiagram` as an attribute of the package is the class )
+    from sdot.distributions.Mesh import Mesh
+    from sdot.distributions.Image import Image
+    from sdot.distributions.SumOfGaussians import SumOfGaussians
+    from loom.testing import need
+    need( "cpu" )
+    # `moments_of` with the moment chosen at run time ( `diagram::moment_dist_rt`: one sweep and one adjoint instantiated for all
+    # the moments, what a card does ) gives what the static moments give, forward and backward, in 2D and 3D
+    rng = numpy.random.default_rng( 4 )
+    cases = []
+    for d in ( 2, 3 ):
+        n = 30
+        pos = rng.uniform( 0.15, 0.85, size = ( n, d ) )
+        w = rng.normal( size = n ) * 0.003
+        box = box_half_spaces( [ 0 ] * d, [ 1 ] * d )
+        cases += [ ( d, pos, w, box, None ),
+                   ( d, pos, w, box, Image( rng.uniform( 0.5, 1.5, size = ( 4, ) * d ), frame = [ 1.0 ] * d ) ),
+                   ( d, pos, w, box, SumOfGaussians( rng.uniform( 0.3, 0.7, size = ( 2, d ) ), [ 0.2, 0.15 ], weights = [ 1.0, 0.7 ],
+                                                     support_box = ( [ 0 ] * d, [ 1 ] * d ) ) ) ]
+    cases.append( ( 2, cases[ 0 ][ 1 ], cases[ 0 ][ 2 ], cases[ 0 ][ 3 ],
+                    Mesh( nodes = [ [ 0, 0 ], [ 1, 0 ], [ 1, 1 ], [ 0, 1 ] ], simplices = [ [ 0, 1, 2 ], [ 0, 2, 3 ] ], values = [ [ 1, 0.5, 0.2 ], [ 1, 0.2, 0.7 ] ] ) ) )
+    try:
+        for d, pos, w, box, dist in cases:
+            n = len( w )
+            coef = jnp.asarray( rng.normal( size = ( d + 2, n ) ) )
+            def f( p, q ):
+                ms = PowerDiagram( p, q, boundaries = box, distribution = dist, memory = 0, kernel_dtype = "FP64" ).moments_of( range( d + 2 ) )
+                return sum( jnp.vdot( coef[ k ], m.raw ) for k, m in enumerate( ms ) )
+            def f_some( p, q ):
+                # ( moments nobody derives: their cotangents are symbolic zeros, of another type than the others' )
+                ms = PowerDiagram( p, q, boundaries = box, distribution = dist, memory = 0, kernel_dtype = "FP64" ).moments_of( range( d + 2 ) )
+                return jnp.vdot( coef[ 0 ], ms[ 0 ].raw ) + jnp.vdot( coef[ d + 1 ], ms[ d + 1 ].raw )
+            got = {}
+            for rt in ( False, True ):
+                PD._MOMENTS_AT_RUN_TIME_ON_CPU = rt
+                ms = PowerDiagram( pos, w, boundaries = box, distribution = dist, memory = 0, kernel_dtype = "FP64" ).moments_of( range( d + 2 ) )
+                gp, gw = jax.grad( f, argnums = ( 0, 1 ) )( jnp.asarray( pos ), jnp.asarray( w ) )
+                sp, sw = jax.grad( f_some, argnums = ( 0, 1 ) )( jnp.asarray( pos ), jnp.asarray( w ) )
+                got[ rt ] = ( [ _host( m ) for m in ms ], _host( gp ), _host( gw ), _host( sp ), _host( sw ) )
+            name = f"{ d }D { type( dist ).__name__ }"
+            for a, b in zip( got[ False ][ 0 ], got[ True ][ 0 ] ):
+                assert numpy.abs( a - b ).max() <= 1e-14 * max( 1.0, numpy.abs( a ).max() ), ( name, numpy.abs( a - b ).max() )
+            for a, b in zip( got[ False ][ 1: ], got[ True ][ 1: ] ):
+                assert numpy.abs( a - b ).max() <= 1e-12 * max( 1.0, numpy.abs( a ).max() ), ( name, numpy.abs( a - b ).max() )
+    finally:
+        PD._MOMENTS_AT_RUN_TIME_ON_CPU = False
+
+
 if test( "gaussians_in_3d_are_exact_and_differentiable" ):
     import numpy
     from scipy import integrate

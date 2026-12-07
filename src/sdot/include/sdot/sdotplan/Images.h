@@ -1,7 +1,7 @@
 #pragma once
 
 // =====================================================================================
-// THE IMAGES OF THE SEEDS, for the sweeps from the previous diagram ( `Rings2D.h`, `Kinetic.h` ): image `t` maps `x` to
+// THE IMAGES OF THE SEEDS, for the sweeps from the previous diagram ( `Rings2D.h`, `Rings3D.h` ): image `t` maps `x` to
 // `L_t x + s_t`, whatever the group ( translations, rotations, symmetries; a lattice or not ), and the seed `j` through it is
 // `j + n t`. The only things asked of the group: to compose two images and to take the inverse of one, inside the table.
 // Without periodicity ( `PER == false` ): the identity, nothing at run time.

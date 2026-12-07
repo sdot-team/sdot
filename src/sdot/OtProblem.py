@@ -85,12 +85,27 @@ class Tuning:
                   # recycling 2, a hierarchy per solve; `mg_precision` ( `"float"` / `"double"`, `None`: float ) the
                   # precision of its levels, the outer iteration being in double ( `calibration_lmo_today.md`, GPU step 5 )
                   mg_kcycle = None, linear_host = False, mg_precision = None, mg_smoothed = None,
+                  # ON A CUDA CARD: `mg_classical` the levels of the card's multigrid by the CPU's classical coarsening ( PMIS +
+                  # extended+i, `sdotplan/AmgRules.h` ) instead of the packets of ranks; `mg_center` ( `None`: on ) the cycle's
+                  # output centred in the flexible CG; `mg_watch` ( `None`: 32 ) the true residual of a solve in the norm
+                  # of the rows' scales every that many iterations, the solve stopping at its floor and answering its best iterate
+                  # ( `sdotplan/Linear.h::FloorWatch`; `False`: never )
+                  mg_classical = None, mg_center = None, mg_watch = None,
                   # ON A CUDA CARD: INEXACT NEWTON ( `sdotplan/NewtonRules.h::ForcingRule` ): the linear tolerance of a direction
                   # is 1e-4 while the steps are damped, then follows the Newton's convergence ( Eisenstat-Walker ) once they are full,
                   # down to what the step needs to reach the tolerance ( lmo 2026-12-02: the same Newton iterations, the linear
                   # part 1.4-1.8x faster ). `None`: on in 2D, off in 3D and when `linear_tol` is given; `False`: off ( every
                   # solve to `linear_tol` ); `True` or a number: on, the number the loosest relative tolerance ( `True`: 0.1 )
                   linear_forcing = None,
+                  # ON A CUDA CARD, IN 3D: THE RINGS ( `gpu/Rings3D.cuh` ): the sweeps after the first one cut each cell from the graph of
+                  # the accepted diagram ( rings 1 and 2 ) and prove them by zones, the cells of a wrong zone walked again. Used where they
+                  # apply ( a constant density, a box domain, no groups, no periodicity; the walk elsewhere ); lmo 2026-12-03, unif3 1e6:
+                  # FP64 solve 7.1 -> 6.2 s, mixed 12.8 -> 4.6 s, slab FP64 112 -> 79 s. They stop for the rest of the solve when more than
+                  # 3 / 4 of their sweeps fell back to the walk after 8 of them ( `RingHost::active` ); `"always"`: never stopped
+                  # ( measures ). `False`: the walk everywhere; `"check"`: the rings, then the walk at every diagram, compared ( printed;
+                  # the walk's cells kept ). `card_rings_r2auto`: ring 2 left
+                  # out of a sweep when the last one says it changed few cells ( off for now: 2-4 % off the 1e6 solves, a question pending )
+                  card_rings = True, card_rings_r2auto = False,
                   # the scale of the width continuation ( § 9.2 : the ratio sqrt( 2 ) is measured )
                   conv_start = None, conv_ratio = 2 ** 0.5, conv_min = None, conv_threshold = 1e-2,
                   # the damping safeguards ( § 3 : `restart_factor = 4` is measured )
@@ -113,6 +128,9 @@ class Tuning:
                   # masses miss the linear model by more than this ( relative ) and stays short sends the solve to the jump
                   # continuation ( the ramps of an image with coarse pixels ); 0: never
                   surprise = 0.5,
+                  # ON A CUDA CARD: the same surprise, with blurred stages only ( no ramps: `gpu/Newton2D.cuh::run_surprised` ); `None`
+                  # off ( measured: it loses on bumps3 1e6 without the ramps ), a number its threshold
+                  card_surprise = None,
                   # THE DIRACS OF A GRID ( `SumOfDiracsOnAGrid` ): "auto" the dedicated solver when it applies ( `grid/GridNewton2D.h`:
                   # 2D, N x N, N a power of two, square cells, the target on the box of the grid ), "dedicated" the same or an error,
                   # "cells" the generic solver on the grid's diagram ( `PowerDiagram_Grid` ). The dedicated solver's coarsest level,
@@ -131,7 +149,14 @@ class Tuning:
         self.linear_host       = bool( linear_host )
         self.mg_precision      = mg_precision
         self.mg_smoothed       = mg_smoothed
+        self.mg_classical      = mg_classical
+        self.mg_center         = mg_center
+        self.mg_watch          = mg_watch
         self.linear_forcing    = linear_forcing
+        if card_rings not in ( True, False, "check", "always" ):
+            raise ValueError( f"card_rings: True, False, 'check' or 'always' ( got { card_rings !r } )" )
+        self.card_rings        = card_rings
+        self.card_rings_r2auto = bool( card_rings_r2auto )
         self.conv_start        = conv_start
         self.conv_ratio        = conv_ratio
         self.conv_min          = conv_min
@@ -147,6 +172,7 @@ class Tuning:
         self.aggregation_kappa = float( aggregation_kappa )
         self.keep_start        = bool( keep_start )
         self.surprise          = float( surprise )
+        self.card_surprise     = card_surprise
         self.accelerator       = accelerator
         self.memory            = memory
         self.scratch_capacity  = scratch_capacity
@@ -169,7 +195,15 @@ class OtNotConverged( RuntimeError ):
     def __init__( self, solution ):
         st = solution.stats
         hint = ""
-        if st[ "min_start_mass" ] <= 0:
+        target = getattr( getattr( solution, "problem", None ), "target", None )
+        if type( target ).__name__ == "CodimMesh" and st[ "status" ] != "converged":
+            # ( 2026-12-05: the blend continuation converges at 4000 and 1e4 seeds around a circle of 64 segments; 1e5 does not )
+            hint = ( " -- a measure carried by lines or surfaces ( `CodimMesh` ): its continuation stopped on a smoothed stage whose "
+                     "cells lie in LAYERS along M ( seeds behind one another along a normal of M share the band by a power line "
+                     "parallel to M ), from which the measure itself leaves cells empty; the layers go only below widths of about "
+                     "`nu^2 / d` ( `nu` the length of M per seed, `d` the distance of the seeds to M ), out of reach of the doubles "
+                     "past ~1e5 seeds per unit of length. Fewer seeds, or seeds closer to M ( `CodimMesh.random_points` )" )
+        elif st[ "min_start_mass" ] <= 0:
             hint = ( " -- the start already had an EMPTY cell ( the target has no mass where a seed starts ): the density may be zero over "
                      "much of its domain; the target's `inscribed_box` ( where the start packs the seeds ) may be missing or too small" )
         super().__init__( f"the transport did not converge: status '{ st[ 'status' ] }', residual {st[ 'residual' ]:.3e} after "
@@ -188,8 +222,8 @@ class Iterative:
       weights instead, when there is no plan.
     * `continuation`: solve first for a smoothed version of the density, then sharper and sharper ones -- what a density
       with narrow bumps or empty regions needs. `"auto"` ( when a cell starts empty ), `"always"`, `"never"`.
-    * `precision`: the float of the geometry, `"fp64"`, `"fp32"`, or `"mixed"` ( fp32 then fp64, on a GPU ). `"auto"`:
-      fp64 on a CPU, mixed on a GPU.
+    * `precision`: the float of the geometry, `"fp64"`, `"fp32"`, or `"mixed"` ( fp32 then fp64 ). `"auto"`: fp64 on a CPU, mixed
+      on a GPU.
     * `aggregate`: merge the diracs too close for the doubles to separate their cells ( see `SdotPlanNd.clusters` ).
     * `duplicates`: what the diracs at the same position ( or too close for the doubles ) get: `"split"`, a piece of their
       merged cell each, of their own mass ( `SdotPlanNd.groups` ), or `"merge"`, the merged cell shared by all of them.
@@ -227,8 +261,9 @@ class Iterative:
 
     `precision` : the float in which the geometry is cut. `"mixed"` ( and `"auto"` ON A CUDA CARD ) : the float kernel, then the
     double one from the first float step that stagnates -- the card's float kernel re-solves its vertices in double, so it
-    reaches the double's residual on regular clouds for a fraction of its cost; the CPU has no such switch ( `"mixed"` is
-    refused there ). On the CPU, `"auto"` is `FP64` : the bench measured it
+    reaches the double's residual on regular clouds for a fraction of its cost. The CPU takes `"mixed"` too ( since 2026-12-05,
+    `sdotplan/Solve.h::solve_mixed` ): the same switch rules ( `NewtonRules.h::MixedRule` ), the double kernel then solving from
+    the float kernel's weights. On the CPU, `"auto"` is `FP64` : the bench measured it
     ( § 4 ), damping requires a strict decrease of the residual that the noise of an area in `float`
     refuses well before the tolerance. The `fp32 -> fp64` switch is STRUCTURAL
     ( § 19.10 ) and therefore belongs to the C++, not to the caller.
@@ -460,6 +495,13 @@ class OtProblem:
         res._source = stop_gradient( self._source )
         res._target = stop_gradient( self._target )
         res._is_detached = True
+        # the sink ( partial transport, `SdotPlanNd._sink_of` ) decided on the masses as given: once detached, a constant of a
+        # `jit` is a tracer like any other. Undecidable here, it raises where a solve needs it
+        from .SdotPlanNd import _sink_of
+        try:
+            res._sink_decision = ( _sink_of( self ), )
+        except ( ValueError, NotImplementedError ):
+            pass
         return res
 
     # -- solving -------------------------------------------------------------------------------
@@ -491,10 +533,18 @@ class OtProblem:
         if regime == "direct":
             if self.periodicity is not None and self.periodicity is not False:
                 raise NotImplementedError( "periodicity in 1D: transport on the circle is another algorithm, not implemented yet" )
+            # the sort takes the balanced transport against a density with a cumulative table ( `Image`, `Box` ); the PARTIAL one
+            # ( a lighter source: `target_mass` ) and the gaussians go by the cell bounds ( `SdotPlan1dCells` )
+            from .SdotPlanNd import _sink_of
+            partial = _sink_of( self ) is not None
+            if partial or not hasattr( self.target, "ensure_cell_cum_mass" ):
+                from .SdotPlan1dCells import SdotPlan1dCells
+                return SdotPlan1dCells._solve( self, settings, verbose, partial = partial )
             from .SdotPlan1d import SdotPlan1d
             return SdotPlan1d._solve( self, settings, verbose )
 
         from .SdotPlanNd import SdotPlanNd
+        settings = self._codim_linear_tol( settings )
         # the WARM RE-START : the last SOLUTION, when the caller does not impose a starting point.
         # A plan and not weights -- it carries the aggregate, which `w` alone cannot describe
         # ( README § 23.11 ). Passed separately, and not written into `settings` : a settings object that
@@ -521,6 +571,24 @@ class OtProblem:
         return sol
 
     # -- the details -----------------------------------------------------------------------------
+
+    #: the relative tolerance of the linear solves when the target is a measure carried by LINES ( `CodimMesh` of segments ): its
+    #: laplacian is that of the cells along M, a path ( a cycle ) of `n` nodes whose condition grows like `n^2`, and the default
+    #: `1e-6` leaves the smooth modes of the direction wrong -- the last steps were refused near the tolerance ( 1e4 seeds around a
+    #: circle stagnated at 1.2e-8 for a tolerance of 1e-8; at 1e-10, they converge, 17 s against 14 s )
+    CODIM_LINEAR_TOL = 1e-10
+
+    def _codim_linear_tol( self, settings ):
+        """`settings`, or a copy whose tuning has `CODIM_LINEAR_TOL` when the target is a measure on lines and the tuning says nothing"""
+        tgt = self.target
+        if type( tgt ).__name__ != "CodimMesh" or getattr( tgt, "smoothed", False ) or getattr( settings.tuning, "linear_tol", 1 ) is not None:
+            return settings
+        if int( np.asarray( tgt.m_simplices ).shape[ 1 ] ) != 2:
+            return settings
+        settings = copy.copy( settings )
+        settings.tuning = copy.copy( settings.tuning )
+        settings.tuning.linear_tol = self.CODIM_LINEAR_TOL
+        return settings
 
     @staticmethod
     def _nb_diracs_of( dist ):

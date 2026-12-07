@@ -194,6 +194,26 @@ if test( "the_transport_towards_a_codim_mesh_is_solved" ):
             assert numpy.abs( m * n - 1 ).max() < 1e-6, ( D, width, numpy.abs( m * n - 1 ).max(), plan.stats.get( "status" ) )
 
 
+if test( "many_seeds_in_the_box_reach_a_circle" ):
+    # 1e4 uniform seeds in the unit box towards a circle of 64 segments ( the cell `d2/codim` of the feature matrix, 2.5 times as
+    # many ): the smoothed stages lie in LAYERS along M down to widths of about `nu^2 / d`; the BLEND ( smoothed + a background,
+    # `sdotplan/convolved/CodimMesh.h` ) goes down there with every cell alive, and the measure takes the weights of its last stage
+    # ( before 2026-12-05: the stages were not normalized, the narrow ones "converged" at once under `tol_abs`, and 1000 seeds failed )
+    import numpy
+    from sdot.distributions.Mesh import Mesh
+    from sdot.distributions.SumOfDiracs import SumOfDiracs
+    from sdot.OtProblem import Iterative, OtProblem
+    t = numpy.linspace( 0, 2 * numpy.pi, 65 )[ :-1 ]
+    nodes = numpy.stack( [ 0.5 + 0.3 * numpy.cos( t ), 0.5 + 0.3 * numpy.sin( t ) ], 1 )
+    sx = numpy.stack( [ numpy.arange( 64 ), ( numpy.arange( 64 ) + 1 ) % 64 ], 1 )
+    for n in ( 1000, 10000 ):
+        pos = numpy.random.default_rng( 0 ).uniform( 0, 1, ( n, 2 ) )
+        plan = OtProblem( SumOfDiracs( pos ), Mesh( nodes, sx ) ).solve( Iterative() )
+        m = numpy.asarray( plan.cell_masses ).reshape( -1 )
+        assert plan.stats[ "status" ] == "converged", ( n, plan.stats[ "status" ] )
+        assert numpy.abs( m * n - 1 ).max() < 1e-3, ( n, numpy.abs( m * n - 1 ).max() )
+
+
 if test( "the_quantization_of_a_codim_mesh_starts_on_m" ):
     # the seeds drawn on M ( `random_points` ): the Voronoi start is admissible for the measure on M, the first solve needs no
     # continuation, and the diracs end next to M ( at the sagitta of their cells )

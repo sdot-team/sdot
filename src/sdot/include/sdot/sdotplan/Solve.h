@@ -111,8 +111,28 @@ struct SolverOptions {
     SI     agg_nb_dups = 0;          ///< ... how many rows of `dups_in` are exact duplicates
     bool   keep_start = false;       ///< the given weights are kept even if they empty a cell ( a stage of a continuation run by the caller )
     double surprise = 0.5;           ///< AUTO: the surprise that sends the plain Newton to a smoothed stage ( `Newton.h`, 0: never )
-    double surprise_width = 0.25;     ///< ... the width of that stage ( blur or ramp ), in displacements of the full step
-    double surprise_rtol = 1e-3;     ///< ... the relative tolerance of the smoothed stages
+    double surprise_width = SurpriseRule::WIDTH;  ///< ... the width of that stage ( blur or ramp ), in displacements of the full step
+    double surprise_rtol = SurpriseRule::RTOL;    ///< ... the relative tolerance of the smoothed stages
+};
+
+/// MIXED PRECISION ( `solve_mixed` ): what the float kernel's solve hands over to the double one's -- its weights, and its counters
+/// for the stats and the history of the whole solve. The float solve fills it ( `second == false` ), the double one reads it
+struct MixedHandOver {
+    bool                second = false;  ///< the double kernel's solve, which adds the float one's counters to its own
+    std::vector<double> w;               ///< the float kernel's weights, user order, seed 0's gauge
+    int                 status = 0;      ///< ( `NewtonStats::SWITCH`, or how the float solve ended )
+    const char         *why = nullptr;
+    int                 nb_iter = 0, nb_backtracks = 0, nb_diag = 0, nb_limit_rounds = 0, nb_steps = 0, it_switch = -1;
+    SI                  nb_cell_lim = 0;
+    double              t_majorant = 0, t_diag = 0, t_asm = 0, t_lin = 0, t_lim = 0, t_total = 0, residual0 = 0, min_start_mass = 0;
+    int                 start = 0;
+};
+
+/// the given weights of `solve` from a host array ( the double kernel's start in `solve_mixed` )
+struct HostWeights {
+    static constexpr bool is_valid = true;
+    const double *p;
+    double operator()( SI i ) const { return p[ i ]; }
 };
 
 /// the weights of the Voronoi of a SIMILITUDE of the cloud that fits it in the box `[ lo, hi ]`: the box
@@ -163,7 +183,7 @@ inline double minimum( const std::vector<double> &v ) {
 template<class TK>
 void solve( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom, const auto &dist, const auto &nu_in, const auto &w0_in,
             const auto &dups_in, const auto &start_box_in, const SolverOptions &o, auto &&weights, auto &&hist, auto &&stats, auto &&masses, auto &&bary, auto &&cost,
-            auto &&clusters ) {
+            auto &&clusters, MixedHandOver *mx = nullptr ) {
     using PD = DECAYED_TYPE_OF( pd );
     using Dist = DECAYED_TYPE_OF( dist );
     constexpr int D = PD::ct_dim;
@@ -182,6 +202,7 @@ void solve( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom,
     auto lin = linear_solver( o.lin, n, D, o.lin_options );
     lin->order( bal.rank_of );                           // the tree order, for the aggregation of the multigrid
     Newton<decltype( bal )> newton( bal, *lin, o.newton );
+    newton.o.mixed = mx && ! mx->second;                 // ( the float kernel of a mixed solve: `MixedRule`, `solve_mixed` )
     // ---- the aggregation ( `Aggregation.h` ): its settings, the exact duplicates given by the caller
     newton.agg.init( nn );
     newton.agg.margin = o.agg_margin;
@@ -195,8 +216,8 @@ void solve( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom,
     }
 
     // ---- the history, one row per accepted step
-    SI nb_steps = 0;
-    int nb_steps_before = 0;                              // the steps of the previous stages
+    SI nb_steps = mx && mx->second ? SI( mx->nb_steps ) : 0;
+    int nb_steps_before = mx && mx->second ? mx->nb_iter : 0;   // the steps of the previous stages ( and of a mixed solve's float kernel )
     double s_current = 0;
     const SI cap_steps = SI( hist.rows.shape( 0 ) );
     newton.o.after_step = [&]( int it, double t, int nb_evals ) {
@@ -218,7 +239,7 @@ void solve( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom,
         hist.rows( nb_steps, int( H_S ) ) = s_current;
         if constexpr ( DECAYED_TYPE_OF( hist.weights )::is_valid )
             for ( SI i = 0; i < n; ++i )
-                hist.weights( nb_steps, i ) = newton.w[ off + i ];
+                hist.weights( nb_steps, i ) = newton.w[ off + i ] - ( newton.anchor != 0 ? newton.w[ 0 ] : 0.0 );   // ( seed 0's gauge )
         ++nb_steps;
     };
 
@@ -368,6 +389,12 @@ void solve( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom,
                 moved |= warm_repair_cell( a1[ i ], nu[ i ], w1[ i ], lo[ i ], hi[ i ], step[ i ], touched[ i ], l2 );
             if ( ! moved ) break;
             newton.measures_and_facets( w1, a1, fa1 );
+            if ( o.newton.trace ) {
+                SI nb = 0;
+                for ( SI i = 0; i < nn; ++i ) nb += a1[ i ] < WarmRepair::LO * nu[ i ];
+                std::printf( "  warm repair, round %d: %lld cells under %.2g of their targets ( %lld at the start ), smallest mass %.3e\n", round,
+                             ( long long ) nb, WarmRepair::LO, ( long long ) nb_small, min_mass( a1 ) );
+            }
         }
         if ( min_mass( a1 ) > min_mass( a ) ) { w.swap( w1 ); a.swap( a1 ); fa.swap( fa1 ); }
         else newton.bal.set_weights( w );
@@ -544,6 +571,7 @@ void solve( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom,
         total.nb_polish += newton.st.nb_polish;
         if ( nb_stages == 0 ) { total.residual0 = newton.st.residual0; total.eps = newton.st.eps; total.it_switch = newton.st.it_switch; }
         total.status = newton.st.status;
+        if ( newton.st.status == NewtonStats::SWITCH ) total.switch_why = newton.st.switch_why;
         total.residual = newton.st.residual;
         ++nb_stages;
         const bool ok = newton.st.status == NewtonStats::CONVERGED || newton.st.status == NewtonStats::STAGNATION;
@@ -616,7 +644,7 @@ void solve( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom,
     auto run_surprised = [&]() {
         const NewtonOptions plain = newton.o;
         double s_prev = 1e300, e_prev = 1e300;
-        for ( int round = 0; round < 6; ++round ) {
+        for ( int round = 0; round < SurpriseRule::MAX_ROUNDS; ++round ) {
             const double dis = displacement();
             const double h = thin_width();
             double s = 0, e = 0;
@@ -647,6 +675,7 @@ void solve( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom,
             newton.o.tol_rel = std::max( plain.tol_rel, o.surprise_rtol );
             const bool ok = run_stage( 0 );
             newton.o = plain;
+            if ( total.status == NewtonStats::SWITCH ) { accept(); return false; }   // ( MIXED: the double kernel takes it from here )
             if ( ! ok ) break;
             accept();
             // the density itself, the surprise watched
@@ -694,19 +723,20 @@ void solve( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom,
                 s_current = s;
                 a.swap( a1 );
                 fa.swap( fa1 );
-                if ( run_stage( 0 ) ) { accept(); return true; }
+                if ( run_stage( 0 ) || total.status == NewtonStats::SWITCH ) { accept(); return true; }   // ( MIXED: the double kernel from here )
                 if ( o.newton.trace ) std::printf( "  ( s = %.4e: abandoned )\n", s );
                 s_current = s_prev;                         // ( abandoned: the solved weights and their measures again )
                 a.swap( a1 );
                 fa.swap( fa1 );
                 return false;
             };
-            while ( s_current > 0 ) {
+            while ( s_current > 0 && total.status != NewtonStats::SWITCH ) {
                 // ( from `s_min`, the narrowest width, the density itself is tried even with cells under the threshold, as long as none is
                 //   empty: this is the last stage of the fixed ladder, and Newton passes it -- the layers of cells along M that wider
                 //   widths leave have all crossed it by then )
                 if ( try_width( 0, s_current <= s_min * ( 1 + 1e-12 ) ) )
                     break;
+                if ( total.status == NewtonStats::SWITCH ) break;
                 bool moved = false;
                 while ( ! moved ) {
                     const double s = std::max( s_current / r, s_min );
@@ -742,6 +772,8 @@ void solve( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom,
             ok = run_stage( int( scales.size() ) );
             newton.o.surprise = 0;
             accept();
+            if ( total.status == NewtonStats::SWITCH )   // ( MIXED: the double kernel takes it from here, `solve_mixed` )
+                break;
             if ( total.status == NewtonStats::SURPRISED )
                 ok = run_surprised();
             if ( total.status == NewtonStats::LINEAR_FAILURE )
@@ -749,7 +781,7 @@ void solve( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom,
         }
         // AUTO, the plain Newton failed -- or STAGNATED FAR from the tolerance ( `NewtonRules.h::far_stagnation`: stuck early, not at the
         // floor of the doubles ): the continuation, from the same start
-        if ( ( ! ok || far_stagnated ) && can_continue ) {
+        if ( ( ! ok || far_stagnated ) && can_continue && total.status != NewtonStats::SWITCH ) {
             if ( o.newton.trace ) std::printf( "  the plain Newton did not converge: width continuation from the start\n" );
             // ( a stagnated plain Newton is kept if the continuation does no better: it is on the density itself )
             const bool keep_plain = ok;
@@ -760,7 +792,8 @@ void solve( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom,
             w = w_start;
             enter_continuation();
             run_adaptive();
-            if ( keep_plain && total.status != NewtonStats::CONVERGED && ( s_current > 0 || ! ( total.residual < st_plain.residual ) ) ) {
+            if ( keep_plain && total.status != NewtonStats::CONVERGED && total.status != NewtonStats::SWITCH &&
+                 ( s_current > 0 || ! ( total.residual < st_plain.residual ) ) ) {
                 if ( o.newton.trace ) std::printf( "  ( the continuation does no better: the stagnated plain Newton is kept )\n" );
                 w.swap( w_plain );
                 a.swap( a_plain );
@@ -775,6 +808,36 @@ void solve( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom,
     } else
         run_adaptive();
     scales.resize( nb_stages );                         // ( for the stats: the stages actually run )
+
+    // MIXED, the float kernel: whatever it reached goes to the double kernel ( `solve_mixed` ), which writes every output -- a float
+    // solve that converged is checked by a diagram in double, and its moments are the double kernel's
+    if ( mx && ! mx->second ) {
+        std::vector<double> w_out = w;
+        if ( newton.anchor != 0 )
+            for ( double &x : w_out ) x -= w[ 0 ];
+        if constexpr ( decltype( bal )::groups )
+            bal.grp.weights_of( w, w_out );
+        mx->w.assign( w_out.begin() + off, w_out.begin() + off + n );
+        mx->status = total.status;
+        mx->why = total.switch_why;
+        mx->nb_iter = total.nb_iter;
+        mx->nb_backtracks = total.nb_backtracks;
+        mx->nb_diag = bal.nb_diag;
+        mx->nb_limit_rounds = total.nb_limit_rounds;
+        mx->nb_cell_lim = total.nb_cell_lim;
+        mx->nb_steps = int( nb_steps );
+        mx->it_switch = total.it_switch;
+        mx->t_majorant = bal.t_majorant;
+        mx->t_diag = bal.t_diag;
+        mx->t_asm = total.t_asm;
+        mx->t_lin = lin->st.total();
+        mx->t_lim = total.t_lim;
+        mx->residual0 = total.residual0;
+        mx->min_start_mass = min_start_mass;
+        mx->start = start;
+        mx->t_total = now() - t_begin;
+        return;
+    }
     hist.nb_steps.set( nb_steps );
 
     // THE FULL PROBLEM'S RESIDUAL, and the status when only the aggregated problem passed the test
@@ -796,6 +859,8 @@ void solve( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom,
 
     // the weights seed by seed ( with groups: `groups.py`'s weights; the precise virtual weights are in the diagram's views )
     std::vector<double> w_out = w;
+    if ( newton.anchor != 0 )                            // ( Newton's gauge was its anchor's, `Newton::anchor`: seed 0's again )
+        for ( double &x : w_out ) x -= w[ 0 ];
     if constexpr ( decltype( bal )::groups )
         bal.grp.weights_of( w, w_out );
     for ( SI i = 0; i < n; ++i )
@@ -828,31 +893,33 @@ void solve( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom,
     }
 
     auto put = [&]( int i, double v ) { stats( i ) = v; };
+    const MixedHandOver f0{};                            // ( MIXED, the double kernel: the float kernel's counters added )
+    const MixedHandOver &f = mx && mx->second ? *mx : f0;
     put( STATUS, double( total.status ) );
     put( RESIDUAL, total.residual );
-    put( RESIDUAL0, total.residual0 );
-    put( NB_ITER, double( total.nb_iter ) );
-    put( NB_DIAG, double( nb_diag_descent ) );
-    put( NB_BACKTRACKS, double( total.nb_backtracks ) );
-    put( T_MAJORANT, bal.t_majorant );
-    put( T_DIAG, bal.t_diag );
-    put( T_ASM, total.t_asm );
-    put( T_LIN, lin->st.total() );
-    put( T_LIM, total.t_lim );
+    put( RESIDUAL0, f.second ? f.residual0 : total.residual0 );
+    put( NB_ITER, double( total.nb_iter + f.nb_iter ) );
+    put( NB_DIAG, double( nb_diag_descent + f.nb_diag ) );
+    put( NB_BACKTRACKS, double( total.nb_backtracks + f.nb_backtracks ) );
+    put( T_MAJORANT, bal.t_majorant + f.t_majorant );
+    put( T_DIAG, bal.t_diag + f.t_diag );
+    put( T_ASM, total.t_asm + f.t_asm );
+    put( T_LIN, lin->st.total() + f.t_lin );
+    put( T_LIM, total.t_lim + f.t_lim );
     put( EPS, total.eps );
     put( DOMAIN_MASS, domain_mass );
     put( NB_OVERFLOWED, double( bal.nb_overflowed ) );
-    put( NB_CELL_LIM, double( total.nb_cell_lim ) );
-    put( NB_LIMIT_ROUNDS, double( total.nb_limit_rounds ) );
+    put( NB_CELL_LIM, double( total.nb_cell_lim + f.nb_cell_lim ) );
+    put( NB_LIMIT_ROUNDS, double( total.nb_limit_rounds + f.nb_limit_rounds ) );
     put( LIN_NB_HIERARCHIES, double( lin->st.nb_hierarchies ) );
     put( LIN_NB_ITER, double( lin->st.nb_iter ) );
     put( LIN_WORST, lin->st.worst );
-    put( START, double( start ) );
-    put( T_TOTAL, now() - t_begin );
+    put( START, double( f.second ? f.start : start ) );
+    put( T_TOTAL, now() - t_begin + f.t_total );
     put( NB_CONTINUATION_STEPS, double( scales.size() ) );
-    put( MIN_START_MASS, min_start_mass );
-    put( IT_SWITCH, double( total.it_switch ) );
-    put( IT_DOUBLE, 0 );                                 // ( one kernel: the card's mixed precision only )
+    put( MIN_START_MASS, f.second ? f.min_start_mass : min_start_mass );
+    put( IT_SWITCH, double( f.second && f.it_switch >= 0 ? f.it_switch : total.it_switch >= 0 ? total.it_switch + f.nb_iter : -1 ) );
+    put( IT_DOUBLE, double( f.nb_iter ) );               // ( the iteration where a mixed solve went to the double kernel; 0: one kernel )
     put( SCRATCH_BYTES, 0 );                             // ( the card's pool only )
     put( NB_CLUSTERS, double( newton.agg.nb_clusters() ) );
     put( NB_AGGREGATED, double( newton.agg.nb_aggregated() ) );
@@ -866,6 +933,25 @@ void solve( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom,
     }
     put( RESIDUAL_FULL, full );
     put( NB_POLISH, double( total.nb_polish ) );
+}
+
+/// MIXED PRECISION ( `precision = "mixed"`, the card's `gpu/Newton2D.cuh` alike ): the FLOAT kernel ( `solve<float>` on `dom_f` ) until
+/// `NewtonRules.h::MixedRule` hands over, then the DOUBLE one ( `solve<double>` on `dom_d` ) from the weights it reached -- a start of
+/// its own ( its smallest cells, its anchor, a full first step; the continuation if the float weights leave a cell under its threshold
+/// in double ) with the iterations left. The outputs are the double kernel's, the counters both kernels' ( `it_double`: the float
+/// kernel's iterations ).
+void solve_mixed( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom_f, const auto &dom_d, const auto &dist, const auto &nu_in,
+                  const auto &w0_in, const auto &dups_in, const auto &start_box_in, const SolverOptions &o, auto &&weights, auto &&hist, auto &&stats,
+                  auto &&masses, auto &&bary, auto &&cost, auto &&clusters ) {
+    MixedHandOver mx;
+    solve<float>( queue, pd, pd_in, dom_f, dist, nu_in, w0_in, dups_in, start_box_in, o, weights, hist, stats, masses, bary, cost, clusters, &mx );
+    if ( o.newton.trace )
+        std::printf( "  kernel float -> double after %d iterations ( %s )\n", mx.nb_iter, mx.why ? mx.why : NewtonStats::text( mx.status ) );
+    SolverOptions od = o;
+    od.newton.maxit = std::max( 1, o.newton.maxit - mx.nb_iter );
+    mx.second = true;
+    solve<double>( queue, pd, pd_in, dom_d, dist, nu_in, HostWeights{ mx.w.data() }, dups_in, start_box_in, od, weights, hist, stats, masses, bary, cost,
+                   clusters, &mx );
 }
 
 } // namespace sdotplan

@@ -4,13 +4,14 @@ What we are working on. Nothing on this page is available yet: names and interfa
 
 ## Ground metrics
 
-- **Periodic metrics**, beyond [Ground Metrics](./ground-metrics/periodicity): the CUDA solve with rotations and symmetries or an
-  image that is not a constant, 1D ( the circle ), the `"limits"` Newton step, the width continuation of an image.
+- **Periodic metrics**, beyond [Ground Metrics](./ground-metrics/periodicity): the CUDA solve with rotations and symmetries ( or an
+  image whose box the group does not translate along its axes ), 1D ( the circle ), the `"limits"` Newton step, the width
+  continuation of an image.
 - **Partial transport**, beyond [Ground Metrics](./ground-metrics/partial): a source heavier than the target, the
   penalized variant ( a sink of fixed weight ), gaussian targets and polynomial images, densities affine on pieces in 3D
-  ( `Mesh( degree = 1 )` ), an image on the card, the card's own linear solver for the bordered system.
+  ( `Mesh( degree = 1 )` ), the card in 3D and with an image, the card's own linear solver for the bordered system.
 - **Radial kernels**: costs built from radial functions of $\|x - y\|$, e.g. polynomials, piecewise functions... Beyond
-  `RadialExp` ( [Fokker-Planck](../examples/fokker-planck) ): 3D, the card, other densities than constant pieces, with a periodicity
+  `RadialExp` ( [Fokker-Planck](../examples/fokker-planck) ): the card in 3D, other densities than constant pieces, with a periodicity
   or a sink.
 
 ## Derivatives

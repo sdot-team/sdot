@@ -59,8 +59,36 @@ struct LinearSolver {
     double rel_tol = 0;
     /// ... and at most this many iterations ( 0: the solver's own )
     int    max_iter = 0;
+    /// THE SCALE OF EACH ROW, by seed ( null: none ): an iterative solve then stops on `| r_i / s_i |_2 <= tol | b_i / s_i |_2`
+    /// instead of `| r |_2 <= tol | b |_2` ( a row with `s_i <= 0` is left out ). Newton gives the cells' masses: a cell's mass must
+    /// move as asked RELATIVELY to itself, and a plain 2-norm, ruled by the large cells, leaves the rows of cells 1e-12 smaller unsolved
+    /// ( a cloud over 6 decades of radii, measured: steps refused at 1e-10, stagnation; exact solves converge ). Direct solvers ignore it
+    const std::vector<double> *row_scale = nullptr;
     /// the absolute residual the last solve reached ( 0: not reported, a direct solver )
     double last_residual = 0;
+};
+
+/// THE FLOOR OF A SOLVE IN THE NORM OF THE ROWS' SCALES ( `LinearSolver::row_scale` ): the residual a CG updates drifts from the
+/// true one, and for rows of cells 1e-21 the true one has a floor -- the rounding of `( L x )_i`, `eps |c_ij| |x|`, is the whole mass
+/// of such a cell ( spike3 1e5, the Voronoi start: true weighted residual stuck at 1e-1 after 3000 card iterations while the updated
+/// one went on down; the CPU's multigrid ran its 20000 iterations on two such systems, 35 s of the 37 of the linear solves ). So every
+/// `period` iterations the TRUE residual is computed ( watched only: replacing the updated one by it feeds the iteration that noise, and it
+/// diverged ): under the target the solve is done, and when it has not been divided by `1 / gain` over `patience` checks the floor is
+/// reached and the solve stops there ( what it reached is the answer, as at the maximum of iterations ). The card's `Linear2D.cuh` holds
+/// it; one matrix-vector product per check.
+struct FloorWatch {
+    int    period   = 32;
+    int    patience = 4;
+    double gain     = 0.5;
+    double best     = 1e300;
+    int    since    = 0;
+    enum { GO_ON = 0, DONE = 1, FLOOR = 2 };
+    /// `rr`: the true squared residual of this check, `target` the squared one the solve wants
+    int check( double rr, double target ) {
+        if ( rr <= target ) return DONE;
+        if ( rr < gain * gain * best ) { best = rr; since = 0; return GO_ON; }
+        return ++since >= patience ? FLOOR : GO_ON;
+    }
 };
 
 /// the settings of the solvers that have some ( `0` / `-1`: the default of the solver )

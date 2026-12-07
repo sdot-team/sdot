@@ -12,7 +12,7 @@
 //
 //   * the faces of `T` clipped by the planes of `C` that cut it ( one to three: the element is classified first );
 //   * on each of these planes, the SECTION of `T` ( a triangle or a quadrilateral ) clipped by the others -- a piece of the face
-//     of `C`, whose integral is also the facet's share ( `mesh3_cell` ).
+//     of `C`, whose integral is also the facet's share ( `elem3_cell` ).
 //
 // The elements are those the box of the cell meets, shared between the lanes of the warp, each done ONCE; only convex polygons
 // of a few vertices are clipped, never a polyhedron, and nothing is walked per face of the cell. ( Measured on 1e4 seeds and
@@ -26,6 +26,11 @@
 // Every integral is in the SEED's frame ( the cell's ), the mesh's nodes brought to it at the element: the moments are about
 // the seed, as the cells write them. `int lambda_a lambda_b lambda_c = ( 6, 2, 1 ) V / 120`, `int lambda_a lambda_b =
 // ( 1 + [ a = b ] ) V / 20`.
+//
+// = ANY KIND OF ELEMENT ( `elem3_cell` ): the same walk for a tetrahedron with an affine density ( `TetElem3`, `TetSource3`: the
+// mesh's hierarchy ) and for a pixel of an `Image` ( `DensImage3D.cuh::BoxElem3`, a constant or a trilinear polynomial, the pixels
+// found from the cell's box by their knots ): only the element's nodes, faces, sections and density differ. A density that is not
+// affine is integrated on the cones and the sections by the CPU's exact rule ( `integration/SimplexRule.h`, `tet_poly3`, `surface3` ).
 //
 // = THE GAUSSIANS ( `DensGauss3`, `gauss3_cell` ): CONES FROM THE CENTRE, CLOSED FORMS ON THE FACES
 //
@@ -51,6 +56,8 @@
 // =====================================================================================
 
 #include "Density2D.cuh"
+#include "../integration/SimplexRule.h"
+#include <type_traits>
 
 namespace sdot::gpu3d {
 
@@ -87,6 +94,11 @@ struct DensGauss3 {
     double        s2 = 0;                                ///< the continuation width, squared
     double        theta = 0.5, rel = 1e-6;               ///< `GaussianTree::theta`; `eps` ( `s2 > 0` ) or `eps_exact`
 };
+
+/// the densities of the card's 3D cells other than a constant ( `Newton2D.cuh::solve` checks it; `DensImage3D.cuh` adds the images )
+template<class D> constexpr bool is_dens3 = false;
+template<> constexpr bool is_dens3<DensMesh3> = true;
+template<> constexpr bool is_dens3<DensGauss3> = true;
 
 
 /// an affine function `c + G . ( x - x0 )` ( the seed's frame ): a barycentric coordinate, the density of an element, the
@@ -171,14 +183,46 @@ __device__ __forceinline__ void tet3( const double ( &X )[ 4 ], const double ( &
     }
 }
 
-/// the signed cones from `( gx, gy, gz )` on the fan of `p` ( its orientation by the order of its vertices ) of the affine `f`,
+// ---- POLYNOMIALS ON THE PIECES: a tetrahedron, a polygon --------------------------------------------------------------------
+// The density of an element is an `Affine3` ( a tetrahedron of a `Mesh`, a pixel of an `Image` of degree 0: closed forms, `tet3`
+// above ) or a polynomial of degree `F::degree` ( a pixel of an `Image( degree = 1 )`, trilinear: `DensImage3D.cuh::Trilinear3` ),
+// integrated by the CPU's exact rule ( `integration/SimplexRule.h`, Grundmann-Moller, the rule of `PolynomialPixel.h` ): degree
+// `F::degree` for the mass and the facets, two more for the moments.
+
+/// whether the density `F` of an element is affine ( the closed forms )
+template<class F> constexpr bool is_affine3 = std::is_same_v<F,Affine3>;
+/// whether it brings its own rule ( `F::own_rule`: `tet< MOM >( X, Y, Z, V, acc )` on a tetrahedron of signed volume `V`, `mean_tri( a, b, c )`
+/// its mean on a triangle -- `DensCodim3D.cuh::GaussAffine3`, not a polynomial )
+template<class F> constexpr bool own_rule3 = requires { F::own_rule; };
+
+/// THE TETRAHEDRON `( X, Y, Z )[ 0 .. 3 ]` of signed volume `V`, the polynomial `f`: its share of the mass and of the moments into
+/// `acc`, by the exact rule
+template<bool MOM,class F>
+__device__ __forceinline__ void tet_poly3( const double ( &X )[ 4 ], const double ( &Y )[ 4 ], const double ( &Z )[ 4 ], double V, const F &f, DensSums3 &acc ) {
+    sdot::integration::for_each_simplex_node<3,double>( F::degree + ( MOM ? 2 : 0 ), [&]( const double *b, double w ) {
+        const double x = b[ 0 ] * X[ 0 ] + b[ 1 ] * X[ 1 ] + b[ 2 ] * X[ 2 ] + b[ 3 ] * X[ 3 ];
+        const double y = b[ 0 ] * Y[ 0 ] + b[ 1 ] * Y[ 1 ] + b[ 2 ] * Y[ 2 ] + b[ 3 ] * Y[ 3 ];
+        const double z = b[ 0 ] * Z[ 0 ] + b[ 1 ] * Z[ 1 ] + b[ 2 ] * Z[ 2 ] + b[ 3 ] * Z[ 3 ];
+        const double v = V * w * f( x, y, z );
+        acc.m += v;
+        if constexpr ( MOM ) {
+            acc.mx += v * x; acc.my += v * y; acc.mz += v * z;
+            acc.m2 += v * ( x * x + y * y + z * z );
+        }
+    } );
+}
+
+/// the signed cones from `( gx, gy, gz )` on the fan of `p` ( its orientation by the order of its vertices ) of the density `f`,
 /// into `acc`
-template<bool MOM,class P>
-__device__ __forceinline__ void cones3( const P &p, double gx, double gy, double gz, const Affine3 &f, DensSums3 &acc ) {
+template<bool MOM,class P,class F>
+__device__ __forceinline__ void cones3( const P &p, double gx, double gy, double gz, const F &f, DensSums3 &acc ) {
     if ( p.n < 3 )
         return;
-    const double fg = f( gx, gy, gz );
-    const double f0 = f( p.x[ 0 ], p.y[ 0 ], p.z[ 0 ] );
+    [[maybe_unused]] double fg = 0, f0 = 0;
+    if constexpr ( is_affine3<F> ) {
+        fg = f( gx, gy, gz );
+        f0 = f( p.x[ 0 ], p.y[ 0 ], p.z[ 0 ] );
+    }
     for ( int j = 1; j + 1 < p.n; ++j ) {
         const double X[ 4 ] = { gx, p.x[ 0 ], p.x[ j ], p.x[ j + 1 ] };
         const double Y[ 4 ] = { gy, p.y[ 0 ], p.y[ j ], p.y[ j + 1 ] };
@@ -187,53 +231,141 @@ __device__ __forceinline__ void cones3( const P &p, double gx, double gy, double
         const double bx = X[ 2 ] - gx, by = Y[ 2 ] - gy, bz = Z[ 2 ] - gz;
         const double cx = X[ 3 ] - gx, cy = Y[ 3 ] - gy, cz = Z[ 3 ] - gz;
         const double V = ( ax * ( by * cz - bz * cy ) + ay * ( bz * cx - bx * cz ) + az * ( bx * cy - by * cx ) ) / 6;
-        const double F[ 4 ] = { fg, f0, f( X[ 2 ], Y[ 2 ], Z[ 2 ] ), f( X[ 3 ], Y[ 3 ], Z[ 3 ] ) };
-        tet3<MOM>( X, Y, Z, F, V, acc );
+        if constexpr ( is_affine3<F> ) {
+            const double F4[ 4 ] = { fg, f0, f( X[ 2 ], Y[ 2 ], Z[ 2 ] ), f( X[ 3 ], Y[ 3 ], Z[ 3 ] ) };
+            tet3<MOM>( X, Y, Z, F4, V, acc );
+        } else if constexpr ( own_rule3<F> )
+            f.template tet<MOM>( X, Y, Z, V, acc );
+        else
+            tet_poly3<MOM>( X, Y, Z, V, f, acc );
     }
 }
 
 /// `int f dA` on `p`, its area counted along `( nx, ny, nz )` ( signed: the orientation of `p` against it )
-template<class P>
-__device__ __forceinline__ double surface3( const P &p, const Affine3 &f, double nx, double ny, double nz ) {
+template<class P,class F>
+__device__ __forceinline__ double surface3( const P &p, const F &f, double nx, double ny, double nz ) {
     if ( p.n < 3 )
         return 0;
     const double nn = sqrt( nx * nx + ny * ny + nz * nz );
     if ( ! ( nn > 0 ) )
         return 0;
-    const double f0 = f( p.x[ 0 ], p.y[ 0 ], p.z[ 0 ] );
+    [[maybe_unused]] double f0 = 0;
+    if constexpr ( is_affine3<F> )
+        f0 = f( p.x[ 0 ], p.y[ 0 ], p.z[ 0 ] );
     double res = 0;
     for ( int j = 1; j + 1 < p.n; ++j ) {
         const double ax = p.x[ j ] - p.x[ 0 ], ay = p.y[ j ] - p.y[ 0 ], az = p.z[ j ] - p.z[ 0 ];
         const double bx = p.x[ j + 1 ] - p.x[ 0 ], by = p.y[ j + 1 ] - p.y[ 0 ], bz = p.z[ j + 1 ] - p.z[ 0 ];
         const double A = ( ( ay * bz - az * by ) * nx + ( az * bx - ax * bz ) * ny + ( ax * by - ay * bx ) * nz ) / ( 2 * nn );
-        res += A * ( f0 + f( p.x[ j ], p.y[ j ], p.z[ j ] ) + f( p.x[ j + 1 ], p.y[ j + 1 ], p.z[ j + 1 ] ) ) / 3;
+        if constexpr ( is_affine3<F> )
+            res += A * ( f0 + f( p.x[ j ], p.y[ j ], p.z[ j ] ) + f( p.x[ j + 1 ], p.y[ j + 1 ], p.z[ j + 1 ] ) ) / 3;
+        else if constexpr ( own_rule3<F> ) {
+            const double a[ 3 ] = { p.x[ 0 ], p.y[ 0 ], p.z[ 0 ] }, b[ 3 ] = { p.x[ j ], p.y[ j ], p.z[ j ] }, c[ 3 ] = { p.x[ j + 1 ], p.y[ j + 1 ], p.z[ j + 1 ] };
+            res += A * f.mean_tri( a, b, c );
+        } else
+            sdot::integration::for_each_simplex_node<2,double>( F::degree, [&]( const double *b, double w ) {
+                res += A * w * f( b[ 0 ] * p.x[ 0 ] + b[ 1 ] * p.x[ j ] + b[ 2 ] * p.x[ j + 1 ],
+                                  b[ 0 ] * p.y[ 0 ] + b[ 1 ] * p.y[ j ] + b[ 2 ] * p.y[ j + 1 ],
+                                  b[ 0 ] * p.z[ 0 ] + b[ 1 ] * p.z[ j ] + b[ 2 ] * p.z[ j + 1 ] );
+            } );
     }
     return res;
 }
 
-/// element `e` in the seed's frame ( the seed at `O` ): its nodes, its barycentric coordinates, its density
-struct Elem3 {
-    double  N[ 4 ][ 3 ];
-    Affine3 lam[ 4 ], f;
-};
-
-__device__ __forceinline__ void load_elem( const DensMesh3 &m, SI e, const double ( &O )[ 3 ], Elem3 &el ) {
-    const int *q = m.tet + 4 * e;
-    for ( int i = 0; i < 4; ++i )
-        for ( int c = 0; c < 3; ++c )
-            el.N[ i ][ c ] = m.pn[ 3 * q[ i ] + c ] - O[ c ];
-    for ( int i = 0; i < 4; ++i )
-        el.lam[ i ] = Affine3{ i == 0 ? 1.0 : 0.0, m.grad[ 12 * e + 3 * i ], m.grad[ 12 * e + 3 * i + 1 ], m.grad[ 12 * e + 3 * i + 2 ], el.N[ 0 ][ 0 ], el.N[ 0 ][ 1 ], el.N[ 0 ][ 2 ] };
-    el.f = Affine3{ m.val[ 4 * e ], 0, 0, 0, el.N[ 0 ][ 0 ], el.N[ 0 ][ 1 ], el.N[ 0 ][ 2 ] };
-    for ( int i = 0; i < 4; ++i ) {
-        el.f.gx += m.val[ 4 * e + i ] * el.lam[ i ].gx;
-        el.f.gy += m.val[ 4 * e + i ] * el.lam[ i ].gy;
-        el.f.gz += m.val[ 4 * e + i ] * el.lam[ i ].gz;
-    }
-}
-
-/// the tolerance on the barycentric coordinates ( a point on a plane of an element )
+/// the tolerance on the elements' own coordinates ( barycentric for a tetrahedron, in pixels for a voxel: a point on a face )
 constexpr double MESH3_TOL = 1e-10;
+
+// ---- THE ELEMENTS ---------------------------------------------------------------------------------------------------------------
+// What `elem3_cell` asks of an element ( in the seed's frame ), whatever its kind -- a tetrahedron of a `Mesh` here, a pixel of an
+// `Image` ( `DensImage3D.cuh::BoxElem3` ):
+//
+//   NV, NF          its nodes and faces ( `N[ NV ][ 3 ]`: the nodes )
+//   in[ NF ]        the affine functions of its faces, positive inside, on the scale of its own coordinates ( `MESH3_TOL` )
+//   f               its density ( an `Affine3`, or a polynomial of degree `F::degree` )
+//   face( i, P )    the vertices of face `i`, in turn ( `elem3_cell` turns them outward )
+//   section( h, tol, n, P )   the polygon of the element on a plane ( `h` the plane's values at the nodes ), counterclockwise about `n`
+//   whole<MOM>( acc )         the integrals on the whole element
+//
+// and of a SOURCE of elements: `for_each( lo, hi, lane, body )` calls `body( e )` on the `lane`-th of every 32 elements the box
+// `[ lo, hi ]` ( global coordinates ) meets, `load( e, O, el )` brings element `e` to the seed's frame ( `false`: nothing to integrate,
+// a zero density ).
+
+/// a tetrahedron of a `Mesh` ( `DensMesh3` ), in the seed's frame: its nodes, its barycentric coordinates ( face `i` opposite node
+/// `i` ), its density ( an `Affine3`, or one with its own rule: `DensCodim3D.cuh` )
+template<class F_>
+struct TetElemT {
+    static constexpr int NV = 4, NF = 4;
+    using F = F_;
+    double  N[ 4 ][ 3 ];
+    Affine3 in[ 4 ];
+    F       f;
+
+    template<class P>
+    __device__ __forceinline__ void face( int i, P &r ) const {
+        for ( int j = 0; j < 4; ++j )
+            if ( j != i ) r.push( N[ j ][ 0 ], N[ j ][ 1 ], N[ j ][ 2 ] );
+    }
+
+    /// the nodes on the plane and the crossings of the edges, as a convex polygon turning counterclockwise about `( nx, ny, nz )`
+    /// ( at most 4 vertices )
+    template<class P>
+    __device__ __forceinline__ void section( const double ( &h )[ 4 ], double tol, double nx, double ny, double nz, P &cap ) const {
+        cap.n = 0;
+        for ( int i = 0; i < 4; ++i )
+            if ( fabs( h[ i ] ) <= tol )
+                cap.push( N[ i ][ 0 ], N[ i ][ 1 ], N[ i ][ 2 ] );
+        for ( int i = 0; i < 4; ++i )
+            for ( int k = i + 1; k < 4; ++k )
+                if ( ( h[ i ] > tol && h[ k ] < -tol ) || ( h[ i ] < -tol && h[ k ] > tol ) ) {
+                    const double t = h[ i ] / ( h[ i ] - h[ k ] );
+                    cap.push( N[ i ][ 0 ] + t * ( N[ k ][ 0 ] - N[ i ][ 0 ] ), N[ i ][ 1 ] + t * ( N[ k ][ 1 ] - N[ i ][ 1 ] ),
+                              N[ i ][ 2 ] + t * ( N[ k ][ 2 ] - N[ i ][ 2 ] ) );
+                }
+        if ( cap.n < 3 ) {
+            cap.n = 0;
+            return;
+        }
+        // the orientation of ( 0, a, b ) about `n`
+        auto turn = [&]( int a, int b ) {
+            const double ax = cap.x[ a ] - cap.x[ 0 ], ay = cap.y[ a ] - cap.y[ 0 ], az = cap.z[ a ] - cap.z[ 0 ];
+            const double bx = cap.x[ b ] - cap.x[ 0 ], by = cap.y[ b ] - cap.y[ 0 ], bz = cap.z[ b ] - cap.z[ 0 ];
+            return ( ay * bz - az * by ) * nx + ( az * bx - ax * bz ) * ny + ( ax * by - ay * bx ) * nz;
+        };
+        auto swap = [&]( int a, int b ) {
+            const double tx = cap.x[ a ], ty = cap.y[ a ], tz = cap.z[ a ];
+            cap.x[ a ] = cap.x[ b ]; cap.y[ a ] = cap.y[ b ]; cap.z[ a ] = cap.z[ b ];
+            cap.x[ b ] = tx; cap.y[ b ] = ty; cap.z[ b ] = tz;
+        };
+        if ( cap.n == 4 ) {
+            // a quadrilateral: vertex 2 is the one opposite vertex 0 ( the two others on both sides of the diagonal )
+            if ( turn( 1, 2 ) * turn( 3, 2 ) > 0 ) {
+                if ( turn( 2, 1 ) * turn( 3, 1 ) < 0 ) swap( 1, 2 );   // 1 is opposite 0
+                else                                   swap( 3, 2 );   // 3 is
+            }
+            if ( turn( 1, 2 ) < 0 ) swap( 1, 3 );
+        } else if ( turn( 1, 2 ) < 0 )
+            swap( 1, 2 );
+    }
+
+    /// strictly inside the cell: the tetrahedron itself
+    template<bool MOM>
+    __device__ __forceinline__ void whole( DensSums3 &acc ) const {
+        const double X[ 4 ] = { N[ 0 ][ 0 ], N[ 1 ][ 0 ], N[ 2 ][ 0 ], N[ 3 ][ 0 ] };
+        const double Y[ 4 ] = { N[ 0 ][ 1 ], N[ 1 ][ 1 ], N[ 2 ][ 1 ], N[ 3 ][ 1 ] };
+        const double Z[ 4 ] = { N[ 0 ][ 2 ], N[ 1 ][ 2 ], N[ 2 ][ 2 ], N[ 3 ][ 2 ] };
+        const double ax = X[ 1 ] - X[ 0 ], ay = Y[ 1 ] - Y[ 0 ], az = Z[ 1 ] - Z[ 0 ];
+        const double bx = X[ 2 ] - X[ 0 ], by = Y[ 2 ] - Y[ 0 ], bz = Z[ 2 ] - Z[ 0 ];
+        const double cx = X[ 3 ] - X[ 0 ], cy = Y[ 3 ] - Y[ 0 ], cz = Z[ 3 ] - Z[ 0 ];
+        const double V = fabs( ax * ( by * cz - bz * cy ) + ay * ( bz * cx - bx * cz ) + az * ( bx * cy - by * cx ) ) / 6;
+        if constexpr ( own_rule3<F> )
+            f.template tet<MOM>( X, Y, Z, V, acc );
+        else {
+            const double F4[ 4 ] = { f( X[ 0 ], Y[ 0 ], Z[ 0 ] ), f( X[ 1 ], Y[ 1 ], Z[ 1 ] ), f( X[ 2 ], Y[ 2 ], Z[ 2 ] ), f( X[ 3 ], Y[ 3 ], Z[ 3 ] ) };
+            tet3<MOM>( X, Y, Z, F4, V, acc );
+        }
+    }
+};
+using TetElem3 = TetElemT<Affine3>;
 
 /// the hierarchy walked with the box `[ lo, hi ]` ( global coordinates ): `body( e )` for each element of a leaf it meets
 template<class F>
@@ -288,193 +420,263 @@ __device__ __forceinline__ void mesh3_gather( const DensMesh3 &m, const double (
         body( ids[ q ] );
 }
 
-/// THE SECTION of the element by a plane ( `h` its four nodes' signed values, positive inside, `tol` on that scale ): the nodes on
-/// it and the crossings of the edges, as a convex polygon turning counterclockwise about `( nx, ny, nz )` ( at most 4 vertices )
-template<class P>
-__device__ __forceinline__ void section3( const Elem3 &el, const double ( &h )[ 4 ], double tol, double nx, double ny, double nz, P &cap ) {
-    cap.n = 0;
-    for ( int i = 0; i < 4; ++i )
-        if ( fabs( h[ i ] ) <= tol )
-            cap.push( el.N[ i ][ 0 ], el.N[ i ][ 1 ], el.N[ i ][ 2 ] );
-    for ( int i = 0; i < 4; ++i )
-        for ( int k = i + 1; k < 4; ++k )
-            if ( ( h[ i ] > tol && h[ k ] < -tol ) || ( h[ i ] < -tol && h[ k ] > tol ) ) {
-                const double t = h[ i ] / ( h[ i ] - h[ k ] );
-                cap.push( el.N[ i ][ 0 ] + t * ( el.N[ k ][ 0 ] - el.N[ i ][ 0 ] ), el.N[ i ][ 1 ] + t * ( el.N[ k ][ 1 ] - el.N[ i ][ 1 ] ),
-                          el.N[ i ][ 2 ] + t * ( el.N[ k ][ 2 ] - el.N[ i ][ 2 ] ) );
-            }
-    if ( cap.n < 3 ) {
-        cap.n = 0;
-        return;
-    }
-    // the orientation of ( 0, a, b ) about `n`
-    auto turn = [&]( int a, int b ) {
-        const double ax = cap.x[ a ] - cap.x[ 0 ], ay = cap.y[ a ] - cap.y[ 0 ], az = cap.z[ a ] - cap.z[ 0 ];
-        const double bx = cap.x[ b ] - cap.x[ 0 ], by = cap.y[ b ] - cap.y[ 0 ], bz = cap.z[ b ] - cap.z[ 0 ];
-        return ( ay * bz - az * by ) * nx + ( az * bx - ax * bz ) * ny + ( ax * by - ay * bx ) * nz;
-    };
-    auto swap = [&]( int a, int b ) {
-        const double tx = cap.x[ a ], ty = cap.y[ a ], tz = cap.z[ a ];
-        cap.x[ a ] = cap.x[ b ]; cap.y[ a ] = cap.y[ b ]; cap.z[ a ] = cap.z[ b ];
-        cap.x[ b ] = tx; cap.y[ b ] = ty; cap.z[ b ] = tz;
-    };
-    if ( cap.n == 4 ) {
-        // a quadrilateral: vertex 2 is the one opposite vertex 0 ( the two others on both sides of the diagonal )
-        if ( turn( 1, 2 ) * turn( 3, 2 ) > 0 ) {
-            if ( turn( 2, 1 ) * turn( 3, 1 ) < 0 ) swap( 1, 2 );   // 1 is opposite 0
-            else                                   swap( 3, 2 );   // 3 is
-        }
-        if ( turn( 1, 2 ) < 0 ) swap( 1, 3 );
-    } else if ( turn( 1, 2 ) < 0 )
-        swap( 1, 2 );
-}
+/// the tetrahedra of a `Mesh` as a source of elements ( see above ): those of the hierarchy's leaves the box meets, the `lane`-th of
+/// every 32 met
+struct TetSource3 {
+    static constexpr bool COOP = false;
+    struct Span {};                                      ///< ( `elem3_cell`: no shared work on a mesh )
+    using Elem = TetElem3;
+    const DensMesh3 &m;
 
-/// A CELL AGAINST THE MESH: the planes `pl[ 4 j .. 4 j + 3 ]` ( `nc` of them, the seed's frame, OUTWARD normals: `n . x <= off`
-/// inside ), the box `[ lo, hi ]` of the cell ( seed's frame ), `L` its size. The elements the box meets are shared between the
-/// lanes ( the `lane`-th of every 32 ), each one CLASSIFIED against the planes:
+    template<class B>
+    __device__ __forceinline__ void for_each( const double ( &lo )[ 3 ], const double ( &hi )[ 3 ], int lane, B &&body ) const {
+        int count = 0;
+        mesh3_gather( m, lo, hi, [&]( SI ) { return ( count++ & 31 ) == lane; }, body );
+    }
+
+    __device__ __forceinline__ bool load( SI e, const double ( &O )[ 3 ], TetElem3 &el ) const {
+        const int *q = m.tet + 4 * e;
+        for ( int i = 0; i < 4; ++i )
+            for ( int c = 0; c < 3; ++c )
+                el.N[ i ][ c ] = m.pn[ 3 * q[ i ] + c ] - O[ c ];
+        for ( int i = 0; i < 4; ++i )
+            el.in[ i ] = Affine3{ i == 0 ? 1.0 : 0.0, m.grad[ 12 * e + 3 * i ], m.grad[ 12 * e + 3 * i + 1 ], m.grad[ 12 * e + 3 * i + 2 ], el.N[ 0 ][ 0 ], el.N[ 0 ][ 1 ], el.N[ 0 ][ 2 ] };
+        el.f = Affine3{ m.val[ 4 * e ], 0, 0, 0, el.N[ 0 ][ 0 ], el.N[ 0 ][ 1 ], el.N[ 0 ][ 2 ] };
+        for ( int i = 0; i < 4; ++i ) {
+            el.f.gx += m.val[ 4 * e + i ] * el.in[ i ].gx;
+            el.f.gy += m.val[ 4 * e + i ] * el.in[ i ].gy;
+            el.f.gz += m.val[ 4 * e + i ] * el.in[ i ].gz;
+        }
+        return true;
+    }
+};
+
+/// A CELL AGAINST THE ELEMENTS OF A DENSITY ( any kind: see above ): the planes `pl[ 4 j .. 4 j + 3 ]` ( `nc` of them, the seed's
+/// frame, OUTWARD normals: `n . x <= off` inside ), the box `[ lo, hi ]` of the cell ( seed's frame ), `L` its size. The elements the
+/// box meets are shared between the lanes, each one CLASSIFIED against the planes:
 ///
 ///   * on the outer side of a plane, or with no node strictly inside one of those that cut it ( a flat intersection ): nothing;
-///   * strictly inside all the planes: its own integral ( closed form );
+///   * strictly inside all the planes: its own integral ( `whole` );
 ///   * else, cut by the `act` planes ( those it has a node not strictly inside ): `C INTERSECT T` is bounded by the faces of `T`
 ///     clipped by them, and on each of them by the SECTION of `T` clipped by the others -- the cones from `g` of both into `acc`,
 ///     and the sections are the pieces of the cell's facets: `int rho dA` on plane `j` into `fl[ j ]` ( `FAC`, `j < FL` ).
 ///
 /// An element cut by MANY planes ( larger than the cell, or about its size ) would clip each of its sections by all the others,
 /// a cost in their number squared: from `SECT_MAX` planes on, the piece on plane `j` is the cell's face `j` ( `face( j, P )`, the
-/// caller's: outward, `false` when it can not ) clipped by the four half-spaces of the element instead.
+/// caller's: outward, `false` when it can not ) clipped by the half-spaces of the element instead.
 ///
 /// Only the planes that carry a face of the cell count ( `has_face( j )` ): the others are cuts made redundant by later ones,
 /// which an element larger than the cell would see as cutting it, for nothing.
-template<bool MOM,bool FAC,int FL,class Face,class HasFace>
-__device__ __forceinline__ void mesh3_cell( const DensMesh3 &m, const double ( &O )[ 3 ], const double ( &g )[ 3 ], const double *pl, int nc,
+/// the planes of the cell that cut the element `el` ( `act[ 0 .. na )`, see `elem3_cell` ): `-1` when it is outside the cell, or flat
+/// against one of its planes, or cut by more than `ACT` planes; `0` when it is strictly inside
+template<int ACT,class El,class HasFace>
+__device__ __forceinline__ int elem3_classify( const El &el, const double *pl, int nc, double L, double tol, const HasFace &has_face, int ( &act )[ ACT ] ) {
+    constexpr int NV = El::NV;
+    // ( the planes' values at the nodes are `|n|_1` times the distance inside: no square root. The FLOAT decides the planes the
+    //   element is far from, a margin of `1e-4 L` far above its rounding; the double the others )
+    int na = 0;
+    float fN[ NV ][ 3 ];
+    for ( int i = 0; i < NV; ++i ) for ( int c = 0; c < 3; ++c ) fN[ i ][ c ] = float( el.N[ i ][ c ] );
+    for ( int j = 0; j < nc; ++j ) {
+        if ( ! has_face( j ) )
+            continue;
+        const double nx = pl[ 4 * j ], ny = pl[ 4 * j + 1 ], nz = pl[ 4 * j + 2 ], off = pl[ 4 * j + 3 ];
+        const float fnx = float( nx ), fny = float( ny ), fnz = float( nz ), foff = float( off );
+        const float fm = 1e-4f * float( L ) * ( fabsf( fnx ) + fabsf( fny ) + fabsf( fnz ) );
+        int fin = 0, fout = 0;
+        for ( int i = 0; i < NV; ++i ) {
+            const float hf = foff - ( fnx * fN[ i ][ 0 ] + fny * fN[ i ][ 1 ] + fnz * fN[ i ][ 2 ] );
+            fin += hf > fm;
+            fout += hf < -fm;
+        }
+        if ( fout == NV )
+            return -1;                                   // outside
+        if ( fin == NV )
+            continue;                                    // inside
+        const double tj = tol * ( fabs( nx ) + fabs( ny ) + fabs( nz ) );
+        int nout = 0, nin = 0;
+        for ( int i = 0; i < NV; ++i ) {
+            const double h = off - ( nx * el.N[ i ][ 0 ] + ny * el.N[ i ][ 1 ] + nz * el.N[ i ][ 2 ] );
+            nout += h < -tj;
+            nin += h > tj;
+        }
+        if ( nout == NV || ( nin == 0 && tj > 0 ) )
+            return -1;                                   // outside, or flat against the plane
+        if ( nin < NV ) {
+            if ( na == ACT )
+                return -1;                               // ( a cell of more than `ACT` planes, all cutting one element )
+            act[ na++ ] = j;
+        }
+    }
+    return na;
+}
+
+/// ONE PIECE OF THE WORK on an element cut by the planes `act[ 0 .. na )` ( see `elem3_cell` ): `it < NF` the face `it` of the element
+/// clipped by them, else the section on the plane `act[ it - NF ]`. `held`: the element holds the cell's box ( its faces are out of
+/// the cell, and the pieces of the cell's faces are the faces themselves: `face( j, P )`, unclipped )
+template<int CAP,bool MOM,bool FAC,int FL,int ACT,class El,class Face>
+__device__ __forceinline__ void elem3_item( const El &el, const int ( &act )[ ACT ], int na, int it, bool held, const double ( &g )[ 3 ], const double *pl,
+                                            double tol, DensSums3 &acc, double *fl, const Face &face ) {
+    constexpr int NV = El::NV, NF = El::NF, SECT_MAX = 3;
+    // THE APEX of the cones: the piece `C INTERSECT T` is closed, so any point does; an element may bring its own ( `apex`: a pixel
+    // takes the cell's point clamped into itself ), so that its polynomial is never evaluated outside it -- a pixel of an
+    // `Image( degree = 3 )` 1e-3 wide, 0.1 from the cell's centre, read its cubic at `t ~ 100` and the cones lost 1e-7 of the
+    // cell's mass to the cancellation, a different amount on each side of a change of the pieces ( a stalled Newton, 2026-12-06 )
+    double ga[ 3 ] = { g[ 0 ], g[ 1 ], g[ 2 ] };
+    if constexpr ( requires { el.apex( ga ); } )
+        el.apex( ga );
+    auto plane = [&]( int q ) {
+        const int j = act[ q ];
+        return Affine3{ pl[ 4 * j + 3 ], -pl[ 4 * j ], -pl[ 4 * j + 1 ], -pl[ 4 * j + 2 ], 0, 0, 0 };
+    };
+    auto tol_of = [&]( int q ) {
+        const int j = act[ q ];
+        return tol * ( fabs( pl[ 4 * j ] ) + fabs( pl[ 4 * j + 1 ] ) + fabs( pl[ 4 * j + 2 ] ) );
+    };
+    if ( it < NF ) {
+        // a face of the element clipped by the planes that cut it ( dropped on one with the same outward normal )
+        const int i = it;
+        Poly3<CAP> r;
+        el.face( i, r );
+        // outward: the normal of `( r0, r1, r2 )` against the gradient of `in[ i ]` ( which points inward )
+        const double ux = r.x[ 1 ] - r.x[ 0 ], uy = r.y[ 1 ] - r.y[ 0 ], uz = r.z[ 1 ] - r.z[ 0 ];
+        const double vx = r.x[ 2 ] - r.x[ 0 ], vy = r.y[ 2 ] - r.y[ 0 ], vz = r.z[ 2 ] - r.z[ 0 ];
+        const double nr = ( uy * vz - uz * vy ) * el.in[ i ].gx + ( uz * vx - ux * vz ) * el.in[ i ].gy + ( ux * vy - uy * vx ) * el.in[ i ].gz;
+        if ( nr > 0 )
+            for ( int a = 1, b = r.n - 1; a < b; ++a, --b ) {
+                const double tx = r.x[ a ], ty = r.y[ a ], tz = r.z[ a ];
+                r.x[ a ] = r.x[ b ]; r.y[ a ] = r.y[ b ]; r.z[ a ] = r.z[ b ];
+                r.x[ b ] = tx; r.y[ b ] = ty; r.z[ b ] = tz;
+            }
+        bool keep = true;
+        for ( int q = 0; q < na && keep && r.n >= 3; ++q ) {
+            const int j = act[ q ];
+            if ( clip3( r, plane( q ), tol_of( q ) ) == CLIP_ON )
+                keep = el.in[ i ].gx * pl[ 4 * j ] + el.in[ i ].gy * pl[ 4 * j + 1 ] + el.in[ i ].gz * pl[ 4 * j + 2 ] > 0;   // ( normals opposite )
+        }
+        if ( keep )
+            cones3<MOM>( r, ga[ 0 ], ga[ 1 ], ga[ 2 ], el.f, acc );
+        return;
+    }
+    // a section: the piece of the cell's face in the element
+    const int q = it - NF, j = act[ q ];
+    Poly3<CAP> cap;
+    bool by_face = false;
+    if constexpr ( CAP >= 32 )
+        by_face = ( held || na >= SECT_MAX ) && face( j, cap );
+    if ( by_face ) {
+        if ( ! held )
+            for ( int i = 0; i < NF && cap.n >= 3; ++i )
+                clip3( cap, el.in[ i ], MESH3_TOL );     // ( on a face of the element: kept whole )
+    } else {
+        const Affine3 hq = plane( q );
+        double hn[ NV ];
+        for ( int i = 0; i < NV; ++i )
+            hn[ i ] = hq( el.N[ i ][ 0 ], el.N[ i ][ 1 ], el.N[ i ][ 2 ] );
+        el.section( hn, tol_of( q ), pl[ 4 * j ], pl[ 4 * j + 1 ], pl[ 4 * j + 2 ], cap );
+        for ( int k = 0; k < na && cap.n >= 3; ++k )
+            if ( k != q )
+                clip3( cap, plane( k ), tol_of( k ) );
+    }
+    if ( cap.n < 3 )
+        return;
+    cones3<MOM>( cap, ga[ 0 ], ga[ 1 ], ga[ 2 ], el.f, acc );
+    if constexpr ( FAC )
+        if ( j < FL )
+            fl[ j ] += surface3( cap, el.f, pl[ 4 * j ], pl[ 4 * j + 1 ], pl[ 4 * j + 2 ] );
+}
+
+template<bool MOM,bool FAC,int FL,class Src,class Face,class HasFace>
+__device__ __forceinline__ void elem3_cell( const Src &src, const double ( &O )[ 3 ], const double ( &g )[ 3 ], const double *pl, int nc,
                                             const double ( &lo )[ 3 ], const double ( &hi )[ 3 ], double L, int lane, DensSums3 &acc, double *fl,
                                             const Face &face, const HasFace &has_face ) {
+    using El = typename Src::Elem;
+    constexpr int NF = El::NF;
     constexpr int SECT_MAX = 3;
+    // ( an element larger than the cell is cut by most of its planes: up to `ACT` of them )
+    constexpr int ACT = 64;
     double glo[ 3 ], ghi[ 3 ];
     for ( int c = 0; c < 3; ++c ) { glo[ c ] = O[ c ] + lo[ c ]; ghi[ c ] = O[ c ] + hi[ c ]; }
     const double tol = 1e-10 * L;
-    int count = 0;
-    mesh3_gather( m, glo, ghi, [&]( SI ) { return ( count++ & 31 ) == lane; }, [&]( SI e ) {
-        Elem3 el;
-        load_elem( m, e, O, el );
-        // the planes that cut the element ( `act` ), their values at the nodes ( `|n|_1` times the distance inside: no square root )
-        // ( an element larger than the cell is cut by most of its planes: up to `ACT` of them )
-        // The FLOAT decides the planes the element is far from ( a margin of `1e-4 L`, far above its rounding ), the double the others
-        constexpr int ACT = 64;
-        int act[ ACT ], na = 0;
-        float fN[ 4 ][ 3 ];
-        for ( int i = 0; i < 4; ++i ) for ( int c = 0; c < 3; ++c ) fN[ i ][ c ] = float( el.N[ i ][ c ] );
-        for ( int j = 0; j < nc; ++j ) {
-            if ( ! has_face( j ) )
-                continue;
-            const double nx = pl[ 4 * j ], ny = pl[ 4 * j + 1 ], nz = pl[ 4 * j + 2 ], off = pl[ 4 * j + 3 ];
-            const float fnx = float( nx ), fny = float( ny ), fnz = float( nz ), foff = float( off );
-            const float fm = 1e-4f * float( L ) * ( fabsf( fnx ) + fabsf( fny ) + fabsf( fnz ) );
-            int fin = 0, fout = 0;
-            for ( int i = 0; i < 4; ++i ) {
-                const float hf = foff - ( fnx * fN[ i ][ 0 ] + fny * fN[ i ][ 1 ] + fnz * fN[ i ][ 2 ] );
-                fin += hf > fm;
-                fout += hf < -fm;
+    // the polygons in local arrays of `CAP` vertices: 8 for an element cut by one or two planes ( a section of 4 to 6 vertices
+    // clipped once, a face twice ), 32 else ( the faces of the cell ) -- a smaller frame, half the time of the clipping
+    auto items = [&]( const El &el, const int ( &act )[ ACT ], int na, int first, int step, bool held ) {
+        const int nb = ( held ? 0 : NF ) + na, skip = held ? NF : 0;
+        if ( na < SECT_MAX && ! held ) {
+            for ( int it = first; it < nb; it += step )
+                elem3_item<8,MOM,FAC,FL>( el, act, na, it + skip, held, g, pl, tol, acc, fl, face );
+        } else {
+            for ( int it = first; it < nb; it += step )
+                elem3_item<32,MOM,FAC,FL>( el, act, na, it + skip, held, g, pl, tol, acc, fl, face );
+        }
+    };
+    // ( shared only when the cell meets at most 32 elements: past that every lane has its own, and sharing measured 2x slower on
+    //   128^3 pixels for 1e5 cells, ~100 pixels a cell )
+    bool coop = false;
+    [[maybe_unused]] typename Src::Span sp{};
+    if constexpr ( Src::COOP ) coop = src.coop() && src.span( glo, ghi, sp ) && sp.total <= 32;
+    if constexpr ( Src::COOP ) if ( coop ) {
+        // THE ELEMENTS LARGER THAN THE CELL ( the pixels of a coarse image ): a cell meets a few of them, each cut by most of its
+        // planes -- one lane per element left the other lanes idle ( 1 to 8 busy lanes of 32 ). Here each lane classifies one
+        // element of every 32, does the whole ones and those cut by one or two planes, and THE ONES CUT BY MORE ARE SHARED: their
+        // faces and sections spread on the warp
+        for ( SI base = 0; base < sp.total; base += 32 ) {
+            const SI q = base + lane;
+            El el;
+            int act[ ACT ];
+            int na = -1;
+            SI e = -1;
+            if ( q < sp.total ) {
+                e = src.at( sp, q );
+                if ( src.load( e, O, el ) )
+                    na = elem3_classify<ACT>( el, pl, nc, L, tol, has_face, act );
+                if ( na == 0 )
+                    el.template whole<MOM>( acc );       // strictly inside the cell: the element itself
+                else if ( na > 0 && na < SECT_MAX ) {
+                    items( el, act, na, 0, 1, false );   // ( cut by one or two planes: a few small polygons, its own lane )
+                    na = -1;
+                }
             }
-            if ( fout == 4 )
-                return;                                  // outside
-            if ( fin == 4 )
-                continue;                                // inside
-            const double tj = tol * ( fabs( nx ) + fabs( ny ) + fabs( nz ) );
-            double h[ 4 ];
-            int nout = 0, nin = 0;
-            for ( int i = 0; i < 4; ++i ) {
-                h[ i ] = off - ( nx * el.N[ i ][ 0 ] + ny * el.N[ i ][ 1 ] + nz * el.N[ i ][ 2 ] );
-                nout += h[ i ] < -tj;
-                nin += h[ i ] > tj;
-            }
-            if ( nout == 4 || ( nin == 0 && tj > 0 ) )
-                return;                                  // outside, or flat against the plane
-            if ( nin < 4 ) {
-                if ( na == ACT )
-                    return;                              // ( a cell of more than 64 planes, all cutting one element )
-                act[ na++ ] = j;
+            // ( shared, the pixels cut by many planes only: measured on 128^3 pixels for 1e5 cells, ~40 pixels a cell, most cut by
+            //   one or two planes, sharing them all was twice as slow as a lane each )
+            unsigned cut = __ballot_sync( 0xffffffffu, na > 0 );
+            while ( cut ) {
+                const int src_lane = __ffs( cut ) - 1;
+                cut &= cut - 1;
+                const SI es = __shfl_sync( 0xffffffffu, e, src_lane );
+                const int ns = __shfl_sync( 0xffffffffu, na, src_lane );
+                int as[ ACT ];
+                for ( int k = 0; k < ns; ++k )
+                    as[ k ] = __shfl_sync( 0xffffffffu, act[ k < na ? k : 0 ], src_lane );
+                src.load( es, O, el );                   // ( the lane's own element is done with: its registers again )
+                items( el, as, ns, lane, 32, el.holds( lo, hi, 1e-9 * L ) );
             }
         }
-        if ( na == 0 ) {
-            // strictly inside the cell: the element itself
-            const double X[ 4 ] = { el.N[ 0 ][ 0 ], el.N[ 1 ][ 0 ], el.N[ 2 ][ 0 ], el.N[ 3 ][ 0 ] };
-            const double Y[ 4 ] = { el.N[ 0 ][ 1 ], el.N[ 1 ][ 1 ], el.N[ 2 ][ 1 ], el.N[ 3 ][ 1 ] };
-            const double Z[ 4 ] = { el.N[ 0 ][ 2 ], el.N[ 1 ][ 2 ], el.N[ 2 ][ 2 ], el.N[ 3 ][ 2 ] };
-            const double ax = X[ 1 ] - X[ 0 ], ay = Y[ 1 ] - Y[ 0 ], az = Z[ 1 ] - Z[ 0 ];
-            const double bx = X[ 2 ] - X[ 0 ], by = Y[ 2 ] - Y[ 0 ], bz = Z[ 2 ] - Z[ 0 ];
-            const double cx = X[ 3 ] - X[ 0 ], cy = Y[ 3 ] - Y[ 0 ], cz = Z[ 3 ] - Z[ 0 ];
-            const double V = fabs( ax * ( by * cz - bz * cy ) + ay * ( bz * cx - bx * cz ) + az * ( bx * cy - by * cx ) ) / 6;
-            const double F[ 4 ] = { el.f( X[ 0 ], Y[ 0 ], Z[ 0 ] ), el.f( X[ 1 ], Y[ 1 ], Z[ 1 ] ), el.f( X[ 2 ], Y[ 2 ], Z[ 2 ] ), el.f( X[ 3 ], Y[ 3 ], Z[ 3 ] ) };
-            tet3<MOM>( X, Y, Z, F, V, acc );
-            return;
-        }
-        auto plane = [&]( int q ) {
-            const int j = act[ q ];
-            return Affine3{ pl[ 4 * j + 3 ], -pl[ 4 * j ], -pl[ 4 * j + 1 ], -pl[ 4 * j + 2 ], 0, 0, 0 };
-        };
-        auto tol_of = [&]( int q ) {
-            const int j = act[ q ];
-            return tol * ( fabs( pl[ 4 * j ] ) + fabs( pl[ 4 * j + 1 ] ) + fabs( pl[ 4 * j + 2 ] ) );
-        };
-        // the polygons in local arrays of `CAP` vertices: 8 for an element cut by one or two planes ( a section of 4 vertices clipped
-        // once, a triangle twice ), 32 else ( the faces of the cell ) -- a smaller frame, half the time of the clipping
-        auto cut = [&]<int CAP>() {
-            // the faces of the element clipped by the planes that cut it ( dropped on one with the same outward normal )
-            for ( int i = 0; i < 4; ++i ) {
-                Poly3<CAP> r;
-                for ( int j = 0; j < 4; ++j )
-                    if ( j != i ) r.push( el.N[ j ][ 0 ], el.N[ j ][ 1 ], el.N[ j ][ 2 ] );
-                // outward: the normal of `( r0, r1, r2 )` against the gradient of `lambda_i` ( which points inward )
-                const double ux = r.x[ 1 ] - r.x[ 0 ], uy = r.y[ 1 ] - r.y[ 0 ], uz = r.z[ 1 ] - r.z[ 0 ];
-                const double vx = r.x[ 2 ] - r.x[ 0 ], vy = r.y[ 2 ] - r.y[ 0 ], vz = r.z[ 2 ] - r.z[ 0 ];
-                const double nr = ( uy * vz - uz * vy ) * el.lam[ i ].gx + ( uz * vx - ux * vz ) * el.lam[ i ].gy + ( ux * vy - uy * vx ) * el.lam[ i ].gz;
-                if ( nr > 0 ) {
-                    const double tx = r.x[ 1 ], ty = r.y[ 1 ], tz = r.z[ 1 ];
-                    r.x[ 1 ] = r.x[ 2 ]; r.y[ 1 ] = r.y[ 2 ]; r.z[ 1 ] = r.z[ 2 ];
-                    r.x[ 2 ] = tx; r.y[ 2 ] = ty; r.z[ 2 ] = tz;
-                }
-                bool keep = true;
-                for ( int q = 0; q < na && keep && r.n >= 3; ++q ) {
-                    const int j = act[ q ];
-                    if ( clip3( r, plane( q ), tol_of( q ) ) == CLIP_ON )
-                        keep = el.lam[ i ].gx * pl[ 4 * j ] + el.lam[ i ].gy * pl[ 4 * j + 1 ] + el.lam[ i ].gz * pl[ 4 * j + 2 ] > 0;   // ( normals opposite )
-                }
-                if ( keep )
-                    cones3<MOM>( r, g[ 0 ], g[ 1 ], g[ 2 ], el.f, acc );
+    }
+    if ( ! coop ) {
+        src.for_each( glo, ghi, lane, [&]( SI e ) {
+            El el;
+            if ( ! src.load( e, O, el ) )
+                return;
+            int act[ ACT ];
+            const int na = elem3_classify<ACT>( el, pl, nc, L, tol, has_face, act );
+            if ( na < 0 )
+                return;
+            if ( na == 0 ) {
+                el.template whole<MOM>( acc );           // strictly inside the cell: the element itself
+                return;
             }
-            // the sections: the pieces of the cell's faces in the element
-            for ( int q = 0; q < na; ++q ) {
-                const int j = act[ q ];
-                const Affine3 hq = plane( q );
-                const double hn[ 4 ] = { hq( el.N[ 0 ][ 0 ], el.N[ 0 ][ 1 ], el.N[ 0 ][ 2 ] ), hq( el.N[ 1 ][ 0 ], el.N[ 1 ][ 1 ], el.N[ 1 ][ 2 ] ),
-                                         hq( el.N[ 2 ][ 0 ], el.N[ 2 ][ 1 ], el.N[ 2 ][ 2 ] ), hq( el.N[ 3 ][ 0 ], el.N[ 3 ][ 1 ], el.N[ 3 ][ 2 ] ) };
-                Poly3<CAP> cap;
-                bool by_face = false;
-                if constexpr ( CAP >= 32 )
-                    by_face = face( j, cap );
-                if ( by_face ) {
-                    for ( int i = 0; i < 4 && cap.n >= 3; ++i )
-                        clip3( cap, el.lam[ i ], MESH3_TOL );   // ( on a face of the element: kept whole )
-                } else {
-                    section3( el, hn, tol_of( q ), pl[ 4 * j ], pl[ 4 * j + 1 ], pl[ 4 * j + 2 ], cap );
-                    for ( int k = 0; k < na && cap.n >= 3; ++k )
-                        if ( k != q )
-                            clip3( cap, plane( k ), tol_of( k ) );
-                }
-                if ( cap.n < 3 )
-                    continue;
-                cones3<MOM>( cap, g[ 0 ], g[ 1 ], g[ 2 ], el.f, acc );
-                if constexpr ( FAC )
-                    if ( j < FL )
-                        fl[ j ] += surface3( cap, el.f, pl[ 4 * j ], pl[ 4 * j + 1 ], pl[ 4 * j + 2 ] );
-            }
-        };
-        if ( na < SECT_MAX )
-            cut.template operator()<8>();
-        else
-            cut.template operator()<32>();
-    } );
+            items( el, act, na, 0, 1, false );
+        } );
+    }
+}
+
+/// A CELL AGAINST THE MESH ( `elem3_cell` on its tetrahedra )
+template<bool MOM,bool FAC,int FL,class Face,class HasFace>
+__device__ __forceinline__ void dens3_cell( const DensMesh3 &m, const double ( &O )[ 3 ], const double ( &g )[ 3 ], const double *pl, int nc,
+                                            const double ( &lo )[ 3 ], const double ( &hi )[ 3 ], double L, int lane, DensSums3 &acc, double *fl,
+                                            const Face &face, const HasFace &has_face ) {
+    elem3_cell<MOM,FAC,FL>( TetSource3{ m }, O, g, pl, nc, lo, hi, L, lane, acc, fl, face, has_face );
 }
 
 
@@ -941,3 +1143,6 @@ __device__ __forceinline__ void gauss3_cell( const DensGauss3 &g, const double (
 }
 
 } // namespace sdot::gpu3d
+
+#include "DensImage3D.cuh"
+#include "DensCodim3D.cuh"

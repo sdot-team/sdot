@@ -277,7 +277,6 @@ struct TensorPrecondN {
 };
 
 /// THE PCG on the padded vectors. `M( r, z )`: the preconditioner ( padded ). Returns the number of iterations
-inline double pcg3_t[ 3 ] = {};                     // ( TEMPORARY: ms in the matvec, the preconditioner, the rest )
 template<class Prec>
 int pcg3( const Op3 &op, Prec &&M, const std::vector<T> &b, std::vector<T> &x, T rtol, int maxit ) {
     const SI PP = op.PP;
@@ -316,9 +315,7 @@ int pcg3( const Op3 &op, Prec &&M, const std::vector<T> &b, std::vector<T> &x, T
     double rz = inner( [&]( SI i ) { return double( r[ i ] ) * z[ i ]; } );
     int it = 0;
     for( ; it < maxit; ++it ) {
-        const double t0 = now_ms();
         op.apply( p.data(), q.data() );
-        pcg3_t[ 0 ] += now_ms() - t0;
         const double pq = inner( [&]( SI i ) { return double( p[ i ] ) * q[ i ]; } );
         if( ! ( pq > 0 ) ) break;
         const T al = T( rz / pq );
@@ -331,9 +328,7 @@ int pcg3( const Op3 &op, Prec &&M, const std::vector<T> &b, std::vector<T> &x, T
             return s;
         } );
         if( rr <= double( rtol ) * rtol * bb ) { ++it; break; }
-        const double t1 = now_ms();
         M( r, z );
-        pcg3_t[ 1 ] += now_ms() - t1;
         center( z );
         const double rz2 = inner( [&]( SI i ) { return double( r[ i ] ) * z[ i ]; } );
         const T be = T( rz2 / rz );

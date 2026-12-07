@@ -28,7 +28,7 @@ OUT = ROOT / "docs" / "api"
 PAGES = {
     "ot-plan": ( "W2 and Plans", """The transport: `w2` for the distance, `plan` for the plan, `ot_solve` for the plan with the settings of
 the solver, `OtProblem` to solve again and again. See [Guide: plans and settings](/guide/ot-plan).""",
-                 [ "w2", "plan", "ot_solve", "OtProblem", "Iterative", "Direct", "OtNotConverged", "SdotPlanNd", "SdotPlan1d", "ContinuousOtPlan1d", "RadialExp",
+                 [ "w2", "plan", "ot_solve", "OtProblem", "Iterative", "Direct", "OtNotConverged", "SdotPlanNd", "SdotPlan1d", "SdotPlan1dCells", "ContinuousOtPlan1d", "RadialExp",
                    "quantization", "wrap" ] ),
     "distributions": ( "Distributions", """The sources ( diracs ) and the targets ( densities ). See [Guide: Distributions](/guide/distributions/).""",
                        [ "SumOfDiracs", "SumOfDiracs1d", "SumOfDiracsOnAGrid", "ProjectedSumOfDiracs", "ProjectedSumOfTents", "ProjectedSumOfAnisotropicTents", "Box", "ConvexHull", "Polytope",

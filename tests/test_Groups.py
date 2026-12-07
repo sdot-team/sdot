@@ -105,6 +105,7 @@ if test( "the_bounded_joins_find_the_tree_of_the_exact_ones" ):
     }
     clouds[ "lines and pairs" ] = numpy.r_[ clouds[ "lines" ], clouds[ "lines" ][ :20 ] + 1e-9 ]
     old = G._SAMPLE
+    G._CPP = False                                   # ( the Python reference: its two paths )
     try:
         for name, pos in clouds.items():
             G._BOUNDED = False
@@ -116,7 +117,113 @@ if test( "the_bounded_joins_find_the_tree_of_the_exact_ones" ):
                 for f in ( "parent", "agg_parent", "center", "scale", "outer", "dirs" ):
                     assert numpy.array_equal( getattr( ref, f ), getattr( got, f ) ), ( name, f )
     finally:
-        G._SAMPLE, G._BOUNDED = old, True
+        G._SAMPLE, G._BOUNDED, G._CPP = old, True, True
+
+
+def _linkage_nodes( U, kappa ):
+    """the nodes of the single-linkage tree of `U` with `h <= kappa h_parent` ( scipy, the definition ): `{ members: join }`"""
+    from scipy.cluster.hierarchy import linkage
+    sets, hts, res = [ frozenset( [ i ] ) for i in range( len( U ) ) ], [ 0.0 ] * len( U ), {}
+    for a, b, h, _ in linkage( U, "single" ):
+        for c in ( int( a ), int( b ) ):
+            if len( sets[ c ] ) > 1 and hts[ c ] <= kappa * h:
+                res[ sets[ c ] ] = h
+        sets.append( sets[ int( a ) ] | sets[ int( b ) ] )
+        hts.append( h )
+    return res
+
+
+def _multiscale_cloud( rng, d ):
+    """a random multi-scale cloud: a background, clusters ( some holding a copy of part of themselves, shifted alike ), chains,
+    aligned triples at 1e-10, duplicates"""
+    import numpy as np
+    parts = [ rng.uniform( 0, 1, ( int( rng.integers( 0, 400 ) ), d ) ) ]
+    for _ in range( int( rng.integers( 0, 6 ) ) ):
+        c = rng.uniform( 0, 1, ( int( rng.integers( 1, 12 ) ), 1, d ) )
+        s = 10.0 ** -rng.uniform( 1, 11 )
+        b = ( c + s * rng.standard_normal( ( len( c ), int( rng.integers( 2, 30 ) ), d ) ) ).reshape( -1, d )
+        if rng.uniform() < 0.4:
+            s2 = s * 10.0 ** -rng.uniform( 1, 6 )
+            b = np.r_[ b, b[ :int( rng.integers( 1, len( b ) + 1 ) ) ] + s2 * rng.standard_normal( ( 1, d ) ) ]
+        parts.append( b )
+    if rng.uniform() < 0.4:
+        t = np.arange( int( rng.integers( 3, 40 ) ) )[ :, None ] * 10.0 ** -rng.uniform( 4, 10 )
+        parts.append( ( rng.uniform( 0, 1, ( 3, 1, d ) ) + t[ None ] * rng.standard_normal( d ) ).reshape( -1, d ) )
+    if rng.uniform() < 0.4:
+        p = rng.uniform( 0, 1, ( 5, 1, d ) )
+        parts.append( ( p + np.arange( 3 )[ None, :, None ] * 1e-10 * np.eye( d )[ 0 ] ).reshape( -1, d ) )
+    X = np.concatenate( parts ) if sum( map( len, parts ) ) else rng.uniform( 0, 1, ( 5, d ) )
+    if rng.uniform() < 0.4 and len( X ):
+        X = np.r_[ X, X[ rng.integers( 0, len( X ), int( rng.integers( 1, 20 ) ) ) ] ]
+    return X[ rng.permutation( len( X ) ) ]
+
+
+if test( "the_cpp_separation_is_the_single_linkage_one" ):
+    import numpy
+    from sdot import groups as G
+    from sdot.SdotPlanNd import exact_duplicates
+    # `find_groups` in C++ ( `sdot/groups/SeparatedNodes.h`, the default ) gives the nodes of the definition ( scipy's single
+    # linkage ) with their joins, and the very tree of the Python reference ( `_CPP = False`, to the bit: the distances are
+    # rounded as scipy's k-d tree does, `_dist_fused` ) wherever the reference finds them all -- it misses an aggregate where
+    # the near neighbours' graph misses an edge of the spanning tree inside it ( a cluster of pairs shifted alike, below )
+    for d in ( 1, 2, 3, 4 ):                         # ( the rounding of the reference's k-d tree, probed )
+        G._kd_distances( numpy.zeros( ( 1, d ) ), numpy.ones( ( 1, d ) ) )
+        assert G._KD_FMA[ d ] == G._dist_fused( d ), d
+    rng = numpy.random.default_rng( 11 )
+    clouds = {}
+    for d in ( 2, 3 ):
+        u = rng.uniform( 0, 1, ( 1500, d ) )
+        e = numpy.eye( d )[ 0 ]
+        t = numpy.arange( 30 )[ :, None ] * 1e-10
+        clouds[ f"duplicates { d }d" ] = numpy.r_[ u, u[ :100 ], u[ :20 ], u[ 300:310 ] + 1e-10 ]
+        clouds[ f"chains at 1e-10 { d }d" ] = numpy.r_[ u, ( u[ :8, None ] + t[ None ] * rng.standard_normal( d ) ).reshape( -1, d ) ]
+        clouds[ f"aligned triples at 1e-10 { d }d" ] = numpy.r_[ u, ( u[ :12, None ] + numpy.arange( 3 )[ None, :, None ] * 1e-10 * e ).reshape( -1, d ) ]
+        clouds[ f"pairs in pairs { d }d" ] = numpy.r_[ u, u[ :40 ] + 1e-5 * e, u[ :40 ] + 1e-12 * e[ ::-1 ], u[ :40 ] + 1e-5 * e + 1e-12 ]
+        c = rng.uniform( 0, 1, ( 6, 1, d ) )
+        b = ( c + 1e-4 * rng.standard_normal( ( 6, 25, d ) ) ).reshape( -1, d )
+        clouds[ f"shifted pairs in clusters { d }d" ] = numpy.r_[ u[ :400 ], b, b + 3e-8 * rng.standard_normal( d ) ]
+    mr = numpy.random.default_rng( 11 )              # ( multi-scale clouds; the reference misses aggregates in 144 )
+    for i in range( 150 ):
+        X = _multiscale_cloud( mr, ( 2, 3, 2, 3, 1, 4 )[ i % 6 ] )
+        if i >= 138:
+            clouds[ f"multi-scale { i }" ] = X
+    clouds[ "two points" ] = numpy.array( [ [ 0.0, 0.0 ], [ 1e-9, 0.0 ] ] )
+    clouds[ "three points" ] = numpy.array( [ [ 0.0, 0.0 ], [ 1e-9, 0.0 ], [ 1.0, 1.0 ] ] )
+    missed = 0
+    for name, pos in clouds.items():
+        pos = pos[ rng.permutation( len( pos ) ) ]
+        G._CPP = False
+        ref = G.find_groups( pos )
+        G._CPP = True
+        got = G.find_groups( pos )
+        dup, first = exact_duplicates( pos )
+        site = numpy.arange( len( pos ) )
+        site[ dup ] = first
+        U = pos[ site == numpy.arange( len( pos ) ) ]
+        if len( U ) < 3:
+            assert ( ref is None ) == ( got is None ), name
+            continue
+        truth = _linkage_nodes( U, G.KAPPA )
+        inner, par, joins, _ = G._separated_cpp( U, G.KAPPA )
+        mem = [ [] for _ in joins ]
+        for p in numpy.flatnonzero( inner >= 0 ):
+            a = inner[ p ]
+            while a >= 0:
+                mem[ a ].append( p )
+                a = par[ a ]
+        cpp = { frozenset( m ): j for m, j in zip( mem, joins ) }
+        assert set( cpp ) == set( truth ), name
+        assert all( abs( cpp[ s ] - truth[ s ] ) <= 1e-15 * truth[ s ] for s in truth ), name
+        aflat, aoff, pj, _ = G._separated_nodes( U, G.KAPPA )
+        py = { frozenset( aflat[ aoff[ a ]:aoff[ a + 1 ] ].tolist() ) for a in range( len( aoff ) - 1 ) }
+        if py == set( truth ):
+            assert ( ref is None ) == ( got is None ), name
+            for f in ( "parent", "agg_parent", "center", "scale", "outer", "dirs" ):
+                assert ref is None or numpy.array_equal( getattr( ref, f ), getattr( got, f ) ), ( name, f )
+        else:
+            assert py < set( truth ), name           # ( the reference only misses some )
+            missed += 1
+    assert missed >= 1                               # ( the multi-scale cloud 144 at least )
 
 
 if test( "the_kernel_cuts_the_groups_as_the_oracle" ):

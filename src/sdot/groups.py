@@ -284,42 +284,44 @@ def find_groups( positions, *, kappa = KAPPA, duplicates = None ):
     pair `1e-9` apart in it is one, and a pair `1e-12` apart inside a pair `1e-5` apart is an aggregate in an aggregate.
 
     THE COMPUTATION: the exact duplicates by a hash of the positions ( `duplicates`: the `( dup, first )` of
-    `SdotPlanNd.exact_duplicates` when already known ), then the distinct positions' near neighbours ( a k-d tree ), whose edges are
-    merged by Kruskal in BATCHES of lengths within a factor 2 ( a node and its parent in one batch are never `1 / kappa` apart ):
-    each batch is one connected-components call. Vectorized, `O( n log n )`."""
+    `SdotPlanNd.exact_duplicates` when already known ), then the nodes of the distinct positions in C++
+    ( `sdot/groups/SeparatedNodes.h`: near neighbours, a bound of the joins, Boruvka up to `kappa` times it, Kruskal, the exact
+    joins of the components left; `O( n log n )`, on the host's threads ). The reference in Python ( `_CPP = False`,
+    `_separated_nodes`: Kruskal by batches of lengths within a factor 2 on the near neighbours' graph ) gives the same tree but
+    where that graph misses an edge of the spanning tree inside a cluster ( it then misses the aggregate )."""
     from .SdotPlanNd import exact_duplicates
     P = _host( positions )
     n, d = P.shape
     dup, first = exact_duplicates( P ) if duplicates is None else duplicates
-    site = np.arange( n, dtype = np.int64 )
-    site[ dup ] = first
-    uniq = np.flatnonzero( site == np.arange( n ) )
-    U = P[ uniq ]
-    aflat, aoff, joins, nearest = _separated_nodes( U, kappa )   # ( `aflat[ aoff[ a ]:aoff[ a + 1 ] ]`: indices into `uniq`, by increasing join )
-    na = len( aoff ) - 1
+    if len( dup ):
+        site = np.arange( n, dtype = np.int64 )
+        site[ dup ] = first
+        uniq = np.flatnonzero( site == np.arange( n ) )
+        U = P[ uniq ]
+    else:                                            # ( no duplicate: the positions themselves, no copy )
+        site = uniq = None
+        U = P
+    k = len( U )
+    if _CPP and k >= 3:                              # ( `sdot/groups/SeparatedNodes.h` )
+        inner, agg_parent, joins, nearest = _separated_cpp( U, kappa )
+        na = len( joins )
+    else:
+        aflat, aoff, joins, nearest = _separated_nodes( U, kappa )   # ( `aflat[ aoff[ a ]:aoff[ a + 1 ] ]`: indices into `uniq`, by increasing join )
+        na = len( aoff ) - 1
+        inner, agg_parent = _nesting( aflat, aoff, k )
     if not na and not len( dup ):
         return None
-    # the aggregates of distinct positions: their parents, innermost first
-    k = len( uniq )
-    inner = np.full( k, -1, dtype = np.int64 )       # the innermost aggregate holding each distinct position
-    agg_parent = np.full( na, -1, dtype = np.int64 )
-    if na:                                           # ( per position, the aggregates holding it in order: each one's parent is the next )
-        owner = np.repeat( np.arange( na ), np.diff( aoff ) )
-        o = np.lexsort( ( owner, aflat ) )
-        fp, fa = aflat[ o ], owner[ o ]
-        same = fp[ 1: ] == fp[ :-1 ]
-        head = np.r_[ True, ~same ]
-        inner[ fp[ head ] ] = fa[ head ]
-        agg_parent[ fa[ :-1 ][ same ] ] = fa[ 1: ][ same ]
-        del aflat, owner, o, fp, fa
     # the seeds: each distinct position in its innermost aggregate, or in an aggregate of duplicates of its own
-    u_of = np.searchsorted( uniq, site )             # the distinct position of each seed
-    count = np.bincount( u_of, minlength = k )
-    shared = np.flatnonzero( count > 1 )             # the distinct positions held by several seeds
     m0 = na
-    dup_agg = np.full( k, -1, dtype = np.int64 )
-    dup_agg[ shared ] = m0 + np.arange( len( shared ) )
-    parent = np.where( count[ u_of ] > 1, dup_agg[ u_of ], inner[ u_of ] )
+    if site is None:
+        parent, shared = inner, np.zeros( 0, dtype = np.int64 )
+    else:
+        u_of = np.searchsorted( uniq, site )         # the distinct position of each seed
+        count = np.bincount( u_of, minlength = k )
+        shared = np.flatnonzero( count > 1 )         # the distinct positions held by several seeds
+        dup_agg = np.full( k, -1, dtype = np.int64 )
+        dup_agg[ shared ] = m0 + np.arange( len( shared ) )
+        parent = np.where( count[ u_of ] > 1, dup_agg[ u_of ], inner[ u_of ] )
     agg_parent = np.concatenate( [ agg_parent, inner[ shared ] ] )
     # the local spacing of each aggregate: the height at which its ROOT joins the rest ( the cloud's mean spacing for a lone site )
     join = np.concatenate( [ np.asarray( joins, dtype = np.float64 ), np.zeros( len( shared ) ) ] )
@@ -366,6 +368,78 @@ def find_periodic_groups( positions, setup, *, kappa = KAPPA, duplicates = None 
     if g is None or not np.array_equal( _host( setup.fold( P, g.rep )[ 0 ] ), F3 ):
         raise RuntimeError( "find_periodic_groups: the clusters across the edge of the fold do not fold in one piece" )
     return g, straddling
+
+
+def _nesting( aflat, aoff, k ):
+    """the aggregates of distinct positions given by their members ( `aflat[ aoff[ a ]:aoff[ a + 1 ] ]`, by increasing join ):
+    `( inner, agg_parent )`, the innermost aggregate holding each of the `k` positions ( -1 ) and the parent of each aggregate"""
+    na = len( aoff ) - 1
+    inner = np.full( k, -1, dtype = np.int64 )
+    agg_parent = np.full( na, -1, dtype = np.int64 )
+    if na:                                           # ( per position, the aggregates holding it in order: each one's parent is the next )
+        owner = np.repeat( np.arange( na ), np.diff( aoff ) )
+        o = np.lexsort( ( owner, aflat ) )
+        fp, fa = aflat[ o ], owner[ o ]
+        same = fp[ 1: ] == fp[ :-1 ]
+        head = np.r_[ True, ~same ]
+        inner[ fp[ head ] ] = fa[ head ]
+        agg_parent[ fa[ :-1 ][ same ] ] = fa[ 1: ][ same ]
+    return inner, agg_parent
+
+
+#: `False`: the separation of scales by the reference in Python ( `_separated_nodes`, scipy ), for the tests
+_CPP = True
+#: the counters and the times of the last C++ call ( `_separated_cpp` )
+_LAST = {}
+
+
+def _dist_fused( d ):
+    """whether scipy's `cKDTree` accumulates the squares of a distance with a fused multiply-add in dimension `d` ( what
+    `_kd_distances` finds by a probe ): in 2D and 3D on ARM ( its compiler contracts the loop ), never on x86 ( baseline
+    wheels ), unrolled beyond 3D. The C++ path rounds its distances so, so that its joins are those of the reference"""
+    import platform
+    return d in ( 2, 3 ) and platform.machine().lower() in ( "arm64", "aarch64" )
+
+
+def _separated_cpp( U, kappa ):
+    """THE AGGREGATES OF DISTINCT POSITIONS `U` ( `[ k, d ]`, `k >= 3` ) in C++ ( `sdot/groups/SeparatedNodes.h`, on the host's
+    threads ): `( inner, agg_parent, joins, nearest )`, the innermost aggregate holding each position ( -1 ), the parent of each
+    aggregate, their joins ( increasing ), and the distance from each position to its nearest other one -- what
+    `_separated_nodes` and `_nesting` give"""
+    import loom
+    from loom.compilation.FfiCode import FfiCode
+    from loom.tensor import Axis, IntTensor, RealTensor, ShapeVar
+    from .envelope import on_host
+    U = np.ascontiguousarray( U, dtype = np.float64 )
+    k, d = U.shape
+    num_pos = Axis( ShapeVar( k ), name = "num_pos" )
+    inner = IntTensor[ num_pos, dict( size = 32 ) ]()
+    parent = IntTensor[ num_pos, dict( size = 32 ) ]()
+    join = RealTensor[ num_pos ]()
+    nearest = RealTensor[ num_pos ]()
+    count = IntTensor[ Axis( ShapeVar( 4 ), name = "num_count" ) ]()
+    times = RealTensor[ Axis( ShapeVar( 7 ), name = "num_time" ) ]()
+    fused = "true" if _dist_fused( d ) else "false"
+    with on_host():
+        loom.ffi_call(
+            "groups_separated_nodes",
+            FfiCode.inline( f"sdot::groups::separated_nodes<{ d },{ fused }>( queue, args.inputs.positions, args.inputs.params, "
+                            "args.outputs.inner, args.outputs.parent, args.outputs.join, args.outputs.nearest, args.outputs.count, "
+                            "args.outputs.times );",
+                            includes = [ "sdot/groups/SeparatedNodes.h" ] ),
+            positions = RealTensor[ num_pos, Axis( ShapeVar( d ), name = "dim" ) ]( U ),
+            params = RealTensor[ Axis( ShapeVar( 1 ), name = "num_param" ) ]( np.array( [ kappa ], dtype = np.float64 ) ),
+            inner = loom.out( inner ), parent = loom.out( parent ), join = loom.out( join ), nearest = loom.out( nearest ),
+            count = loom.out( count ), times = loom.out( times ),
+            has_dynamic_capacity = False,
+        )
+    c = np.asarray( count ).reshape( -1 ).astype( np.int64 )
+    na = int( c[ 0 ] )
+    _LAST.clear()
+    _LAST.update( nb_nodes = na, nb_components = int( c[ 1 ] ), nb_active = int( c[ 2 ] ), nb_edges = int( c[ 3 ] ),
+                  times = np.asarray( times ).reshape( -1 ).copy() )
+    return ( np.asarray( inner ).reshape( -1 ).astype( np.int64 ), np.asarray( parent ).reshape( -1 )[ :na ].astype( np.int64 ),
+             np.asarray( join ).reshape( -1 )[ :na ].copy(), np.asarray( nearest ).reshape( -1 ).copy() )
 
 
 def _finish( P, parent, agg_parent, join, radius = None, dirs = None, h0 = None, dups_done = False, apex = None ):

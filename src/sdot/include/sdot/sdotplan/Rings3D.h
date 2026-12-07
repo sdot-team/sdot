@@ -18,10 +18,8 @@
 #include "../ZoneCertificate.h"
 #include "Images.h"
 #include "Zones3D.h"
-#include "Extents.h"
 #include <cstdlib>
 #include "Laplacian.h"
-#include "RingsMem.h"
 #include <loom/support/kernels/CpuQueue.h>
 
 #include <algorithm>
@@ -38,6 +36,7 @@ namespace sdotplan {
 template<bool PER>
 struct Rings3D {
     static constexpr double PC = 16, PER_ZONE = 512;
+    struct Stats { long long nodes = 0, groups = 0, cells = 0, cuts = 0; };   ///< ( the trace: the zones and cells looked at by the cells made again )
     struct alignas( 128 ) Th {
         Cell3 c, d;
         typename Zones3D<PER>::Th zt;
@@ -45,8 +44,7 @@ struct Rings3D {
         std::vector<double> cs, cx, cy, cz, cr, ch;
         std::vector<std::pair<double,int>> hit;
         std::vector<SI> doubt;
-        std::vector<SI> late;
-        typename Extents<3,PER>::Stats xs;
+        Stats xs;
         std::vector<int> sv;
         std::vector<double> vx, vy, vz, vol;
         long long n_full = 0;
@@ -77,14 +75,13 @@ struct Rings3D {
     std::vector<double> exc;
     std::vector<Rec> rec;
     std::vector<Th> th;
-    int ext_mode = [] { const char *e = std::getenv( "SDOT_RINGS_EXT" ); return e ? std::atoi( e ) : 7; }();   ///< default 7. 0: the walk; 1: the extents, 2: those of the groups only; 4: every cell, no support test, no zones; 7: the boxes of the zones ( `by_zones` )
-    bool cell_boxes() const { return ext_mode && ext_mode < 7; }
-    double per_zone = [] { const char *e = std::getenv( "SDOT_RINGS_PZ" ); return e ? std::atof( e ) : PER_ZONE; }();
-    int zone_mode = [] { const char *e = std::getenv( "SDOT_RINGS_ZONES" ); return e ? std::atoi( e ) : 4; }();   ///< default 4. the boxes of the zones ( `ZoneTree.h` ): 0 here, others in `sweep`; 4: the grid, then the cells ( 3 ) once a zone is crowded
-    std::vector<float> MX, MY, MZ;                       ///< the middles of the cells ( `zone_mode` 3 )
+    static constexpr double per_zone = PER_ZONE;         ///< cells per zone
+    /// THE BOXES OF THE ZONES ( `ZoneTree.h` ): those of a grid ( `zones.mode` 0 ), then those of the middles of the cells of the last sweep
+    /// ( `zones.mode` 3 ) once a zone of the grid is crowded ( `crowded` )
+    std::vector<float> MX, MY, MZ;                       ///< the middles of the cells ( `zones.mode` 3 )
     double t_zones = 0;
-    int zone_sweeps = 0;                                 ///< sweeps since the zones were made ( `zone_mode` 3: made again at 1, 2, 3, 4, 6, 8, 12, 16, 24... )
-    static bool remake( int s ) { static const bool every = [] { const char *e = std::getenv( "SDOT_RINGS_ZEVERY" ); return e && std::atoi( e ); }(); if ( every || s <= 4 ) return true; int p = 1; while ( p * 4 <= s ) p *= 2; return s == 2 * p || s == 3 * p; }
+    int zone_sweeps = 0;                                 ///< sweeps since the zones were made ( `zones.mode` 3: made again at 1, 2, 3, 4, 6, 8, 12, 16, 24... )
+    static bool remake( int s ) { if ( s <= 4 ) return true; int p = 1; while ( p * 4 <= s ) p *= 2; return s == 2 * p || s == 3 * p; }
     std::vector<double> zbox;                            ///< the box of the cells of each zone
     std::vector<int> zoff, zids;                         ///< the cells of each zone
     std::vector<double> zsx, zsy, zsz, zsw;              ///< their seeds ( images ) and weights, as `zids`, zone by zone when first needed ( `gather` )
@@ -93,17 +90,9 @@ struct Rings3D {
     bool only_walk = false;
     static constexpr int ZR = 16;
     std::vector<double> rbox;                            ///< the box of `ZR` zones in a row
-    Extents<3,PER> ext;
     std::vector<int> pre;                                ///< the planes of the cells to be made again, before
     std::vector<SI> pre_off;
 
-    void set_box( SI i, const Cell3 &c, const double *p ) {
-        if ( c.fail ) { ext.set( i, base_lo, base_hi ); return; }
-        if ( c.nv == 0 ) { ext.set_empty( i ); return; }
-        double lo[ 3 ], hi[ 3 ];
-        box_of( c, p, lo, hi );
-        ext.set( i, lo, hi );
-    }
     double base_lo[ 3 ], base_hi[ 3 ];
     static void box_of( const Cell3 &c, const double *p, double *lo, double *hi ) {
         double a[ 6 ] = { c.x[ 0 ], c.x[ 0 ], c.y[ 0 ], c.y[ 0 ], c.z[ 0 ], c.z[ 0 ] };
@@ -148,12 +137,6 @@ struct Rings3D {
         A.resize( n ); slack.resize( n ); lvl.resize( n ); flag.resize( n ); rec.resize( n ); mdw.resize( n ); forced.assign( n, 0 );
         if ( int( th.size() ) != nt ) th = std::vector<Th>( nt );
         return ready = true;
-    }
-    template<class Pos> void set_zones( Pos &&pos ) {
-        if ( zones_ready || zone_mode ) return;   // ( the others need the density or the seeds: in `sweep` )
-        zones.setup( n, img, base, per_zone, 0, 1, []( auto &&f ) { f( 0 ); }, []( int, const Cell3 & ) { return 0.0; }, []( long long, double * ) {} );
-        bad.assign( zones.NZ, 0 ); exc.assign( zones.NZ, 0 );
-        zones_ready = true;
     }
     double volume_of_domain() { Cell3 c; const double p[ 3 ] = { base.x[ 0 ], base.y[ 0 ], base.z[ 0 ] }; c.copy( base, p ); return c.measure(); }
 
@@ -202,10 +185,9 @@ struct Rings3D {
     template<class P> void deposit_rec( Th &t, const P &pd, SI i ) {
         const int *pl = th[ rec[ i ].th ].ids.data() + rec[ i ].beg, cnt = rec[ i ].cnt;
         if ( cnt == 0 ) return;
-        const bool first = ext_mode >= 7 && ! have_tree;
+        const bool first = ! have_tree;
         build( t.d, pd, i, pl, cnt );
         double p[ 3 ]; pos_of( pd, int( i ), p );
-        if ( cell_boxes() && ! have_tree ) set_box( i, t.d, p );
         if ( t.d.fail && first ) { const double o[ 3 ] = { 0, 0, 0 }; zones.grow( t.zt, i, 0, 0, o, base_lo, base_hi ); }
         if ( t.d.fail ) { t.zt.loose.push_back( i ); return; }
         if ( t.d.nv < 4 ) return;
@@ -214,28 +196,17 @@ struct Rings3D {
 
     template<class P,class Exact> void cell( Th &t, int tid, const P &pd, SI i, Exact &&exact ) {
         const int *ids = nb.data() + off[ i ], cnt = off[ i + 1 ] - off[ i ];
-        if ( cell_boxes() && ! forced[ i ] && cnt < 4 ) { ++t.n_early; ext.set( i, base_lo, base_hi ); A[ i ] = 0; lvl[ i ] = 1; slack[ i ] = -1; rec[ i ] = Rec{ SI( t.ids.size() ), tid, 0 }; t.late.push_back( i ); return; }
         if ( cnt == 0 || forced[ i ] ) { ++t.n_early; by_walk( t, tid, pd, i, exact, true ); return; }   // ( a corner cell has three neighbours: no walk, the zones prove it as any other )
         Cell3 &c = t.c;
         double p[ 3 ]; pos_of( pd, int( i ), p );
         const double wi = double( pd.weight( i ) );
         build( c, pd, i, ids, cnt );
         slack[ i ] = -1; lvl[ i ] = 1;
-        if ( ext_mode == 4 && ! c.fail ) {
-            set_box( i, c, p );
-            rec[ i ] = Rec{ SI( t.ids.size() ), tid, 0 }; A[ i ] = 0;
-            if ( c.nv == 0 ) return;
-            c.compact();
-            for ( int q = 0; q < c.np; ++q ) if ( c.id[ q ] >= 0 ) { t.ids.push_back( c.id[ q ] ); t.cs.push_back( 0 ); ++rec[ i ].cnt; }
-            t.late.push_back( i );
-            return;
-        }
         if ( ! c.fail && c.nv ) {
             if ( lvlp[ i ] < 2 && slackp[ i ] > PC * mdw[ i ] ) { slack[ i ] = float( slackp[ i ] - PC * mdw[ i ] ); ++t.n_skip; }
             else support( t, pd, i, p, wi );
         }
         if ( c.fail ) { ++t.n_fail; by_walk( t, tid, pd, i, exact, true ); return; }
-        if ( cell_boxes() ) set_box( i, c, p );
         finish( t, tid, pd, i, exact, true );
     }
     /// the seeds of zone `z`, in `zsx... zsw` from `zoff[ z ]`: filled by the first thread that needs them, shared ( one copy, whatever the threads )
@@ -336,42 +307,11 @@ struct Rings3D {
         finish( t, tid, pd, i, exact, deposit );
         return ! t.overflow;
     }
-    /// the cell made again by the extents, from the planes `pl`
+    /// the cell made again ( a doubtful cell of a zone in excess ): by the seeds of the zones whose box it meets ( `by_zones` ), or by the walk
     template<class P,class Exact> bool by_ext( Th &t, int tid, const P &pd, SI i, Exact &&exact, bool deposit, const int *pl, int cnt ) {
         const double t0 = clk();
         ++t.n_redo;
-        bool res = true;
-        if ( ext_mode >= 7 && ! forced[ i ] && ! only_walk )
-            res = by_zones( t, tid, pd, i, exact, deposit, pl, cnt );
-        else if ( ! cell_boxes() || forced[ i ] )
-            res = by_walk( t, tid, pd, i, exact, deposit );
-        else {
-            Cell3 &c = t.c;
-            double p[ 3 ], R2 = 0; pos_of( pd, int( i ), p );
-            bool same = false;                           // ( a seed at the same place: which one keeps the cell is the walk's rule )
-            const double wi = double( pd.weight( i ) );
-            build( c, pd, i, pl, cnt );
-            if ( ! c.fail && c.nv ) {
-                R2 = c.reach2() * ( 1 + 1e-12 );
-                ext.candidates( img, i, p, t.xs, [&]( double *lo, double *hi ) { if ( c.fail || c.nv == 0 ) return false; box_of( c, p, lo, hi ); return true; }, [&]( int id ) {
-                    for ( int q = 0; q < c.np; ++q ) if ( c.id[ q ] == id ) return false;
-                    double e[ 3 ]; pos_of( pd, id, e );
-                    for ( int d = 0; d < 3; ++d ) e[ d ] -= p[ d ];
-                    const double d2 = e[ 0 ] * e[ 0 ] + e[ 1 ] * e[ 1 ] + e[ 2 ] * e[ 2 ], rr = d2 + wi - double( pd.weight( id ) );
-                    if ( ! ( d2 > 0 ) ) { same = true; return false; }
-                    if ( ( rr > 0 && rr * rr >= 4 * R2 * d2 ) ) return false;
-                    const bool a = c.cut( e[ 0 ], e[ 1 ], e[ 2 ], rr / 2, id );
-                    if ( a ) { R2 = c.reach2() * ( 1 + 1e-12 ); if ( c.np > Cell3::PM - 8 ) c.compact(); }
-                    return a;
-                } );
-            }
-            if ( c.fail || same ) { ++t.n_xfail; res = by_walk( t, tid, pd, i, exact, deposit ); }
-            else {
-                lvl[ i ] = 4; slack[ i ] = -1;
-                finish( t, tid, pd, i, exact, deposit );
-                res = ! t.overflow;
-            }
-        }
+        const bool res = ! forced[ i ] && ! only_walk ? by_zones( t, tid, pd, i, exact, deposit, pl, cnt ) : by_walk( t, tid, pd, i, exact, deposit );
         t.t_redo += clk() - t0;
         return res;
     }
@@ -473,12 +413,11 @@ struct Rings3D {
             f( SI( s ), v );
         }
     }
-    /// `zone_mode` 4: whether a zone of the grid held more than `SDOT_RINGS_ZSWITCH` ( 8 ) `per_zone` cells at the last sweep ( from the enrolments )
+    /// whether a zone of the grid held more than 8 `per_zone` cells at the last sweep ( from the enrolments ): the boxes of the cells then
     bool crowded() {
-        static const double r = [] { const char *e = std::getenv( "SDOT_RINGS_ZSWITCH" ); return e ? std::atof( e ) : 8.0; }();
         std::vector<int> c( zones.NZ, 0 );
         for ( auto &t : th ) for ( auto &e : t.zt.en ) ++c[ e.first ];
-        return *std::max_element( c.begin(), c.end() ) > r * per_zone;
+        return *std::max_element( c.begin(), c.end() ) > 8 * per_zone;
     }
 
     /// THE WALKS PUT OFF in the pass that ends: the majorants redone ( `prep` ), then each thread walks its own. `false`: an overflow
@@ -521,8 +460,8 @@ struct Rings3D {
                 return m;
             };
             zones.MX = zones.MY = zones.MZ = nullptr;
-            zones.setup( n, img, base, per_zone, zone_mode == 4 ? 0 : zone_mode, nt, par, mass, [&]( long long i, double *p ) { pos_of( pd, int( i ), p ); } );
-            if ( zone_mode >= 3 ) {                      // ( 4: the grid, the middles kept for the switch )
+            zones.setup( n, img, base, per_zone, 0, nt, par, mass, [&]( long long i, double *p ) { pos_of( pd, int( i ), p ); } );
+            {                                            // ( the grid; the middles kept for the switch )
                 MX.resize( n ); MY.resize( n ); MZ.resize( n );
                 for ( SI i = 0; i < n; ++i ) { double p[ 3 ]; pos_of( pd, int( i ), p ); MX[ i ] = float( p[ 0 ] ); MY[ i ] = float( p[ 1 ] ); MZ[ i ] = float( p[ 2 ] ); }
                 zones.MX = MX.data(); zones.MY = MY.data(); zones.MZ = MZ.data();
@@ -530,7 +469,7 @@ struct Rings3D {
             bad.assign( zones.NZ, 0 ); exc.assign( zones.NZ, 0 );
             zones_ready = true; zone_sweeps = 0;
             t_zones = clk() - t0;
-        } else if ( zone_mode == 4 && zones.mode == 0 && have && zones.ok && crowded() ) {   // a zone holds too many cells: the boxes of the cells from now on
+        } else if ( zones.mode == 0 && have && zones.ok && crowded() ) {   // a zone holds too many cells: the boxes of the cells from now on
             zones.mode = 3; zone_sweeps = 0;
             const float *mid[ 3 ] = { MX.data(), MY.data(), MZ.data() };
             if ( ! zones.make( nt, par, no_mass, no_pos, mid ) ) zones.ok = false;
@@ -558,12 +497,10 @@ struct Rings3D {
         }
         mark_time();
         have_tree = only_walk = false;
-        ext.own = ext_mode != 2;
-        if ( cell_boxes() && have ) ext.reset( n );
         queue.run_threads( nt, [&]( int tid ) {
             Th &t = th[ tid ];
-            t.late.clear(); t.xs = {}; t.t_redo = 0; t.n_redo = t.n_xfail = 0;
-            t.zt.enrol = ext_mode >= 7 && have; t.n_full = 0;
+            t.xs = {}; t.t_redo = 0; t.n_redo = t.n_xfail = 0;
+            t.zt.enrol = have; t.n_full = 0;
             t.zt.hit = 0; if ( tid == 0 ) zones.hit = 0;
             t.zt.reset( zones.NZ ); t.zt.list = true;
             t.ids.clear(); t.cs.clear(); t.doubt.clear();
@@ -627,7 +564,7 @@ struct Rings3D {
                 }
                 return c;
             };
-            if ( ext_mode >= 7 ) {
+            {
                 const double tb = clk();
                 const int NZ = zones.NZ;
                 zbox.resize( size_t( NZ ) * 6 );
@@ -649,15 +586,6 @@ struct Rings3D {
                 have_tree = true;
                 t_build = clk() - tb;
             }
-            if ( cell_boxes() ) {
-                const double tb = clk();
-                ext.build( queue, nt ); have_tree = true;
-                t_build = clk() - tb;
-                for ( auto &t : th ) doubt.insert( doubt.end(), t.late.begin(), t.late.end() );
-                for ( SI i : doubt ) flag[ i ] = 1;
-                if ( ! walk( true ) ) return false;
-            }
-            if ( ext_mode == 4 ) { mark_time(); std::atomic<bool> low{ false }; if ( floor > 0 ) { queue.run_threads( nt, [&]( int t ) { SI b, e; range( t, n, b, e ); bool l = false; for ( SI i = b; i < e; ++i ) l |= A[ i ] < floor; if ( l ) low = true; } ); rejected = low; } } else {
             if ( floor > 0 ) {
                 std::atomic<bool> low{ false };
                 queue.run_threads( nt, [&]( int t ) { SI b, e; range( t, n, b, e ); bool l = false; for ( SI i = b; i < e; ++i ) l |= A[ i ] < floor; if ( l ) low = true; } );
@@ -674,7 +602,7 @@ struct Rings3D {
                 if ( n_open ) for ( size_t q = 0; q < t.zt.pc.size(); ++q ) if ( zones.open[ t.zt.pz[ q ] ] && ( ! rejected || A[ t.zt.pc[ q ] ] >= floor ) ) mk( t.zt.pc[ q ] );
             } );
             collect( doubt ); nl = SI( doubt.size() );
-            only_walk = ext_mode >= 7;                   // ( a cell that the zones cannot prove: not by them )
+            only_walk = true;                            // ( a cell that the zones cannot prove: not by them )
             if ( ! walk( false ) ) return false;
             only_walk = false;
             if ( nbad && rejected ) {
@@ -704,7 +632,6 @@ struct Rings3D {
                 collect( doubt ); nb_redo = SI( doubt.size() );
                 if ( ! walk( false ) ) return false;
             }
-            }
         }
         mark_time();
         bool any_empty = false;
@@ -714,10 +641,10 @@ struct Rings3D {
             for ( auto &t : th ) { sk += t.n_skip; ea += t.n_early; fa += t.n_fail; }
             { long long nth = 0; for ( auto &t : th ) nth += t.n_thin; if ( nth ) std::fprintf( stderr, "RINGSTHIN %lld cells of the pass too thin for the zones: walked\n", nth ); }
             const double f = 1e9 / double( n ), g = 100.0 / double( n );
-            typename Extents<3,PER>::Stats x; long long nr = 0, xf = 0, nf = 0; for ( auto &t : th ) nf += t.n_full; double tr = 0;
+            Stats x; long long nr = 0, xf = 0, nf = 0; for ( auto &t : th ) nf += t.n_full; double tr = 0;
             for ( auto &t : th ) { x.nodes += t.xs.nodes; x.groups += t.xs.groups; x.cells += t.xs.cells; x.cuts += t.xs.cuts; nr += t.n_redo; xf += t.n_xfail; tr += t.t_redo; }
             const double h = 1.0 / double( std::max( nr, 1ll ) );
-            if ( nr ) std::fprintf( stderr, "RINGSEXT mode %d redone %lld ( %.2f %% ) us/redo %.2f | per redo: nodes %.1f groups %.1f cells %.1f cuts %.1f | fail %lld | build ns/cell %.1f full %lld zmax %d zones %d\n", ext_mode, nr, nr * g, tr * h * 1e6, x.nodes * h, x.groups * h, x.cells * h, x.cuts * h, xf, t_build * f, nf, z_max, zones.NZ );
+            if ( nr ) std::fprintf( stderr, "RINGSEXT redone %lld ( %.2f %% ) us/redo %.2f | per redo: nodes %.1f groups %.1f cells %.1f cuts %.1f | fail %lld | build ns/cell %.1f full %lld zmax %d zones %d\n", nr, nr * g, tr * h * 1e6, x.nodes * h, x.groups * h, x.cells * h, x.cuts * h, xf, t_build * f, nf, z_max, zones.NZ );
             {                                            // the cells in the zones: how many per zone ( pieces, from the lists ), median, 99 %, max
                 std::vector<int> cnt( zones.NZ, 0 );
                 long long np = 0;
@@ -730,26 +657,6 @@ struct Rings3D {
             std::fprintf( stderr, "RINGS n %lld D 3 nt %d have %d | ns/cell setup %.0f pass %.0f walks %.0f graph 0 | %% skipped %.1f early %.2f fail %.3f doubtful %.2f | empty %d rejected %d | loose %.2f | zones %d open %d bad %d in bad %lld flat %d\n",
                           ( long long ) n, nt, int( have ), ( tp[ 1 ] - tp[ 0 ] ) * f, ( tp[ 2 ] - tp[ 1 ] ) * f, ( tp[ 3 ] - tp[ 2 ] ) * f, sk * g, ea * g, fa * g, nd * g, int( any_empty ), int( rejected ), nl * g,
                           zones.NZ, n_open, nbad, ( long long ) nb_redo, int( flat ) );
-        }
-        if ( RingsMem::on() ) {                          // EXPERIMENT: what is held, MB of capacity
-            double rc = 0, zt = 0, zp = 0, oc = 0, zc = 0, sc = 0, dl = 0;
-            for ( auto &t : th ) {
-                rc += RingsMem::mb( t.ids ) + RingsMem::mb( t.cs );
-                zt += RingsMem::mb( t.zt.E ) + RingsMem::mb( t.zt.T ) + RingsMem::mb( t.zt.box ) + RingsMem::mb( t.zt.en ) + RingsMem::mb( t.zt.loose );
-                zp += RingsMem::mb( t.zt.pc ) + RingsMem::mb( t.zt.pz );
-                oc += double( t.zt.oct.size() ) * sizeof( Cell3 ) / 1048576.0;
-                sc += RingsMem::mb( t.cand ) + RingsMem::mb( t.cx ) + RingsMem::mb( t.cy ) + RingsMem::mb( t.cz ) + RingsMem::mb( t.cr ) + RingsMem::mb( t.ch ) + RingsMem::mb( t.hit )
-                    + RingsMem::mb( t.sv ) + RingsMem::mb( t.vx ) + RingsMem::mb( t.vy ) + RingsMem::mb( t.vz ) + RingsMem::mb( t.vol ) + RingsMem::mb( t.late );
-                dl += RingsMem::mb( t.doubt );
-            }
-            const double per = RingsMem::mb( A ) + RingsMem::mb( Wp ) + RingsMem::mb( slack ) + RingsMem::mb( slackp ) + RingsMem::mb( mdw ) + RingsMem::mb( lvl ) + RingsMem::mb( lvlp ) + RingsMem::mb( flag )
-                             + RingsMem::mb( forced ) + RingsMem::mb( rec ) + RingsMem::mb( MX ) + RingsMem::mb( MY ) + RingsMem::mb( MZ );
-            const double gr = RingsMem::mb( off ) + RingsMem::mb( nb ), ex = RingsMem::mb( pre ) + RingsMem::mb( pre_off ) + dl;
-            zc = RingsMem::mb( zsx ) + RingsMem::mb( zsy ) + RingsMem::mb( zsz ) + RingsMem::mb( zsw ) + RingsMem::mb( zst );
-            const double zg = RingsMem::mb( zbox ) + RingsMem::mb( zoff ) + RingsMem::mb( zids ) + RingsMem::mb( rbox ) + RingsMem::mb( bad ) + RingsMem::mb( exc )
-                            + RingsMem::mb( zones.za ) + RingsMem::mb( zones.open ) + RingsMem::mb( zones.beyond ) + RingsMem::mb( zones.tree.sq ) + RingsMem::mb( zones.tree.kid ) + RingsMem::mb( zones.tree.zr ) + RingsMem::mb( zones.tree.zd );
-            std::fprintf( stderr, "RINGSMEM D 3 n %lld nt %d | MB rec %.0f zt %.0f pieces %.0f oct %.0f zc %.0f scratch %.0f | per-cell %.0f graph %.0f redo %.0f zones %.0f | rss %.0f peak %.0f\n",
-                          ( long long ) n, nt, rc, zt, zp, oc, zc, sc, per, gr, ex, zg, RingsMem::rss(), RingsMem::peak() );
         }
         keep = ! rejected && ( ! have || ! any_empty );
         return true;

@@ -67,6 +67,7 @@
 #include <loom/support/common_types.h>
 #include "Density2D.cuh"
 #include "CardGroups.cuh"
+#include "CardView.h"
 #include <loom/support/Ct.h>
 #include <cuda_runtime.h>
 #include <chrono>
@@ -227,6 +228,13 @@ __device__ __forceinline__ float side_from( float x, signed char r, float fh, fl
     return ( ( ( x - fh ) + s ) - fl ) + float( r ) * side_unit( x );
 }
 
+/// `s + e == a + b` exactly ( Knuth's two-sum )
+__device__ __forceinline__ void two_sum_f( float a, float b, float &s, float &e ) {
+    s = a + b;
+    const float bb = s - a;
+    e = ( a - ( s - bb ) ) + ( b - bb );
+}
+
 /// a node seen from the seed: its box in the seed's frame, and for a weighted diagram the slopes and the
 /// constant `c = w0 - b - a . p0` of the majorant ( `w( q ) <= a . q + b` )
 struct CBox { float lo[ 2 ], hi[ 2 ], a[ 2 ], c; };
@@ -249,8 +257,21 @@ __device__ __forceinline__ CBox centred( const Node<W,TR> &nd, const Frame<float
     if constexpr ( W ) {
         B.a[ 0 ] = nd.a[ 0 ];
         B.a[ 1 ] = nd.a[ 1 ];
-        // the margin of `b` ( `AaBsp._weight_majorant`, 1e-6 of the scale ) is far above these roundings
-        B.c = ( ( f.wh - nd.b ) + f.wl ) - ( nd.a[ 0 ] * ( f.xh - sx ) + nd.a[ 1 ] * ( f.yh - sy ) );
+        // `c = w0 - b - a . p0` in FLOAT-FLOAT ( two-sums and the exact products of `fmaf`, the low halves of the seed included ):
+        // its rounding is then relative to `c` itself, which the vertex test's margin covers ( 1e-6 of `|c|` ). A plain float sum
+        // rounded `a . p0` -- `|a|` times the coordinates, 3e-8 of them -- where the cells of a cloud over 6 decades of radii
+        // weigh 1e-10 near its centre: neighbours pruned, cells 40 % too large ( 15 cells of 1e5, the masses summing to
+        // 1 + 1.4e-8 ), and the card's Newton stalled on them ( 2026-12-05; the 3D card writes its majorant from the node's corner )
+        float xs, exs, ys, eys;
+        two_sum_f( f.xh, -sx, xs, exs );
+        two_sum_f( f.yh, -sy, ys, eys );
+        const float px = __fmul_rn( nd.a[ 0 ], xs ), epx = fmaf( nd.a[ 0 ], xs, -px );   // ( `__fmul_rn`: never fused into the sums )
+        const float py = __fmul_rn( nd.a[ 1 ], ys ), epy = fmaf( nd.a[ 1 ], ys, -py );
+        float s1, e1, s2, e2, s3, e3;
+        two_sum_f( f.wh, -nd.b, s1, e1 );
+        two_sum_f( s1, -px, s2, e2 );
+        two_sum_f( s2, -py, s3, e3 );
+        B.c = s3 + ( ( ( e1 + e2 ) + ( e3 + f.wl ) ) - ( ( epx + epy ) + ( nd.a[ 0 ] * ( f.xl + exs ) + nd.a[ 1 ] * ( f.yl + eys ) ) ) );
     } else {
         B.a[ 0 ] = B.a[ 1 ] = B.c = 0;
     }
@@ -375,22 +396,22 @@ struct Cuts {
 /// the vertices of the polygon that starts the cells ( 0: a box ), to size the slots of the cells of any number of vertices
 template<class PD>
 SI start_count( const PD &pd ) {
-    if constexpr ( requires { pd.start_vertices.data().raw; } ) return SI( pd.start_vertices.shape( 0 ) );
+    if constexpr ( requires { pd.start_vertices.data().raw; } ) return present( pd.start_vertices ) ? SI( pd.start_vertices.shape( 0 ) ) : SI( 0 );
     else return 0;
 }
 
 /// the start cell and the domain's cuts into the problem's `Cuts`, from the diagram ( `bnd_*`, `start_vertices` )
 template<class TF,class PD>
 void fill_cuts( Cuts<TF> &cuts, const PD &pd ) {
-    if constexpr ( requires { pd.bnd_directions.data().raw; } ) {
+    if constexpr ( requires { pd.bnd_directions.data().raw; } ) if ( present( pd.bnd_directions ) ) {
         cuts.dir = strided( pd.bnd_directions );
         cuts.off = strided( pd.bnd_offsets );
         cuts.nb  = int( pd.bnd_directions.shape( 0 ) );
     }
-    if constexpr ( requires { pd.start_vertices.data().raw; } ) {
+    if constexpr ( requires { pd.start_vertices.data().raw; } ) if ( present( pd.start_vertices ) ) {
         cuts.sv  = strided( pd.start_vertices );
         cuts.nsv = int( pd.start_vertices.shape( 0 ) );
-        if constexpr ( requires { pd.start_topo.data().raw; } )
+        if constexpr ( requires { pd.start_topo.data().raw; } ) if ( present( pd.start_topo ) )
             cuts.topo = strided( pd.start_topo );
     }
 }
@@ -472,6 +493,10 @@ struct Problem {
     bool              sink = false;
     double            sink_w = 0;
     double           *sphere = nullptr;
+    // ---- A RADIAL INTEGRAND ( `radial_func = RadialExp( eps )`, `integration/RadialExp.h` ): `radial_eps > 0`, a constant density, the
+    // cell of `k` integrates `rho exp( ( w_k - |x - p_k|^2 ) / 2 eps )` -- a gaussian centred on its seed ( `finish_radial` ); `sphere[ k ]`
+    // the diagonal term `m_k / 2 eps` of the hessian ( the solve runs as with a sink of weight 0: `Newton2D.cuh` )
+    double            radial_eps = 0;
 
     // ---- GROUPS ( `CardGroups.cuh` ): the tree of aggregates, in ranks ( `grp.on()` false: none )
     sdot::gpu::CardGroups<TR,2> grp;
@@ -1366,6 +1391,59 @@ __device__ __forceinline__ void finish_in_ball( const Pb &pb, typename Pb::TR k,
 }
 
 /// THE END OF A CELL: everything the call wants of it ( `Pb::OUT` ), from its edges
+/// A RADIAL INTEGRAND ( `Problem::radial_eps` ): the cell integrates the gaussian of its seed, `rho exp( w_k / 2 eps ) 2 pi eps` its mass
+/// and `sqrt( eps )` its width, by the formulas of the gaussians ( `Density2D.cuh::gauss_lines`, `gauss_cell` ); the integrand is
+/// continuous across a facet ( equal power distances ), so a facet's coefficient is the same seen from both cells. `sphere[ k ]` the
+/// diagonal term `m_k / 2 eps`
+template<class Pb,class Cell>
+__device__ __forceinline__ void finish_radial( const Pb &pb, typename Pb::TR k, const Cell &cell, const Origin &o, unsigned long long fbase, bool fok ) {
+    using TR = typename Pb::TR;
+    using TF = std::remove_reference_t<decltype( pb.res( 0 ) )>;
+    constexpr unsigned OUT = Pb::OUT;
+    constexpr bool EDGE_TERMS = OUT & ( FACETS | VJP );
+    constexpr bool MOM = OUT & MOMENTS;
+    if ( cell.nb < 3 ) {                                 // ( an empty cell )
+        if constexpr ( bool( OUT & MEASURES ) ) pb.res( pb.user( k ) ) = TF( 0 );
+        if ( pb.sphere ) pb.sphere[ k ] = 0;
+        if constexpr ( MOM ) { const SI u = pb.user( k ); pb.bary( u, 0 ) = TF( o.x ); pb.bary( u, 1 ) = TF( o.y ); pb.cost( u ) = TF( 0 ); }
+        return;
+    }
+    const double eps = pb.radial_eps, sd = sqrt( eps );
+    const double gx = o.x, gy = o.y, gm = pb.density() * exp( o.w / ( 2 * eps ) ) * 6.283185307179586 * eps;
+    const DensGauss g{ 1, &gx, &gy, &sd, &gm };
+    double a2 = 0;
+    unsigned t = 0;
+    DensSums acc;
+    for_each_edge<EDGE_TERMS>( pb, o, cell, [&]( double ax, double ay, double bx, double by, TR c, double d2 ) {
+        a2 += ax * by - bx * ay;
+        const double line = gauss_lines<MOM>( g, o.x, o.y, ax, ay, bx, by, acc );
+        if constexpr ( bool( OUT & FACETS ) ) {
+            if ( c >= 0 && pb.writes_facet( k, pb.seed_of( c ) ) && fok ) {
+                const unsigned long long q = fbase + t++;
+                const TR sc = pb.seed_of( c );
+                pb.fi[ q ] = k < sc ? k : sc;
+                pb.fj[ q ] = k < sc ? sc : k;
+                pb.fc[ q ] = d2 > 0 ? line / ( 2 * sqrt( d2 ) ) : 0.0;
+            }
+        }
+    } );
+    const double sg = a2 < 0 ? -1.0 : 1.0;
+    DensSums r;
+    r.mx = sg * acc.mx; r.my = sg * acc.my; r.m2 = sg * acc.m2;
+    gauss_cell<MOM>( g, o.x, o.y, [&]( auto &&f ) {
+        for_each_edge<false>( pb, o, cell, [&]( double ax, double ay, double bx, double by, TR, double ) { f( ax, ay, bx, by ); } ); }, r );
+    if constexpr ( bool( OUT & MEASURES ) )
+        pb.res( pb.user( k ) ) = TF( r.m );
+    if ( pb.sphere )
+        pb.sphere[ k ] = r.m / ( 2 * eps );
+    if constexpr ( MOM ) {
+        const SI u = pb.user( k );
+        pb.bary( u, 0 ) = TF( r.m > 0 ? o.x + r.mx / r.m : o.x );
+        pb.bary( u, 1 ) = TF( r.m > 0 ? o.y + r.my / r.m : o.y );
+        pb.cost( u ) = TF( r.m2 );
+    }
+}
+
 template<class Pb,class Cell>
 __device__ __forceinline__ void finish_cell( const Pb &pb, typename Pb::TR k, const Cell &cell ) {
     using TR = typename Pb::TR;
@@ -1398,6 +1476,12 @@ __device__ __forceinline__ void finish_cell( const Pb &pb, typename Pb::TR k, co
         pb.nb_edges[ k ] = ne;
     }
 
+    if constexpr ( std::is_same_v<typename Pb::D,DensConst> && Pb::W ) {
+        if ( pb.radial_eps > 0 ) {
+            finish_radial( pb, k, cell, o, fbase, fok );
+            return;
+        }
+    }
     if constexpr ( std::is_same_v<typename Pb::D,DensConst> || std::is_same_v<typename Pb::D,DensMesh> ) {
         if ( pb.sink ) {
             if ( cell.nb < 3 ) {                         // ( an empty cell: nothing in its ball )
@@ -2090,7 +2174,7 @@ struct Card {
         pb.ids     = strided( pd.tree.seed_indices );
         pb.n       = TR( n );
         pb.depth   = depth;
-        if constexpr ( requires { pd.periodic_shifts.data().raw; } ) {
+        if constexpr ( requires { pd.periodic_shifts.data().raw; } ) if ( present( pd.periodic_shifts ) ) {
             static_assert( ! requires { pd.periodic_linear.data().raw; }, "sdot::gpu2d: the card's cells take translations only ( `PowerDiagram_Bsp._card_takes` )" );
             pb.img  = strided( pd.periodic_shifts );
             pb.nimg = int( pd.periodic_shifts.shape( 0 ) );
@@ -2184,9 +2268,27 @@ struct Card {
         // count ( it reads it ), it costs a launch when there is nothing to do
         launch_kernel( queue, k3, overflow.warps * 32 / BLOCK, BLOCK, 0, pb, list1, 2, list2, overflow.slots, overflow.cap, errors );
 
+        group_cells( queue, errors );
+
+        static const bool stats = std::getenv( "SDOT_CARD_STATS" ) && *std::getenv( "SDOT_CARD_STATS" ) != '0';
+        if ( stats ) {                                   // how many cells each pass left over ( a diagnosis: a read back )
+            Counters c;
+            read_back( queue, &c, counters, 1 );
+            std::printf( "[card cells] n %lld, over %d registers %llu ( %.2f %% ), over %d registers %llu ( %.3f %% ), over %d shared %llu "
+                         "( %d slots of %d vertices ), failed %llu, facets %llu\n",
+                         ( long long ) n, R1, c.ovf[ 0 ], 100.0 * c.ovf[ 0 ] / n, R2, c.ovf[ 1 ], 100.0 * c.ovf[ 1 ] / n, CAP, c.ovf[ 2 ],
+                         overflow.warps, overflow.cap, c.nb_failed, c.nb_facets );
+        }
+    }
+
+    /// GROUPS: the members' cells alone ( the end of `run`; MIXED, `gpu/Newton2D.cuh`: the double kernel's members after the float
+    /// kernel's other cells, in the same slot -- the counters are not reset )
+    template<class EB>
+    void group_cells( const CudaQueue &queue, const EB &errors ) {
         // GROUPS: the members' cells, in the same bytes ( `group_pass` ): small slots first, as many as the card holds warps, when
         // that makes more of them; the cells that do not fit ( in `list2`, free after the fourth pass ) in the full slots
-        if ( group_members && nb_group_members > 0 ) {
+        if ( group_members && nb_group_members > 0 && SI( pb.n ) > 0 ) {
+            TR *list2 = lists + SI( pb.n );
             constexpr int GCAP = shared_cap<TK>();
             static const int grid_g = resident_grid( &group_pass<Pb,EB>, BLOCK );
             const SI small_blocks = std::min<SI>( grid_g, overflow.bytes / ( WarpCell<TK,TR>::bytes_for( GCAP ) * ( BLOCK / 32 ) ) );
@@ -2198,16 +2300,6 @@ struct Card {
             } else
                 launch_kernel( queue, &group_pass<Pb,EB>, overflow.warps * 32 / BLOCK, BLOCK, 0, pb, ( const TR * ) group_members,
                                nb_group_members, ( const unsigned long long * ) nullptr, ( TR * ) nullptr, overflow.slots, overflow.cap, errors );
-        }
-
-        static const bool stats = std::getenv( "SDOT_CARD_STATS" ) && *std::getenv( "SDOT_CARD_STATS" ) != '0';
-        if ( stats ) {                                   // how many cells each pass left over ( a diagnosis: a read back )
-            Counters c;
-            read_back( queue, &c, counters, 1 );
-            std::printf( "[card cells] n %lld, over %d registers %llu ( %.2f %% ), over %d registers %llu ( %.3f %% ), over %d shared %llu "
-                         "( %d slots of %d vertices ), failed %llu, facets %llu\n",
-                         ( long long ) n, R1, c.ovf[ 0 ], 100.0 * c.ovf[ 0 ] / n, R2, c.ovf[ 1 ], 100.0 * c.ovf[ 1 ] / n, CAP, c.ovf[ 2 ],
-                         overflow.warps, overflow.cap, c.nb_failed, c.nb_facets );
         }
     }
 

@@ -142,8 +142,12 @@ __global__ void __launch_bounds__( BLOCK ) majorant_up( int depth, int h, TN nb,
                         well_behaved = false;
                 }
                 if ( well_behaved && isfinite( f0 ) && isfinite( f1 ) ) {
-                    s.a[ 0 ] = f0;
-                    s.a[ 1 ] = f1;
+                    // the slopes AS THE RECORDS KEEP THEM ( floats, `majorant_write` ): the constant `max( w - a . y )` of step 2 is
+                    // then that of the stored slopes. Rounded after step 2, `a . y` moved by `eps_f ( |a0 x| + |a1 y| )`, which the
+                    // margin ( 1e-6 of `|a . y|` ) missed where the two terms cancel: a cloud around ( 0.5, 0.5 ) with `a0 ~ -a1`
+                    // ( spike 2D, the card's own iterates: neighbours pruned, cells of 1e-8 up to 2x too large, sums 1 + 4e-7 )
+                    s.a[ 0 ] = double( float( f0 ) );
+                    s.a[ 1 ] = double( float( f1 ) );
                 }
             }
         }
@@ -166,7 +170,7 @@ __global__ void __launch_bounds__( BLOCK ) majorant_spread( int depth, SI n, Str
         if ( in ) { a0 = st[ nd ].a[ 0 ]; a1 = st[ nd ].a[ 1 ]; }
         const bool act = in && ( a0 != 0 || a1 != 0 );
         const double ay = a0 * x + a1 * y;
-        double rmin = act ? wk - ay : 1e300, rmax = act ? wk - ay : -1e300, amax = act ? fabs( ay ) : 0.0;
+        double rmin = act ? wk - ay : 1e300, rmax = act ? wk - ay : -1e300, amax = act ? fabs( a0 * x ) + fabs( a1 * y ) : 0.0;   // ( no cancellation in the margin )
         // the lanes that share a node are contiguous: a segmented reduction toward the first lane of each segment
         const long long key = in ? ( long long ) nd : -1 - lane;
         for ( int o = 1; o < 32; o *= 2 ) {

@@ -18,9 +18,12 @@ tensors, and so on:
 
 - **Objects**: a plan, a distribution... hand back arrays of the same framework: `p.barycenters` is a JAX array when the
   inputs were JAX arrays.
-- **Devices**: the computation runs on the device of the inputs. On a CUDA GPU, the whole solve runs on the card for 2D
-  problems ( against a box, a polygon, an image, gaussians or a triangle mesh ) and for 3D problems against a uniform
-  density, isotropic gaussians or a tetrahedral mesh; anything else raises there.
+- **Devices**: the computation runs on the device of the inputs. On a CUDA GPU, the whole solve runs on the card, in 2D
+  against a box, a polygon, an image ( degree 0 to 3, `SplineGrid` ), gaussians, a triangle mesh ( degree 0 or 1 ) or lines
+  ( `CodimMesh` ), and in 3D against a box, an image ( degree 0 to 3 ), isotropic gaussians, a tetrahedral mesh or lines and
+  surfaces ( `CodimMesh` ). A periodicity of translations is solved there too ( an image when the group translates its box
+  along its axes ), a partial transport in 2D ( a constant density or a triangle mesh ), `RadialExp` in 2D against a constant
+  density; anything else raises there, saying what the card takes ( the CPU solves it: `LOOM_DEVICE=cpu` ).
 - **Gradients**: `jax.grad` and `torch.autograd` go through `w2` and the outputs of a plan, with respect to the diracs and to
   the parameters of the target ( an image's values, frame and origin, gaussians, a mesh's values... ), on the CPU and on a CUDA
   GPU, under `jax.jit` and for batches of cotangents ( `jax.jacrev` ). In 1D, the barycenters derive when the plan stores them

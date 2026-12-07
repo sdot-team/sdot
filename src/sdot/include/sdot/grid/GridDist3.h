@@ -7,8 +7,6 @@
 
 #include "GridNewton2D.h"
 #include "../cell/Plane.h"
-#include <atomic>
-#include <chrono>
 
 namespace sdot {
 namespace grid {
@@ -61,16 +59,6 @@ struct GridListPd3 {
     auto provider( SI k0 ) const { return Provider<TK>( *this, k0 ); }
 };
 
-/// ( TEMPORARY, an experiment ) the density without its integrals by the cell: by its simplices only
-template<class D>
-struct NoCellIntegral : D {
-    NoCellIntegral( const D &d ) : D( d ) {}
-    template<class... A> void integrate_cell( A &&... ) const = delete;
-    template<class... A> void integrate_moments_cell( A &&... ) const = delete;
-};
-
-inline std::atomic<double> t_make_total{ 0 }, t_integ_total{ 0 }, t_mass_total{ 0 };   // ( TEMPORARY: seconds, over the threads )
-
 /// THE CELLS OF sdot for a density `Dist` on the domain `Dom` ( the box of the grid ): one copy per thread
 template<class Dom,class Dist,class TK>
 struct DistCells3 {
@@ -85,8 +73,6 @@ struct DistCells3 {
     SI cap = 64, words = 0;
     std::vector<std::int32_t> scratch;
     bool failed = false;                                 ///< a cell that sdot could not build or integrate
-    double t_make = 0, t_integ = 0, t_mass = 0;         ///< ( TEMPORARY )
-    ~DistCells3() { double e = t_make_total.load(); while( ! t_make_total.compare_exchange_weak( e, e + t_make ) ); e = t_integ_total.load(); while( ! t_integ_total.compare_exchange_weak( e, e + t_integ ) ); e = t_mass_total.load(); while( ! t_mass_total.compare_exchange_weak( e, e + t_mass ) ); }
 
     /// THE WIDTH CONTINUATION ( a sum of gaussians: `SumOfGaussians::with_convolution` ): the density blurred by a gaussian of width `b`
     /// ( physical, 0: the density itself ), and the width below which it stops
@@ -119,16 +105,8 @@ struct DistCells3 {
             else                     piece = c;
             double m = 0;
             // ( c_ij of sdot: int rho / ( 2 |p_i - p_j| ), physical; index units: S h^2 )
-            // ( TEMPORARY: the time of the construction and of the integrals, cumulated over the threads )
-            const auto t0 = std::chrono::steady_clock::now();
             bool ok = diagram::make_cell( pd, c, i, dom );
-            const auto t1 = std::chrono::steady_clock::now();
-            if( ok && std::getenv( "SDOT_GRID3_MASSONLY_T" ) ) { double mm = 0; diagram::integrate_into<double>( mm, c, piece, dist ); t_mass += std::chrono::duration<double>( std::chrono::steady_clock::now() - t1 ).count(); }
-            const auto t1b = std::chrono::steady_clock::now();
             if( ok ) ok = sdotplan::measure_and_facets_of( pd, i, c, piece, dist, m, [&]( SI j, double cij ) { face( j, S * pd.h * pd.h * cij ); }, true, nullptr );
-            const auto t2 = std::chrono::steady_clock::now();
-            t_integ -= std::chrono::duration<double>( t1b - t1 ).count();
-            t_make += std::chrono::duration<double>( t1 - t0 ).count(); t_integ += std::chrono::duration<double>( t2 - t1 ).count();
             if( ok ) { mass = S * m; return true; }
             if( cap > 8192 ) { failed = true; mass = 0; return false; }
             cap *= 2;

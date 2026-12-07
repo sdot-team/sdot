@@ -391,10 +391,16 @@ struct __attribute__(( visibility( "default" ) )) Local2 {
     HD TF measure() const {
         if ( unbounded )
             return std::numeric_limits<TF>::max();
+        // ( relative to the first vertex, as the 3D measure is to the centroid: in absolute coordinates the terms are of the
+        //   order of the squared coordinates, and their rounding, 1e-17 at 0.5, is the whole area of a cell 1e-9 wide -- measured,
+        //   128 cells of a 2D cloud over 6 decades of radii came out empty or negative at its Voronoi start, 3e5 seeds )
+        if ( nb < 3 )
+            return 0;
+        const TF x0 = TF( vx[ 0 ] ), y0 = TF( vy[ 0 ] );
         TF sum = 0;
-        for ( int i = 0; i < nb; ++i ) {
-            const int j = i + 1 < nb ? i + 1 : 0;
-            sum += TF( vx[ i ] ) * TF( vy[ j ] ) - TF( vx[ j ] ) * TF( vy[ i ] );
+        for ( int i = 1; i + 1 < nb; ++i ) {
+            const int j = i + 1;
+            sum += ( TF( vx[ i ] ) - x0 ) * ( TF( vy[ j ] ) - y0 ) - ( TF( vx[ j ] ) - x0 ) * ( TF( vy[ i ] ) - y0 );
         }
         return sum / 2;
     }

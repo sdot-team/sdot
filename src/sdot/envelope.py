@@ -7,9 +7,26 @@ are affine. The smoothed density at `s` is `w rho exp( -d^2 / s^2 )`: `w = 1` bu
 where it makes the limit `s -> 0` exact.
 """
 
+import contextlib
+
 import numpy
 
 from loom.tensor import Axis, IntTensor, RealTensor, ShapeVar
+
+
+@contextlib.contextmanager
+def on_host():
+    """the calls of the block on the host, with numpy: the envelope and the integrals of its elements are built once, on the CPU,
+    from host arrays ( `Envelope.h` is host code: compiled for a card, nvcc refused it ), whatever the default framework and device"""
+    import loom
+    from loom.drivers import framework_defaults
+    dev = loom.default_device
+    loom.default_device = "cpu"
+    try:
+        with framework_defaults.using( "numpy" ):
+            yield
+    finally:
+        loom.default_device = dev
 
 
 def envelope( nodes, simplices, rho = None, lo = None, hi = None, alpha = 15.0, margin = 0.25, raw = False ):
@@ -43,18 +60,19 @@ def envelope( nodes, simplices, rho = None, lo = None, hi = None, alpha = 15.0, 
         r = RealTensor[ num_out, num_corner ]()
         w = RealTensor[ num_out ]()
         stats = IntTensor[ Axis( ShapeVar( 3 ), name = "num_stat" ) ]()
-        loom.ffi_call(
-            "codim_envelope",
-            FfiCode.inline( f"sdot::envelope::run<{ D },{ K }>( queue, args.inputs.nodes, args.inputs.simplices, args.inputs.rho, "
-                            "args.inputs.params, args.outputs.points, args.outputs.dists, args.outputs.rhos, args.outputs.weights, args.outputs.stats );",
-                            includes = [ "sdot/Envelope.h" ] ),
-            nodes = RealTensor[ num_node, dim ]( nd ),
-            simplices = IntTensor[ num_elem, Axis( ShapeVar( K ), name = "num_vert" ), dict( size = 32 ) ]( sx ),
-            rho = RealTensor[ num_node ]( rh ),
-            params = RealTensor[ Axis( ShapeVar( len( params ) ), name = "num_param" ) ]( params ),
-            points = loom.out( pts ), dists = loom.out( d ), rhos = loom.out( r ), weights = loom.out( w ), stats = loom.out( stats ),
-            has_dynamic_capacity = False,
-        )
+        with on_host():
+            loom.ffi_call(
+                "codim_envelope",
+                FfiCode.inline( f"sdot::envelope::run<{ D },{ K }>( queue, args.inputs.nodes, args.inputs.simplices, args.inputs.rho, "
+                                "args.inputs.params, args.outputs.points, args.outputs.dists, args.outputs.rhos, args.outputs.weights, args.outputs.stats );",
+                                includes = [ "sdot/Envelope.h" ] ),
+                nodes = RealTensor[ num_node, dim ]( nd ),
+                simplices = IntTensor[ num_elem, Axis( ShapeVar( K ), name = "num_vert" ), dict( size = 32 ) ]( sx ),
+                rho = RealTensor[ num_node ]( rh ),
+                params = RealTensor[ Axis( ShapeVar( len( params ) ), name = "num_param" ) ]( params ),
+                points = loom.out( pts ), dists = loom.out( d ), rhos = loom.out( r ), weights = loom.out( w ), stats = loom.out( stats ),
+                has_dynamic_capacity = False,
+            )
         st = numpy.asarray( stats ).reshape( -1 ).astype( int )
         if st[ 0 ] <= cap:
             break

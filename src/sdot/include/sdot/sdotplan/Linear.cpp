@@ -57,13 +57,17 @@ struct Cg : LinearSolver {
             L.product( x.data(), y.data() );
             y[ 0 ] = 0;
         };
-        double nb = 0;
-        for ( SI i = 1; i < n; ++i ) { r[ i ] = b[ i ]; nb += b[ i ] * b[ i ]; }
+        // ( `row_scale`: the weights of the stopping norm, see `LinearSolver`; the absolute `floor` stays on the plain norm )
+        const std::vector<double> *rs = row_scale && SI( row_scale->size() ) == n ? row_scale : nullptr;
+        auto iw = [&]( SI i ) { if ( ! rs ) return 1.0; const double s = ( *rs )[ i ]; return s > 0 ? 1 / ( s * s ) : 0.0; };
+        double nb = 0, nbw = 0;
+        for ( SI i = 1; i < n; ++i ) { r[ i ] = b[ i ]; nb += r[ i ] * r[ i ]; nbw += r[ i ] * r[ i ] * iw( i ); }
         r[ 0 ] = 0;
         nb = std::sqrt( nb );
+        nbw = std::sqrt( nbw );
         last_residual = nb;
         if ( ! ( nb > 0 ) || nb <= floor ) { st.t_res += now() - t0; return true; }   // ( `floor`: see `LinearSolver` )
-        const double rtol = std::max( rel_tol > 0 ? rel_tol : tol, floor / nb );
+        const double rtol = rs ? ( rel_tol > 0 ? rel_tol : tol ) : std::max( rel_tol > 0 ? rel_tol : tol, floor / nb );
         double rz = 0;
         for ( SI i = 1; i < n; ++i ) { z[ i ] = r[ i ] / L.dia[ i ]; p[ i ] = z[ i ]; rz += r[ i ] * z[ i ]; }
         double err = 1;
@@ -74,11 +78,11 @@ struct Cg : LinearSolver {
             for ( SI i = 1; i < n; ++i ) pq += p[ i ] * q[ i ];
             if ( ! ( pq > 0 ) ) break;
             const double alpha = rz / pq;
-            double nr = 0;
-            for ( SI i = 1; i < n; ++i ) { d[ i ] += alpha * p[ i ]; r[ i ] -= alpha * q[ i ]; nr += r[ i ] * r[ i ]; }
-            err = std::sqrt( nr ) / nb;
+            double nr = 0, nrw = 0;
+            for ( SI i = 1; i < n; ++i ) { d[ i ] += alpha * p[ i ]; r[ i ] -= alpha * q[ i ]; nr += r[ i ] * r[ i ]; if ( rs ) nrw += r[ i ] * r[ i ] * iw( i ); }
+            err = rs && nbw > 0 ? std::sqrt( nrw ) / nbw : std::sqrt( nr ) / nb;
             last_residual = std::sqrt( nr );
-            if ( err <= rtol ) break;
+            if ( err <= rtol || ( floor > 0 && last_residual <= floor ) ) break;
             double rz2 = 0;
             for ( SI i = 1; i < n; ++i ) { z[ i ] = r[ i ] / L.dia[ i ]; rz2 += r[ i ] * z[ i ]; }
             const double beta = rz2 / rz;
@@ -169,7 +173,7 @@ struct ByComponents : LinearSolver {
     std::vector<SI>     inner_ranks;                 ///< what `inner` was last ordered with
     std::vector<SI>     parent, comp, sub;
     Laplacian           Lm, Ls;                      ///< the component of seed 0, and the current other one
-    std::vector<double> bs, ds;
+    std::vector<double> bs, ds, ss;
     const double       *src = nullptr;               ///< the values of the last matrix whose components were found ...
     SI                  src_n = -1;                  ///< ... its size
     bool                src_one = true;              ///< ... and whether it was one component
@@ -230,6 +234,7 @@ struct ByComponents : LinearSolver {
         inner->floor = floor;
         inner->rel_tol = rel_tol;
         inner->max_iter = max_iter;
+        inner->row_scale = row_scale;
         bool ok;
         if ( one ) {
             if ( inner_ranks != rank_of ) { inner_ranks = rank_of; inner->order( rank_of ); }
@@ -258,7 +263,13 @@ struct ByComponents : LinearSolver {
             }
             bs.resize( ids.size() );
             for ( SI a = 0; a < SI( ids.size() ); ++a ) bs[ a ] = b[ L.seed_of( ids[ a ] ) ];
+            if ( row_scale ) {                           // ( the scales of its rows, renumbered as `bs` )
+                ss.resize( ids.size() );
+                for ( SI a = 0; a < SI( ids.size() ); ++a ) ss[ a ] = ( *row_scale )[ L.seed_of( ids[ a ] ) ];
+                inner->row_scale = &ss;
+            }
             ok = inner->solves( Lm, bs, ds );
+            inner->row_scale = nullptr;
             d.assign( n, 0.0 );
             // the gauge is seed 0's ( by rank, its row is not the first of the component: shifted, a constant of the component's kernel )
             const double g0 = L.rk ? ds[ sub[ L.row_of( 0 ) ] ] : 0.0;

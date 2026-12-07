@@ -202,8 +202,8 @@ class PowerDiagram_Bsp( PowerDiagram ):
         # the diagram's own calls take the generic path
         if self.sink_weight.is_defined and ( not solver or self.dim_count != 2 ):
             return False
-        # a radial integrand ( `radial_func` ): the generic path only
-        if self.radial_eps.is_defined:
+        # a radial integrand ( `radial_func` ): the card's SOLVE in 2D ( `Cell2D.cuh::finish_radial` ); the diagram's own calls take the generic path
+        if self.radial_eps.is_defined and ( not solver or self.dim_count != 2 ):
             return False
         # a periodicity: the card's cells walk the translations of the images ( `Cell2D.cuh`, `Cell3D.cuh`: `Problem::img` );
         # rotations and symmetries take the generic path ( `diagram/Common.h` )
@@ -238,10 +238,13 @@ class PowerDiagram_Bsp( PowerDiagram ):
           * `kind = "image"`: an `Image` with a DIAGONAL frame and UNIFORM knots ( a regular grid ), the domain inside it:
             `values` flattened `j * nx + i` ( `i` along x ), `geom = ( x0, y0, hx, hy, nx, ny )`, `min_scale`
             ( `Convolved< Image >::min_scale` );
-          * `kind = "image1"`: an `Image( degree = 1 )` with a DIAGONAL frame, any knots, the domain inside it ( `Density2D.cuh::DensImage1` ):
-            `knots` from its corner ( `nx + 1` then `ny + 1` ), `coeffs` its Bernstein coefficients `[ nx, ny, 4 ]` flattened,
-            `geom = ( x0, y0, 0, 0, nx, ny )` -- read on the host, no continuation;
-          * `kind = "gauss"`: isotropic `SumOfGaussians`, 2D or 3D: `pos`, `sigma`, `mass` ( the backend's arrays, traced or not ).
+          * `kind = "image1"`: an `Image( degree = P )`, `P` 1 to 3, with a DIAGONAL frame, any knots, the domain inside it
+            ( `Density2D.cuh::DensImage1` ): `knots` from its corner ( `nx + 1` then `ny + 1` ), `coeffs` its Bernstein coefficients
+            `[ nx, ny, ( P + 1 )^2 ]` flattened, `geom = ( x0, y0, P, 0, nx, ny )` -- read on the host, no continuation;
+          * `kind = "gauss"`: isotropic `SumOfGaussians`, 2D or 3D: `pos`, `sigma`, `mass` ( the backend's arrays, traced or not );
+          * `kind = "image3"` / `"image3p1"` / `"image3p2"` / `"image3p3"`: a 3D `Image` of degree 0 to 3 with a DIAGONAL frame, any knots, the domain inside it
+            ( `gpu/DensImage3D.cuh`, `_card_image3` ): `values` its values `[ nx, ny, nz ]` or coefficients `[ nx, ny, nz, ( P + 1 )^3 ]` as the
+            backend holds them ( read in place on the card ), `knots` in global coordinates, `shape`, `min_scale`.
 
         The geometry of an image is read on the host ( it is a constant of the problem ); its values are not."""
         rho = self._card_density( traced_ok = True )
@@ -258,9 +261,18 @@ class PowerDiagram_Bsp( PowerDiagram ):
             if d not in ( 2, 3 ) or int( dist.simplices.shape[ 1 ] ) != d + 1 or dist.batch_axes:
                 return None
             E = int( dist.simplices.shape[ 0 ] )
-            return dict( kind = "mesh", conv_possible = True, min_scale = 0.0, nodes = dist.nodes.raw, values = dist.values.raw,
+            values = dist.values.raw
+            if int( dist.degree.value ) == 0:
+                # degree 0: a constant per element, the mean of its corner values ( `Mesh.h::MeshElementConstDensity` ). The card's
+                # element is affine: given the mean at every corner, it is that constant. ( The backend's own ops: positional axis and
+                # list indexing hold for numpy, jax and torch, and autodiff goes through them )
+                values = ( values.sum( 1 ) / ( d + 1 ) )[ :, None ][ :, [ 0 ] * ( d + 1 ) ]
+            return dict( kind = "mesh", conv_possible = True, min_scale = 0.0, nodes = dist.nodes.raw, values = values,
                          tri = dist.simplices.raw, grad = dist.grads.raw.reshape( E, d * ( d + 1 ) ), lo = dist.bvh_lo.raw, hi = dist.bvh_hi.raw,
                          links = dist.bvh_links.raw, env = dist.envelope_data.raw )
+        from .distributions.CodimMesh import CodimMesh
+        if isinstance( dist, CodimMesh ):
+            return self._card_codim( dist )
         if rho is not None:
             res = dict( kind = "const", rho = rho, conv_possible = isinstance( dist, Image ), min_scale = 0.0 )
             if isinstance( dist, Image ):
@@ -275,20 +287,33 @@ class PowerDiagram_Bsp( PowerDiagram ):
             if int( dist.nb_dims.value ) != self.dim_count or self.dim_count not in ( 2, 3 ) or len( dist.sigmas.shape ) != 1 or dist.batch_axes:
                 return None
             return dict( kind = "gauss", pos = dist.positions.raw, sigma = dist.sigmas.raw, mass = dist.weights.raw )
+        if isinstance( dist, Image ) and self.dim_count == 3:
+            return self._card_image3( dist )
         if isinstance( dist, Image ) and dist.is_polynomial and self.dim_count == 2:
-            from .SdotPlanNd import _image_of_degree_1
-            q1 = _image_of_degree_1( dist )
+            from .SdotPlanNd import _polynomial_image_2d
+            q1 = _polynomial_image_2d( dist )
             if q1 is None:
                 return None
             nx, ny, prm = q1
             kx, ky = prm[ : nx + 1 ], prm[ nx + 1 : nx + ny + 2 ]
+            coeffs = prm[ nx + ny + 2 : ]
+            tiles = self._card_periodic_tiles( [ kx, ky ] )
+            if tiles is None:
+                return None
+            if tiles[ 0 ][ 1 ] is not None or tiles[ 1 ][ 1 ] is not None:
+                ix = tiles[ 0 ][ 1 ] if tiles[ 0 ][ 1 ] is not None else np.arange( nx )
+                iy = tiles[ 1 ][ 1 ] if tiles[ 1 ][ 1 ] is not None else np.arange( ny )
+                coeffs = coeffs.reshape( nx, ny, -1 )[ ix ][ :, iy ].reshape( -1 )
+                ( kx, _ ), ( ky, _ ) = tiles
+                nx, ny = len( kx ) - 1, len( ky ) - 1
             mi = np.asarray( self.box_min, dtype = float ).reshape( -1 )
             ma = np.asarray( self.box_max, dtype = float ).reshape( -1 )
             tol = 1e-12 * max( float( np.abs( np.concatenate( [ kx, ky ] ) ).max() ), 1.0 )
             if mi[ 0 ] < kx[ 0 ] - tol or mi[ 1 ] < ky[ 0 ] - tol or ma[ 0 ] > kx[ -1 ] + tol or ma[ 1 ] > ky[ -1 ] + tol:
                 return None                                  # ( the Green tables of a row assume the cells inside the image )
             return dict( kind = "image1", conv_possible = False, min_scale = 0.0, knots = np.concatenate( [ kx - kx[ 0 ], ky - ky[ 0 ] ] ),
-                         coeffs = prm[ nx + ny + 2 : ], geom = [ kx[ 0 ], ky[ 0 ], 0.0, 0.0, nx, ny ] )
+                         coeffs = coeffs, geom = [ kx[ 0 ], ky[ 0 ], float( dist.degree ), 0.0, nx, ny ],
+                         periodized = tiles[ 0 ][ 1 ] is not None or tiles[ 1 ][ 1 ] is not None )
         if isinstance( dist, Image ):
             try:
                 geo = dist._grid_geometry()
@@ -311,14 +336,143 @@ class PowerDiagram_Bsp( PowerDiagram ):
             f = np.diag( frame )
             x0 = origin + f * lo
             h = f * ( hi - lo ) / shape
+            raw = dist.values.raw
+            tiles = self._card_periodic_tiles( [ x0[ a ] + h[ a ] * np.arange( shape[ a ] + 1 ) for a in range( 2 ) ] )
+            if tiles is None:
+                return None
+            periodized = any( t[ 1 ] is not None for t in tiles )
+            if periodized:                               # ( the repeated pixels: a copy, the backend's indexing; uniform knots still )
+                for a, ( _, idx ) in enumerate( tiles ):
+                    if idx is not None:
+                        raw = raw[ ( slice( None ), ) * a + ( idx, ) ]
+                x0 = np.asarray( [ t[ 0 ][ 0 ] for t in tiles ] )
+                shape = np.asarray( [ len( t[ 0 ] ) - 1 for t in tiles ] )
             x1 = x0 + h * shape
             tol = 1e-12 * max( float( np.abs( np.concatenate( [ x0, x1 ] ) ).max() ), 1.0 )
             if np.any( mi < x0 - tol ) or np.any( ma > x1 + tol ):
                 return None                                  # the Green tables of a row assume the cells inside the image
-            raw = dist.values.raw
             return dict( kind = "image", values = raw.T.reshape( -1 ), geom = [ x0[ 0 ], x0[ 1 ], h[ 0 ], h[ 1 ], shape[ 0 ], shape[ 1 ] ],
-                         min_scale = float( min( h ) ) / 4 )
+                         min_scale = float( min( h ) ) / 4, periodized = periodized )
         return None
+
+    def _card_codim( self, dist ):
+        """`_card_solve_density` of a `CodimMesh` ( `gpu/DensCodim2D.cuh`, `DensCodim3D.cuh`, `DensityHostCodim2D.cuh`, `...3D.cuh` ), or
+        `None`: segments in 2D, segments or triangles in 3D. The envelope as a simplicial mesh with the distances at its corners, M with its
+        hierarchy, and `geom = ( width, smoothed, blend factor, k )`, the blend's background being `factor * s` at the width `s`
+        ( `sdotplan/convolved/CodimMesh.h`: `T0 2 mass( M ) / ( diag |box| )`, `T0 = 10` for lines, 1 for surfaces ), `k` the codimension
+        ( the stages' norm ). Read on the host ( the envelope is built there )"""
+        from loom.tensor.host import to_host
+        d = self.dim_count
+        K = int( dist.m_simplices.shape[ 1 ] )
+        if d not in ( 2, 3 ) or ( d, K ) not in ( ( 2, 2 ), ( 3, 2 ), ( 3, 3 ) ) or dist.batch_axes or bool( float( np.asarray( dist.params )[ 1 ] ) ):
+            return None
+        h = lambda x, t = float: np.ascontiguousarray( np.asarray( to_host( getattr( x, "raw", x ) ) ), dtype = t )
+        E = int( dist.simplices.shape[ 0 ] )
+        prm = h( dist.params )
+        blo, bhi = h( dist.bvh_lo ), h( dist.bvh_hi )
+        ext = bhi[ 0 ] - blo[ 0 ]
+        diag, vol = float( np.sqrt( ( ext ** 2 ).sum() ) ), float( np.prod( ext ) )
+        mass = float( dist.m_integrals().sum() )
+        factor = ( 10.0 if K == 2 else 1.0 ) * 2 * mass / ( diag * vol ) if len( prm ) > 3 and prm[ 3 ] != 0 else 0.0
+        return dict( kind = "codim" if d == 2 else "codim3", conv_possible = True, min_scale = float( prm[ 0 ] ),
+                     nodes = h( dist.nodes ), values = h( dist.values ), tri = h( dist.simplices, np.int32 ), grad = h( dist.grads ).reshape( E, d * ( d + 1 ) ),
+                     lo = blo, hi = bhi, links = h( dist.bvh_links, np.int32 ), dists = h( dist.dists ),
+                     m_nodes = h( dist.m_nodes ), m_rho = h( dist.m_rho ), m_seg = h( dist.m_simplices, np.int32 ), m_lo = h( dist.m_bvh_lo ),
+                     m_hi = h( dist.m_bvh_hi ), m_links = h( dist.m_bvh_links, np.int32 ),
+                     c_geom = np.asarray( [ float( prm[ 0 ] ), float( prm[ 2 ] != 0 ), factor, float( d - ( K - 1 ) ) ] ) )
+
+    def _card_periodic_tiles( self, knots ):
+        """THE IMAGE REPEATED BY A PERIODICITY, for the card ( whose cells walk the images of the seeds, out of the image itself, while
+        its densities read one grid ): per axis `( knots, idx )`, the knots of the pixels that meet the start box ( `PeriodicSetup.start_lo
+        / hi` ) and, for each, the pixel of the image it repeats ( `idx = None`: the axis as it is ). `[ ( k, None ), ... ]` without a
+        periodicity ( or when the distribution repeats itself, `_periodized` ); `None` when the card can not: the group is not made of
+        translations of the image's box along its axes ( a rotation, a skew lattice, a period that is not the image's extent ).
+
+        The card then holds the repeated pixels ( the start box spans about two periods: up to `2^d` times the image ). The values are
+        gathered with the backend's own indexing ( traced or not: the derivatives go back to the image )."""
+        per = self._periodic
+        if per is None or self._periodized:
+            return [ ( k, None ) for k in knots ]
+        if not per.translation_only:
+            return None
+        d = len( knots )
+        B = np.asarray( per.lattice, dtype = float ).reshape( -1, d )
+        period = [ None ] * d
+        for b in B:
+            scale = max( float( np.abs( b ).max() ), 1e-300 )
+            ax = np.nonzero( np.abs( b ) > 1e-12 * scale )[ 0 ]
+            if len( ax ) != 1 or period[ ax[ 0 ] ] is not None:
+                return None
+            a = int( ax[ 0 ] )
+            ext = float( knots[ a ][ -1 ] - knots[ a ][ 0 ] )
+            if abs( abs( float( b[ a ] ) ) - ext ) > 1e-10 * ext:
+                return None
+            period[ a ] = ext
+        res = []
+        for a in range( d ):
+            k = np.asarray( knots[ a ], dtype = float )
+            if period[ a ] is None:
+                res.append( ( k, None ) )
+                continue
+            L, lo, hi = period[ a ], float( per.start_lo[ a ] ), float( per.start_hi[ a ] )
+            tol = 1e-12 * max( abs( lo ), abs( hi ), L )
+            m0, m1 = int( np.floor( ( lo - k[ 0 ] ) / L ) ) - 1, int( np.ceil( ( hi - k[ 0 ] ) / L ) ) + 1
+            kk, idx = [], []
+            for m in range( m0, m1 + 1 ):
+                for i in range( len( k ) - 1 ):
+                    a0, a1 = k[ i ] + m * L, k[ i + 1 ] + m * L
+                    if a1 > lo + tol and a0 < hi - tol:
+                        if not kk:
+                            kk.append( a0 )
+                        kk.append( a1 )
+                        idx.append( i )
+            res.append( ( np.asarray( kk ), np.asarray( idx, dtype = np.int64 ) ) )
+        return res
+
+    def _card_image3( self, dist ):
+        """`_card_solve_density` of a 3D `Image` ( degree 0 to 3, `gpu/DensImage3D.cuh` ), or `None`: a diagonal frame, any knots, the
+        domain inside the grid. The geometry is read on the host; the values are handed over as the backend holds them ( no copy:
+        traced or not )"""
+        if dist.batch_axes or ( dist.is_polynomial and ( dist.degree not in ( 1, 2, 3 ) or not dist.coeffs.is_defined ) ):
+            return None
+        try:
+            geo = dist._grid_geometry()
+            if geo is None:
+                return None
+            d, frame, origin, lo, hi = geo
+            shape = np.asarray( dist.shape.value, dtype = int ).reshape( -1 )
+            f = np.diag( frame )
+            if d != 3 or np.any( frame != np.diag( f ) ) or np.any( f <= 0 ):
+                return None
+            if dist.knots.is_defined:
+                from loom.tensor.host import to_host
+                kn = np.asarray( to_host( dist.knots.raw ), dtype = float ).reshape( 3, -1 )
+            else:
+                kn = np.stack( [ np.arange( shape.max() + 1, dtype = float ) ] * 3 )
+            knots = [ origin[ a ] + f[ a ] * kn[ a, : shape[ a ] + 1 ] for a in range( 3 ) ]
+            steps = [ ( k[ -1 ] - k[ 0 ] ) / len( k[ 1: ] ) for k in knots ]
+            tiles = self._card_periodic_tiles( knots )
+            if tiles is None:
+                return None
+            knots = [ t[ 0 ] for t in tiles ]
+            mi = np.asarray( self.box_min, dtype = float ).reshape( -1 )
+            ma = np.asarray( self.box_max, dtype = float ).reshape( -1 )
+        except ( TypeError, ValueError, RuntimeError ):
+            return None
+        tol = 1e-12 * max( float( max( np.abs( k ).max() for k in knots ) ), 1.0 )
+        if any( mi[ a ] < knots[ a ][ 0 ] - tol or ma[ a ] > knots[ a ][ -1 ] + tol for a in range( 3 ) ):
+            return None                                  # ( the pixels are found from the knots: the cells inside the grid )
+        if any( np.any( np.diff( k ) <= 0 ) for k in knots ):
+            return None
+        raw = dist.coeffs.raw if dist.is_polynomial else dist.values.raw
+        if any( t[ 1 ] is not None for t in tiles ):     # ( the repeated pixels: a copy, the backend's indexing )
+            for a, ( _, idx ) in enumerate( tiles ):
+                if idx is not None:
+                    raw = raw[ ( slice( None ), ) * a + ( idx, ) ]
+            shape = np.asarray( [ len( k ) - 1 for k in knots ] )
+        return dict( kind = f"image3p{ dist.degree }" if dist.is_polynomial else "image3", conv_possible = not dist.is_polynomial,
+                     min_scale = min( steps ) / 4, values = raw, knots = np.concatenate( knots ), shape = [ int( x ) for x in shape ],
+                     blur = False, periodized = any( t[ 1 ] is not None for t in tiles ) )
 
     def _card_call( self, name, variant, rho, facets = False, moments = False, with_vjp = True ):
         """the measures ( and per `facets` / `moments` the laplacian's CSR, the barycentres and costs ) on the card"""
@@ -333,7 +487,10 @@ class PowerDiagram_Bsp( PowerDiagram ):
         if moments:
             mom = _CardMoments( nb_points = n, nb_dims = d )
             kwargs[ "mom" ] = loom.out( mom )
-        limits = f"{ int( self.card_max_vertices ) }, { self._card_overflow_warps( variant ) }"
+        # the cells' limits cross as attributes of the call, not in its text: one compiled kernel for every size ( `overflow_warps`
+        # depends on `n` in 3D )
+        limits = "SI( args.inputs.max_vertices ), SI( args.inputs.overflow_warps )"
+        kwargs.update( max_vertices = int( self.card_max_vertices ), overflow_warps = int( self._card_overflow_warps( variant ) ) )
         if d == 3:
             includes = [ "sdot/gpu/Cell3D.cuh" ]
         else:
@@ -375,7 +532,7 @@ class PowerDiagram_Bsp( PowerDiagram ):
             return None
         dens = self._card_solve_density()
         d = self.dim_count
-        if dens is None or ( d == 3 and dens[ "kind" ] not in ( "const", "mesh", "gauss" ) ):
+        if dens is None:
             return None
         n = int( self.nb_points.value )
         nodes = int( self.tree.nb_bsp_nodes.value )
@@ -391,7 +548,7 @@ class PowerDiagram_Bsp( PowerDiagram ):
             put( name, v )
         options = RealTensor[ Axis( ShapeVar( len( _CARD_OPTIONS ) ), name = "num_card_opt" ) ]( np.asarray( opts, dtype = np.float64 ) )
         dens_expr, dens_args = card_density_call( dens, d )
-        limits = f"{ int( self.card_max_vertices ) }, { overflow_warps }"
+        limits = "SI( inputs.max_vertices ), SI( inputs.overflow_warps )"       # ( attributes of the call, see `_card_call` )
         x = RealTensor[ self.num_point ]()
         b = RealTensor[ self.num_point ]( getattr( rhs, "raw", rhs ) )
         w = RealTensor[ self.num_point ]( self.weights.raw )
@@ -412,6 +569,8 @@ class PowerDiagram_Bsp( PowerDiagram ):
             w = w,
             rhs = b,
             options = options,
+            max_vertices = int( self.card_max_vertices ),
+            overflow_warps = int( overflow_warps ),
             **dens_args,
             x = loom.out( x ),
             work = loom.out( _CardSolveWork(), capacities = { "nb_facets": card_facet_capacity( n, d ) } ),

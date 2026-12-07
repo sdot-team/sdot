@@ -1606,7 +1606,9 @@ pickle.dump( out, open( sys.argv[ 2 ], "wb" ) )
             fo = os.path.join( tmp, f"out{ cap }.pkl" )
             r = subprocess.run( [ sys.executable, "-c", script, fi, fo ], env = dict( os.environ, SDOT_CARD_DEFER_CAP = cap ),
                                 capture_output = True, text = True )
-            assert r.returncode == 0, r.stdout[ -3000: ] + r.stderr[ -3000: ]
+            # ( the HEAD of the child's stderr too: twice on lmo ( 2026-12-06 ) the child died in its first kernel, `Image.mass` of
+            #   `OtProblem`, before any solve, and the tail kept only the stack of the dump, not what killed it )
+            assert r.returncode == 0, ( cap, r.returncode, r.stderr[ :2000 ], r.stdout[ -2000: ], r.stderr[ -2000: ] )
             runs[ cap ] = pickle.load( open( fo, "rb" ) )
     for precision in ( "fp32", "auto" ):
         ( w0, d0, b0 ), ( w1, d1, b1 ) = runs[ "" ][ precision ], runs[ "1000" ][ precision ]
@@ -1845,6 +1847,14 @@ def _check_aggregated( name, plan, pos, groups, tol ):
     assert plan.converged, ( name, st )
     solved = "solved with the diagram" in str( st.get( "groups", "" ) )
     only_exact = all( exact for _, exact in groups )
+    # ( RESOLVED: no cluster was needed, every seed its own mass -- the anchor of the weights, `sdotplan/Newton.h::anchor`, keeps
+    #   the digits of the smallest cell's neighbourhood, where a pair 1e-10 apart is then separated by the doubles )
+    resolved = st[ "status" ] == "converged" and st[ "nb_clusters" ] == 0 and not only_exact
+    if resolved:
+        m = _host( plan.cell_masses ).reshape( -1 )
+        nu = _host( plan.target_masses ).reshape( -1 )
+        assert numpy.abs( m - nu ).max() <= tol, ( name, numpy.abs( m - nu ).max() )
+        return
     assert st[ "status" ] == ( "converged" if solved or only_exact else "converged (aggregated)" ), ( name, st[ "status" ] )
     assert st[ "residual" ] <= tol and st[ "residual_full" ] <= tol, ( name, st[ "residual" ], st[ "residual_full" ] )
     cl = _host( plan.clusters ).reshape( -1 )
@@ -1935,7 +1945,9 @@ if test( "a_refused_log_step_falls_back_on_the_lin_residual" ):
         assert log[ "it_switch" ] >= 0, ( step, log[ "it_switch" ] )
         # the same iterations as lin; the refused log trials on top ( a few diagrams with the limits, a few dozen with the trials: how many
         # depends on how much of the tiny residual the linear solver keeps -- 38 with the Cholesky, 26 with the multigrid )
-        assert log[ "nb_iter" ] == lin[ "nb_iter" ] and log[ "nb_diag" ] <= lin[ "nb_diag" ] + 40, ( step, log[ "nb_diag" ], lin[ "nb_diag" ] )
+        # ( with the anchor of the weights, `sdotplan/Newton.h::anchor`, the triple is resolved without aggregation: log 9 it / 14 diagrams,
+        #   lin 7 / 9, measured 2026-12-04; aggregated, both took the same iterations )
+        assert log[ "nb_iter" ] <= lin[ "nb_iter" ] + 2 and log[ "nb_diag" ] <= lin[ "nb_diag" ] + 40, ( step, log[ "nb_iter" ], lin[ "nb_iter" ], log[ "nb_diag" ], lin[ "nb_diag" ] )
 
 
 if test( "a_crushed_cell_keeps_the_log_residual" ):
@@ -1991,6 +2003,29 @@ if test( "a_stagnation_far_from_the_tolerance_goes_to_the_continuation" ):
     assert numpy.allclose( got, _target_masses( plan ), rtol = 1e-6 ), numpy.abs( got / _target_masses( plan ) - 1 ).max()
     kept = solve( "auto", 4 )
     assert kept.stats[ "status" ] == "stagnation" and kept.stats[ "residual" ] == solve( "never", 4 ).stats[ "residual" ], kept.stats
+
+
+if test( "a_cloud_over_six_decades_of_radii_converges" ):
+    # seeds at radii 0.4 10^( -6 u ) around the centre ( matrix A's `spike3` ): the Voronoi start has cells from 1e-21 to 5e-2 in 3D.
+    # The rows of the linear solve are then RELATIVE to their cells ( `sdotplan/NewtonRules.h::rows_scaled` ): the remainder that makes
+    # `b` consistent ( the rounding of a sum over the large cells, 1e-17 ) spread evenly asked the smallest cells for 30 times their mass,
+    # and a stop on `| r |_2` left their rows unsolved -- the steps were refused down to 1e-10, a stagnation at 4.7e-2. Defaults
+    import numpy
+    from loom.testing import need
+    from sdot.distributions.Image import Image
+    from sdot.distributions.SumOfDiracs import SumOfDiracs
+    from sdot.OtProblem import Iterative, OtProblem
+    need( "cpu" )
+    rng = numpy.random.default_rng( 3 )
+    n, d = 2000, 3
+    r = 0.4 * 10.0 ** ( -6 * rng.uniform( 0, 1, n ) )
+    u = rng.standard_normal( ( n, d ) )
+    pos = 0.5 + r[ :, None ] * u / numpy.linalg.norm( u, axis = 1, keepdims = True )
+    target = Image( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0 ] * d, pixel_frame = numpy.eye( d ) )
+    plan = OtProblem( SumOfDiracs( pos ), target ).solve( Iterative( on_failure = "ignore" ) )
+    assert plan.converged, plan.stats
+    got = _host( plan.cell_masses ).reshape( -1 )
+    assert numpy.allclose( got, 1 / n, rtol = 1e-6 ), numpy.abs( got * n - 1 ).max()
 
 
 if test( "the_optimal_step_keeps_every_cell_and_saves_the_backtracks" ):
@@ -2266,6 +2301,83 @@ if test( "the_card_solves_the_planes_in_3d_as_the_cpu" ):
     _card_vs_cpu_3d( "planes, varied masses, fp64", pos, nu / nu.sum(), dict( it, precision = "fp64" ), {} )
 
 
+def _fd1_output( fn ):
+    """`( fn(), what was written on the file descriptor 1 meanwhile )`: the card's handler prints with `printf`"""
+    import os, sys, tempfile
+    sys.stdout.flush()
+    saved = os.dup( 1 )
+    with tempfile.TemporaryFile( mode = "w+b" ) as f:
+        os.dup2( f.fileno(), 1 )
+        try:
+            r = fn()
+        finally:
+            sys.stdout.flush()
+            os.dup2( saved, 1 )
+            os.close( saved )
+        f.seek( 0 )
+        return r, f.read().decode( errors = "replace" )
+
+
+if test( "the_card_rings_give_the_walks_cells_in_3d" ):
+    import numpy
+    from sdot.distributions.Image import Image
+    from sdot.OtProblem import Iterative, OtProblem, Tuning
+    from sdot.distributions.SumOfDiracs import SumOfDiracs
+    _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
+    from errand import skip
+    if not _card():
+        skip( "the card's solver needs a CUDA device" )
+    # THE RINGS ( `gpu/Rings3D.cuh`, the default in 3D for a constant density in a box ): the sweeps after the first one cut
+    # each cell from the accepted diagram's graph and prove it by zones. `card_rings = "check"` walks every diagram again and
+    # prints the gap ( `RINGSCHECK`, the walk's cells kept ): in FP64 the same cells to the rounding, the same facets. And the
+    # option is honoured: the walk with `False`, the same plan
+    rng = numpy.random.default_rng( 403 )
+    n = 20000
+    unif = rng.uniform( 0.001, 0.999, size = ( n, 3 ) )
+    Q = numpy.linalg.qr( numpy.array( [ [ 1., 1, 1 ], [ 1, -1, .3 ], [ .5, .2, -1 ] ] ) )[ 0 ]   # ( a slab 0.02 thick, slanted )
+    y = ( rng.random( ( 40 * n, 3 ) ) - .5 ) * 1.8 @ Q
+    y[ :, 0 ] *= .02
+    x = y @ Q.T + .5
+    slab = x[ ( ( x > .001 ) & ( x < .999 ) ).all( 1 ) ][ :n ]
+    for name, pos in ( ( "uniform", unif ), ( "slab", slab ) ):
+        m = len( pos )
+        nu = numpy.ones( m ) / m
+        def solve( rings, verbose = False ):
+            it = Iterative( tol = 1e-10 / m, max_iter = 60, precision = "fp64", tuning = Tuning( card_rings = rings ) )
+            return _fd1_output( lambda: OtProblem( SumOfDiracs( pos, nu ), _make_target( _CUBE ) ).solve( it, verbose = verbose ) )
+        # the check: every diagram after the first laplacian, rings against walk
+        chk, out = solve( "check" )
+        lines = [ l.split() for l in out.splitlines() if l.startswith( "RINGSCHECK " ) ]
+        assert chk.converged and len( lines ) >= 2, ( name, chk.stats, out[ -2000: ] )
+        dm = max( float( t[ 7 ] ) for t in lines )
+        drow = max( float( t[ 9 ] ) for t in lines )
+        same = all( t[ 13 ] == t[ 15 ] for t in lines )
+        print( f"  { name }: { len( lines ) } diagrams checked, max |dm| / mean { dm :.1e}, max |drow| / mean { drow :.1e}, facets equal { same }" )
+        assert dm <= 1e-12 and drow <= 1e-12 and same, ( name, dm, drow, [ ( t[ 13 ], t[ 15 ] ) for t in lines ] )
+        # the default ( the rings ) and the walk: the rings at work in the first, not in the second; the same plan
+        on, out_on = solve( True, verbose = True )
+        off, out_off = solve( False, verbose = True )
+        said = [ l.split() for l in out_on.splitlines() if l.strip().startswith( "rings: " ) ]
+        assert said and int( said[ -1 ][ 1 ] ) >= 1, ( name, out_on[ -2000: ] )
+        assert not any( l.strip().startswith( "rings: " ) for l in out_off.splitlines() ), name
+        assert "RINGSCHECK" not in out_on + out_off, name
+        w_on, w_off = _host( on.weights ).reshape( -1 ), _host( off.weights ).reshape( -1 )
+        gap = numpy.abs( w_on - w_off ).max() / numpy.abs( w_off ).max()
+        print( f"  { name }: rings { on.stats[ 'nb_iter' ] } it / { on.stats[ 'nb_diag' ] } diag ( { ' '.join( said[ -1 ][ 1: ] ) } ), "
+               f"walk { off.stats[ 'nb_iter' ] } it / { off.stats[ 'nb_diag' ] } diag, weights gap { gap :.1e}" )
+        assert on.converged and off.converged, ( name, on.stats, off.stats )
+        assert on.stats[ "nb_iter" ] == off.stats[ "nb_iter" ] and on.stats[ "nb_diag" ] == off.stats[ "nb_diag" ], name
+        assert gap < 1e-9, ( name, gap )
+        mon, moff = _host( on.cell_masses ).reshape( -1 ), _host( off.cell_masses ).reshape( -1 )
+        assert numpy.abs( mon - moff ).max() <= 2e-10 / m, ( name, numpy.abs( mon - moff ).max() * m )   # ( both within the tolerance )
+    # a wrong value is refused
+    try:
+        Tuning( card_rings = "yes" )
+        raise AssertionError( "card_rings = 'yes' accepted" )
+    except ValueError:
+        pass
+
+
 if test( "the_card_3d_solve_runs_under_jit" ):
     import numpy
     from loom.testing import need
@@ -2388,7 +2500,7 @@ if test( "the_card_walks_the_gaussian_tree_as_the_cpu" ):
 if test( "the_card_3d_solve_refuses_what_it_does_not_solve" ):
     import numpy
     from loom.testing import need
-    from sdot.distributions.Image import Image
+    from sdot.distributions.Image import Image          # ( module level: read by a helper of this block )
     from sdot.OtProblem import Iterative, OtProblem, Tuning, ot_solve
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
@@ -2407,13 +2519,7 @@ if test( "the_card_3d_solve_refuses_what_it_does_not_solve" ):
         raise AssertionError( "step = 'limits' must be refused in 3D" )
     except ValueError as e:
         assert "2D only" in str( e ) and "'trials'" in str( e ), str( e )
-    # a density the card does not integrate in 3D: an image of varied values ( gaussians and tetrahedral meshes, it does )
-    for dst in ( Image( values = 1 + rng.random( ( 4, 4, 4 ) ), origin = [ 0.0 ] * 3, pixel_frame = 0.25 * numpy.eye( 3 ) ), ):
-        try:
-            OtProblem( SumOfDiracs( pos ), dst ).solve()
-            raise AssertionError( f"a 3D density { type( dst ).__name__ } must be refused on the card" )
-        except NotImplementedError as e:
-            assert "3D" in str( e ) and "constant density" in str( e ) and "LOOM_DEVICE=cpu" in str( e ), str( e )
+    # images, gaussians and tetrahedral meshes are all integrated by the card in 3D ( tests/test_Image3dCard.py )
 
 
 if test( "the_card_3d_memory_model_follows_the_solve" ):
@@ -3003,3 +3109,62 @@ if test( "seeds_outside_a_polygon_start_in_its_inscribed_box_on_every_device" ):
     assert p.converged and p.stats[ "start" ] == "similarity", p.stats[ "start" ]
     from loom.tensor.host import to_host
     assert abs( float( to_host( getattr( sdot.w2( f, g ), "raw", sdot.w2( f, g ) ) ) ) - 0.072091 ) < 1e-5
+
+
+# `precision = "mixed"` ON THE CPU ( 2026-12-05, `sdotplan/Solve.h::solve_mixed` ): the float kernel, then the double one by the card's
+# rules ( `NewtonRules.h::MixedRule` ). A regular cloud: the float kernel converges, the double one checks it in one diagram ( the
+# outputs are the double kernel's ). A cloud over 6 decades of radii: the float Voronoi has empty cells, the double kernel takes it
+# at once, and the solve is the fp64 one.
+if test( "mixed_precision_on_the_cpu_hands_over_to_the_double_kernel" ):
+    import numpy
+    import loom
+    from errand import skip
+    from sdot.distributions.Image import Image
+    from sdot.OtProblem import Iterative, OtProblem
+    from sdot.distributions.SumOfDiracs import SumOfDiracs
+    if not loom.resolved_device().is_cpu:
+        skip( "the CPU's solver" )
+    else:
+        box = Image( values = numpy.ones( ( 1, 1 ) ), origin = [ 0.0, 0.0 ], pixel_frame = numpy.eye( 2 ) )
+        rng = numpy.random.default_rng( 3 )
+        n = 4000
+        pos = rng.uniform( 0.001, 0.999, ( n, 2 ) )
+        p = OtProblem( SumOfDiracs( pos ), box ).solve( Iterative( precision = "mixed" ) )
+        q = OtProblem( SumOfDiracs( pos ), box ).solve( Iterative( precision = "fp64" ) )
+        m = _host( p.cell_masses ).reshape( -1 )
+        assert p.converged and numpy.abs( m - 1 / n ).max() <= 1e-8, ( p.stats[ "status" ], numpy.abs( m - 1 / n ).max() )
+        assert p.stats[ "it_double" ] >= 1, p.stats[ "it_double" ]
+        assert abs( float( _host( p.cost ) ) - float( _host( q.cost ) ) ) < 1e-9, ( float( _host( p.cost ) ), float( _host( q.cost ) ) )
+        r = 10.0 ** ( -6 * rng.uniform( 0, 1, n ) ) * 0.4
+        dirn = rng.standard_normal( ( n, 2 ) ); dirn /= numpy.linalg.norm( dirn, axis = 1, keepdims = True )
+        pos = 0.5 + r[ :, None ] * dirn
+        p = OtProblem( SumOfDiracs( pos ), box ).solve( Iterative( precision = "mixed", on_failure = "ignore" ) )
+        q = OtProblem( SumOfDiracs( pos ), box ).solve( Iterative( precision = "fp64", on_failure = "ignore" ) )
+        assert p.converged and p.stats[ "it_double" ] == 0, ( p.stats[ "status" ], p.stats[ "it_double" ] )
+        assert p.stats[ "nb_iter" ] == q.stats[ "nb_iter" ], ( p.stats[ "nb_iter" ], q.stats[ "nb_iter" ] )
+
+
+# A RADIAL INTEGRAND ON THE CARD ( `gpu/Cell2D.cuh::finish_radial`, 2D, a constant density ): the card's solve converges, and the
+# masses of its weights by the generic diagram ( `PowerDiagram( radial_func = ... )`, the CPU's formulas ) are the targets, to the
+# solve's tolerance
+if test( "the_card_solves_a_radial_integrand" ):
+    import numpy
+    from errand import skip
+    from sdot.radial_funcs import RadialExp
+    from sdot.distributions.Image import Image
+    from sdot.OtProblem import Iterative, OtProblem
+    from sdot.PowerDiagram import PowerDiagram
+    from sdot.distributions.SumOfDiracs import SumOfDiracs
+    if not _card():
+        skip( "the card's solver needs a CUDA device" )
+    else:
+        box = Image( values = numpy.ones( ( 1, 1 ) ), origin = [ 0.0, 0.0 ], pixel_frame = numpy.eye( 2 ) )
+        n = 2000
+        pos = numpy.random.default_rng( 3 ).uniform( 0.05, 0.95, ( n, 2 ) )
+        for eps in ( 1e-2, 1e-4 ):
+            p = OtProblem( SumOfDiracs( pos ), box, radial_func = RadialExp( eps ) ).solve( Iterative( precision = "fp64" ) )
+            assert p.converged, ( eps, p.stats[ "status" ] )
+            w = _host( p.weights ).reshape( -1 )
+            pd = PowerDiagram( pos, w, distribution = box, radial_func = RadialExp( eps ) )
+            m = _host( pd.measures ).reshape( -1 )
+            assert numpy.abs( m - 1 / n ).max() <= 1e-8, ( eps, numpy.abs( m - 1 / n ).max() )   # ( the solve's `tol` )

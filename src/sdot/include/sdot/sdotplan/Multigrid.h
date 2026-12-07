@@ -82,6 +82,7 @@
 // =====================================================================================
 
 #include "Linear.h"
+#include "AmgRules.h"
 #include <loom/support/kernels/CpuThreadPool.h>
 #include <algorithm>
 #include <array>
@@ -294,9 +295,10 @@ struct Mg : LinearSolver {
     int    rebuild   = 4;       ///< the hierarchy is rebuilt every `rebuild` solves
     double tol       = 1e-6;    ///< RELATIVE residual
     int    maxit     = 20000;
+    int    watch     = 32;      ///< ( `row_scale` ) the true residual every that many iterations, the solve stopping at its floor ( `Linear.h::FloorWatch`; 0: never )
     // ---- the classical coarsening ( PMIS + extended+i, as BoomerAMG's HMIS + ext+i )
-    double theta     = 0.25;    ///< strength: `c_ij >= theta max_k c_ik`
-    int    pmax      = 3;       ///< entries kept per row of `P` ( 0: all; 3 against BoomerAMG's 4: a cheaper setup, measured )
+    double theta     = AMG_THETA;   ///< strength: `c_ij >= theta max_k c_ik` ( `AmgRules.h`, the card's too )
+    int    pmax      = AMG_PMAX;    ///< entries kept per row of `P` ( 0: all; 3 against BoomerAMG's 4: a cheaper setup, measured )
     int    stop      = 200;     ///< the coarsening stops under this size ( the coarse rows are dense: the bottom factorization costs )
     bool   fused     = true;    ///< the Galerkin product row by coarse row, `A P` never stored ( it weighed hundreds of MB in 3D )
     bool   fuse      = true;    ///< FEWER LAUNCHES of the pool per CG iteration ( see `cg` ): passes merged, same arithmetic but the outer reductions
@@ -341,6 +343,13 @@ struct Mg : LinearSolver {
         }
         const std::vector<double> &b = ren ? bp : b_in;
         std::vector<double> &d = ren ? dp : d_out;
+        // THE STOPPING NORM ( `LinearSolver::row_scale` ): each row relative to its scale, in the order of the solve
+        if ( row_scale && SI( row_scale->size() ) == L.n ) {
+            sc.resize( L.n );
+            const std::vector<double> &rs = *row_scale;
+            mg_for( L.n, [&]( SI k, int ) { const double s = rs[ ren ? sd[ k ] : k ]; sc[ k ] = s > 0 ? s : 0.0; } );
+        } else
+            sc.clear();
         double s0 = 0, f0 = 0, s1 = 0, f1 = 0;
         if ( MgProf::on() ) MgProf::usage( s0, f0 );
         if ( fresh ) { build( L ); since = 0; ++st.nb_hierarchies; }
@@ -440,9 +449,11 @@ private:
     const double          *src = nullptr;            ///< the caller's values of the last solve ( `same` )
     Laplacian              lr;                       ///< ( `renumber` ) the caller's laplacian by rank
     std::vector<double>    bp, dp;                   ///< ( `renumber` ) the right-hand side and the solution by rank
+    std::vector<double>    sc;                       ///< ( `row_scale` ) the scales of the rows, in the solve's order
     std::vector<MgLevel>   lev;
     std::vector<MgCsr>     prol, prolt;              ///< `P` ( fine x coarse ) and `P^t`
     std::vector<double>    cr, cz, cp, cq;           ///< the outer CG
+    std::vector<double>    cb, ct, db;               ///< ( `row_scale` ) the right-hand side and `A d`, for the true residual, and the best `d` ( `FloorWatch` )
     std::vector<std::vector<double>> Uv, AUv;        ///< the recycled subspace, and `A U` ( redone: `A` changes )
     int                    since = 0;                ///< solves since the last build
     double                 prof[ 13 ] = {};          ///< the time of the phases of the builds and of the CG ( `profile()` )
@@ -676,13 +687,7 @@ private:
     template<class V> static void drop( V &v ) { V().swap( v ); }
 
     /// a number in `[ 0, 1 )` drawn from `x` ( splitmix64 ): the tie-breaker of PMIS, the same for any number of threads
-    static double unit_hash( std::uint64_t x ) {
-        x += 0x9e3779b97f4a7c15ull;
-        x = ( x ^ ( x >> 30 ) ) * 0xbf58476d1ce4e5b9ull;
-        x = ( x ^ ( x >> 27 ) ) * 0x94d049bb133111ebull;
-        x ^= x >> 31;
-        return double( x >> 11 ) * 0x1p-53;
-    }
+    static double unit_hash( std::uint64_t x ) { return amg_unit_hash( x ); }
 
     /// THE CLASSICAL COARSENING: C points chosen by PMIS on the strong graph, `P` by the extended+i
     /// interpolation, truncated to `pmax` entries per row ( see the header ). `P` and `P^t` go to `prol.back()`,
@@ -797,34 +802,26 @@ private:
             std::vector<SI> &tc = tcol[ t ];
             std::vector<double> &tv = tval[ t ];
             const SI beg = SI( tc.size() );
-            auto add = [&]( SI a ) { if ( ! mk[ a ] ) { mk[ a ] = 1; tc.push_back( a ); } };
-            for ( SI e = g.row[ i ]; e < g.row[ i + 1 ]; ++e ) {
-                if ( ! S[ e ] ) continue;
-                const SI j = g.col[ e ];
-                if ( st[ j ] == 1 ) { add( ci[ j ] ); continue; }
-                for ( SI f = g.row[ j ]; f < g.row[ j + 1 ]; ++f )
-                    if ( S[ f ] && st[ g.col[ f ] ] == 1 ) add( ci[ g.col[ f ] ] );
-            }
-            auto in_hat = [&]( SI k ) { return st[ k ] == 1 && mk[ ci[ k ] ]; };
-            double dg = g.dia[ i ];
-            for ( SI e = g.row[ i ]; e < g.row[ i + 1 ]; ++e ) {
-                const SI j = g.col[ e ];
-                const double aij = -g.val[ e ];
-                if ( in_hat( j ) ) { ac[ ci[ j ] ] += aij; continue; }
-                if ( st[ j ] != 1 && S[ e ] ) {          // a strong F neighbour: distributed over `C^_i` and `i`
-                    double D = aij;                      // `a-_ji = a_ij`: strong, so negative ( symmetric matrix )
-                    for ( SI f = g.row[ j ]; f < g.row[ j + 1 ]; ++f )
-                        if ( in_hat( g.col[ f ] ) ) D += std::min( -g.val[ f ], 0.0 );
-                    if ( D < 0 ) {
-                        const double s = aij / D;
-                        for ( SI f = g.row[ j ]; f < g.row[ j + 1 ]; ++f )
-                            if ( in_hat( g.col[ f ] ) ) ac[ ci[ g.col[ f ] ] ] += s * std::min( -g.val[ f ], 0.0 );
-                        dg += s * aij;
-                        continue;
-                    }
-                }
-                dg += aij;                               // weak, or nowhere to go: lumped on the diagonal
-            }
+            // `C^_i` and the numerators of the weights ( the rule: `AmgRules.h::amg_ext_i`, the card's too ), in the dense
+            // accumulators of the thread
+            struct Gr {
+                const MgLevel &g; const MgVec<char> &S, &st; const MgVec<SI> &ci;
+                SI beg( SI i ) const { return g.row[ i ]; }
+                SI end( SI i ) const { return g.row[ i + 1 ]; }
+                SI col( SI e ) const { return g.col[ e ]; }
+                double c( SI e ) const { return g.val[ e ]; }
+                double dia( SI i ) const { return g.dia[ i ]; }
+                bool strong( SI, SI e ) const { return S[ e ]; }
+                bool is_c( SI j ) const { return st[ j ] == 1; }
+                SI coarse( SI j ) const { return ci[ j ]; }
+            } gr{ g, S, st, ci };
+            struct Hat {
+                std::vector<double> &ac; std::vector<char> &mk; std::vector<SI> &tc;
+                void add( SI a ) { if ( ! mk[ a ] ) { mk[ a ] = 1; tc.push_back( a ); } }
+                bool has( SI a ) const { return mk[ a ]; }
+                void acc( SI a, double v ) { ac[ a ] += v; }
+            } hat{ ac, mk, tc };
+            const double dg = amg_ext_i( gr, i, hat );
             // the weights `-ac / dg`, the largest `pmax` kept, rescaled to sum to one
             bg.clear();
             for ( SI k = beg; k < SI( tc.size() ); ++k ) {
@@ -1289,8 +1286,23 @@ private:
         // ROW 0 IS NOT AN EQUATION ( `LinearSolver::solves`: rows 1.. hold, `d[ 0 ] = 0` ): its right-hand side becomes the one
         // that makes the system consistent, `-sum( b[ 1.. ] )`. A Newton step has it already; an adjoint's right-hand side does
         // not ( `Adjoint.h` ), and centering it instead solves another system ( wrong derivatives, measured: n = 24 )
-        if ( n > 0 ) cr[ z0 ] = cr[ z0 ] - mg_sum( n, [&]( SI i ) { return cr[ i ]; } );
-        center( cr );
+        // ( `row_scale`: the remainder that makes it consistent is spread on the rows in proportion to their scales instead: the
+        //   rounding of a sum over cells of 0.05 is 1e-17, the whole mass of a cell 1e-12 smaller -- on seed 0, or spread evenly,
+        //   it asked such cells for 1e3 times their mass. Measured: a 3D cloud over 6 decades of radii stagnated on it )
+        const bool W = SI( sc.size() ) == n;
+        auto spread = [&]() {                            // ( `W`: `cr -= sum( cr ) sc / sum( sc )` )
+            const auto sm = mg_sums<2>( n, [&]( SI i, std::array<double, 2> &acc ) { acc[ 0 ] += cr[ i ]; acc[ 1 ] += sc[ i ]; } );
+            const double k = sm[ 1 ] > 0 ? sm[ 0 ] / sm[ 1 ] : 0.0;
+            mg_for( n, [&]( SI i, int ) { cr[ i ] -= k * sc[ i ]; } );
+        };
+        if ( W ) {
+            spread();
+            cb.resize( n ); ct.resize( n );              // ( the right-hand side of the true residual, `FloorWatch` below )
+            mg_for( n, [&]( SI i, int ) { cb[ i ] = cr[ i ]; } );
+        } else {
+            if ( n > 0 ) cr[ z0 ] = cr[ z0 ] - mg_sum( n, [&]( SI i ) { return cr[ i ]; } );
+            center( cr );
+        }
         if ( ! FU ) { cz.assign( n, 0.0 ); cp.assign( n, 0.0 ); cq.assign( n, 0.0 ); }
 
         // the cycle reads its right-hand side in `lev[ 0 ].b`: lent by a swap, not copied ( a copy is a sequential pass ). The
@@ -1330,7 +1342,10 @@ private:
             mg_for( n, [&]( SI i, int ) { const double xi = pe ? x[ i ] + y[ i ] : x[ i ]; cp[ i ] = ( xi - mu ) + be * cp[ i ]; } );
         };
 
-        const double bb = dot( cr, cr );
+        // ( `row_scale`: the norm of the stop weighted by `1 / s_i^2`, see `LinearSolver`; the absolute `floor` is then left out )
+        auto iw = [&]( SI i ) { return sc[ i ] > 0 ? 1 / ( sc[ i ] * sc[ i ] ) : 0.0; };
+        auto norm2 = [&]( const std::vector<double> &v ) { return W ? mg_sum( n, [&]( SI i ) { return v[ i ] * v[ i ] * iw( i ); } ) : dot( v, v ); };
+        const double bb = norm2( cr );
         if ( ! ( bb > 0 ) ) return true;                 // nothing to solve
 
         // ---- THE GALERKIN START on the recycled subspace: `x0 = U ( U^t A U )^-1 U^t b` is the best
@@ -1360,15 +1375,24 @@ private:
                     cr[ i ] -= sr;
                 } );
                 center( d );
-                center( cr );
+                if ( W ) spread(); else center( cr );
             }
         }
 
         // ( `floor`: a correction stops where the solve it corrects stopped; already there, it costs no cycle )
         const double tl = rel_tol > 0 ? rel_tol : tol;   // ( `LinearSolver::rel_tol` )
-        const double target = std::max( tl * tl * bb, floor * floor );
-        double rr = dot( cr, cr );
+        const double target = W ? tl * tl * bb : std::max( tl * tl * bb, floor * floor );
+        double rr = norm2( cr );
         double rz = 0;
+        FloorWatch fw;
+        fw.period = watch;
+        double best_tr = 1e300;
+        bool at_floor = false, improved = false;
+        if ( W && watch > 0 ) {                          // ( the start is the first best iterate )
+            db.resize( n );
+            matvec( lev[ 0 ], d, ct );
+            best_tr = mg_sum( n, [&]( SI i ) { const double ri = cb[ i ] - ct[ i ]; db[ i ] = d[ i ]; return ri * ri * iw( i ); } );
+        }
         if ( rr > target ) {
             tick_o( 7 );
             if ( FU ) {
@@ -1412,10 +1436,27 @@ private:
             rr = mg_sum( n, [&]( SI i ) {
                 d[ i ] += al * cp[ i ];
                 cr[ i ] -= al * cq[ i ];
-                return cr[ i ] * cr[ i ];
+                return W ? cr[ i ] * cr[ i ] * iw( i ) : cr[ i ] * cr[ i ];
             } );
             tick_o( 2 );
             if ( rr <= target ) { ++it; break; }
+            // THE FLOOR ( `Linear.h::FloorWatch`, the card's rule too ): in the norm of the rows' scales, the true residual every
+            // `period` iterations; the solve stops when it no longer goes down ( the updated one goes on down, the true one is stuck
+            // at the rounding of the rows of the smallest cells )
+            // ( the BEST ITERATE is kept, by its true residual, and answered at the floor: past it the true residual may go up again )
+            if ( W && watch > 0 && ( it + 1 ) % watch == 0 ) {
+                matvec( lev[ 0 ], d, ct );
+                const double tr = mg_sum( n, [&]( SI i ) { const double ri = cb[ i ] - ct[ i ]; return ri * ri * iw( i ); } );
+                if ( tr < best_tr ) { best_tr = tr; improved = true; mg_for( n, [&]( SI i, int ) { db[ i ] = d[ i ]; } ); }
+                const int v = fw.check( tr, target );
+                if ( v == FloorWatch::FLOOR ) {             // ( none better than the start: the last one, as at `maxit` )
+                    at_floor = true;
+                    if ( improved ) { mg_for( n, [&]( SI i, int ) { d[ i ] = db[ i ]; } ); rr = best_tr; } else rr = tr;
+                    ++it;
+                    break;
+                }
+                if ( v == FloorWatch::DONE ) { rr = tr; ++it; break; }
+            }
             const double c2 = mg_now();
             double rz2;
             if ( FU ) rz2 = precond_fused();
@@ -1433,7 +1474,7 @@ private:
         }
         if ( PF ) { a = tk(); pf.iters += it; }
         st.nb_iter += it;
-        last_residual = std::sqrt( rr );
+        last_residual = std::sqrt( W ? dot( cr, cr ) : rr );
         // THE SOLUTION JOINS THE SUBSPACE, in the zero-mean gauge: the one it is solved in, so the one `U` lives in ( not a
         // correction, under a `floor`: it would push a Newton direction out )
         if ( recycle > 0 && ! ( floor > 0 ) ) {
@@ -1452,7 +1493,7 @@ private:
         tick_o( 7 );
         const double err = std::sqrt( rr / bb );
         st.worst = std::max( st.worst, err );
-        return err < 1 || rr <= target;
+        return err < 1 || rr <= target || at_floor;      // ( at its floor a solve has done what a double can: its answer is taken )
     }
 };
 

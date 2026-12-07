@@ -87,8 +87,8 @@ the same names as keywords.
   weights instead, when there is no plan.
 * `continuation`: solve first for a smoothed version of the density, then sharper and sharper ones -- what a density
   with narrow bumps or empty regions needs. `"auto"` ( when a cell starts empty ), `"always"`, `"never"`.
-* `precision`: the float of the geometry, `"fp64"`, `"fp32"`, or `"mixed"` ( fp32 then fp64, on a GPU ). `"auto"`:
-  fp64 on a CPU, mixed on a GPU.
+* `precision`: the float of the geometry, `"fp64"`, `"fp32"`, or `"mixed"` ( fp32 then fp64 ). `"auto"`: fp64 on a CPU, mixed
+  on a GPU.
 * `aggregate`: merge the diracs too close for the doubles to separate their cells ( see `SdotPlanNd.clusters` ).
 * `duplicates`: what the diracs at the same position ( or too close for the doubles ) get: `"split"`, a piece of their
   merged cell each, of their own mass ( `SdotPlanNd.groups` ), or `"merge"`, the merged cell shared by all of them.
@@ -212,6 +212,16 @@ angle of a sinogram ) and differentiable end to end. It is requested from an `Ot
 `plan( ... )` ), whose settings are a `Direct`.
 
 `cost` is `W_2^2`; `barycenters` ( `[ n, 1 ]` ) is stored only with `Direct( with_barycenters = True )`.
+
+## `SdotPlan1dCells`
+
+```python
+SdotPlan1dCells(src_dist, dst_dist, partial=False, tol=1e-10)
+```
+
+The plan of a 1D transport solved by its cell bounds: partial transport, gaussians. `cost`, `barycenters` ( `[ n, 1 ]` ),
+`cell_masses`, `weights` ( the potentials of the diracs: `psi = ( y - x_i )^2 - w_i` on their cells ), `cell_bounds`
+( `[ n, 2 ]` ), `stats`. See the module docstring.
 
 ## `ContinuousOtPlan1d`
 

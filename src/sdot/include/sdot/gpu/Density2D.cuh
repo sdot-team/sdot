@@ -7,7 +7,7 @@
 //   * `DensConst`  a constant ( `Problem::rho` ): the cells' own closed forms, the code of before -- nothing here;
 //   * `DensImage`  a piecewise-constant image on a regular grid ( `Image` with a diagonal frame and uniform knots );
 //   * `DensGauss`  a sum of isotropic gaussians ( `SumOfGaussians`, 2D ), possibly convolved ( the width continuation );
-//   * `DensMesh`   a continuous piecewise linear density on a triangle mesh ( `Mesh`, 2D );
+//   * `DensMesh`   a continuous piecewise linear density on a triangle mesh ( `Mesh`, 2D ), or a `CodimMesh` ( `DensCodim2D.cuh` );
 //   * `DensImage1` an image of degree 1, bilinear on each pixel ( `Image( degree = 1 )`, `SplineGrid( degree = 1 )` ).
 //
 // Everything is a CIRCULATION on the boundary of the cell, so a cell is never cut ( the old campaigns: `gpu_des_familles`
@@ -77,6 +77,17 @@ struct DensMesh {
     const double *grad = nullptr;                        ///< `grad[ 6 e + 2 i + c ]`: component `c` of the gradient of `lambda_i`
     const double *blo = nullptr, *bhi = nullptr;         ///< `[ nb, 2 ]`: the boxes of the hierarchy
     const int    *links = nullptr;                       ///< `[ nb, 4 ]`: left, right, begin, end ( a leaf: left < 0 )
+
+    /// A `CodimMesh` ( `DensCodim2D.cuh` ): `codim = 1` a stage of its continuation on the envelope ( the triangles above ), `norm rho
+    /// exp( -d^2 / s^2 ) + back`, `dist` the distance to M at the corners; `codim = 2` the measure on the segments of M; `0` a plain mesh
+    int           codim = 0;
+    const double *dist = nullptr;
+    double        inv_s = 0, norm = 1, back = 0;
+    SI            mnb = 0;                               ///< M: its hierarchy's nodes, its nodes, `rho` at them, its segments, the hierarchy
+    const double *mx = nullptr, *my = nullptr, *mrho = nullptr;
+    const int    *mseg = nullptr;
+    const double *mblo = nullptr, *mbhi = nullptr;
+    const int    *mlinks = nullptr;
 };
 
 /// what a cell accumulates, counterclockwise: the mass, and for the moments `int ( x - p ) rho`, `int |x - p|^2 rho` ( `p`
@@ -169,12 +180,18 @@ __device__ __forceinline__ double image_edge( const DensImage &im, ImageRefs &re
 /// `P0_i` the prefix of the whole pixels to its left -- affine in `v` on the row: its values at `v = 0` and `v = 1` are tabulated
 /// ( `p` ), with those of `F1 = int t rho dt` and `F2 = int t^2 rho dt` for the moments. On a piece of an edge in one pixel, everything
 /// is a polynomial of degree <= 5 in the parameter: 3 Gauss points are exact.
+///
+/// ANY DEGREE `P` up to 3 ( `deg`: `Image( degree = P )`, `SplineGrid( degree = 3 )` ): the same tables, `c[ ( i * ny + j ) ( P + 1 )^2 + a ( P + 1 )
+/// + b ]` the Bernstein coefficients ( `PolynomialPixel.h`'s order ), and the prefix `P_m` of a row, a polynomial of degree `P` in `v`, held by
+/// its `P + 1` Bernstein coefficients `p[ ( j * ( nx + 1 ) + i ) * 3 ( P + 1 ) + m ( P + 1 ) + b ]` ( for `P = 1`, its values at `v = 0, 1`: the
+/// layout above ). A piece of an edge is a polynomial of degree `2 P + 3`: `P + 2` Gauss points ( `imagep_edge` ).
 struct DensImage1 {
     SI            nx, ny;
     double        x0, y0;
     const double *kx, *ky;                               ///< `nx + 1`, `ny + 1` knots
     const double *c;                                     ///< `c[ ( i * ny + j ) * 4 + a * 2 + b ]`, scaled to the level
     const double *p;                                     ///< `p[ ( j * ( nx + 1 ) + i ) * 6 + 2 m + e ]`: the prefix of `F_m` at `v = e`
+    int           deg = 1;                               ///< the degree along each axis ( 1, 2 or 3 )
 };
 
 /// the pixel of `X` along knots `k` ( n pixels ), clamped
@@ -192,10 +209,177 @@ __device__ __forceinline__ void q1_partials( double al, double be, double u, dou
     g2 = al * ( u3 / 3 - u4 / 4 ) + be * u4 / 4;
 }
 
+// ---- any degree P ( the same walk, the polynomials of `PolynomialPixel.h` ) ---------------------------------------------------
+
+/// `C( n, k )`
+__host__ __device__ __forceinline__ constexpr double binom_d( int n, int k ) {
+    double r = 1;
+    for ( int q = 1; q <= k; ++q ) r = r * double( n - k + q ) / double( q );
+    return r;
+}
+
+/// `B_{ a, P }( t )`, `a = 0 .. P`
+template<int P>
+__host__ __device__ __forceinline__ void bern1( double t, double ( &b )[ P + 1 ] ) {
+    double tp[ P + 1 ], up[ P + 1 ];
+    tp[ 0 ] = up[ 0 ] = 1;
+    for ( int i = 1; i <= P; ++i ) { tp[ i ] = tp[ i - 1 ] * t; up[ i ] = up[ i - 1 ] * ( 1 - t ); }
+    for ( int i = 0; i <= P; ++i ) b[ i ] = binom_d( P, i ) * tp[ i ] * up[ P - i ];
+}
+
+/// `int_0^1 s^m B_{ a, P }( s ) ds = C( P, a ) ( a + m )! ( P - a )! / ( P + m + 1 )!`
+__host__ __device__ __forceinline__ constexpr double bern_moment( int P, int a, int m ) {
+    double r = binom_d( P, a );
+    for ( int q = 1; q <= a + m; ++q ) r *= q;
+    for ( int q = 1; q <= P - a; ++q ) r *= q;
+    for ( int q = 1; q <= P + m + 1; ++q ) r /= q;
+    return r;
+}
+
+/// `G0, G1, G2` of a pixel: `int_0^u s^m rho( s ) ds`, `rho = sum_a al[ a ] B_{ a, P }( s )`, and `rho( u )`
+template<int P>
+__host__ __device__ __forceinline__ void qp_partials( const double ( &al )[ P + 1 ], double u, double &g0, double &g1, double &g2, double &ru ) {
+    // the monomial coefficients `e_k` of `rho`: `B_{ a, P }( s ) = C( P, a ) sum_{ k >= a } C( P - a, k - a ) ( -1 )^{ k - a } s^k`
+    double e[ P + 1 ];
+    for ( int k = 0; k <= P; ++k ) {
+        double s = 0;
+        for ( int a = 0; a <= k; ++a )
+            s += al[ a ] * binom_d( P, a ) * binom_d( P - a, k - a ) * ( ( k - a ) & 1 ? -1.0 : 1.0 );
+        e[ k ] = s;
+    }
+    g0 = g1 = g2 = ru = 0;
+    double uk = 1;                                       // ( `u^k` )
+    for ( int k = 0; k <= P; ++k ) {
+        ru += e[ k ] * uk;
+        const double u1 = uk * u, u2 = u1 * u, u3 = u2 * u;
+        g0 += e[ k ] * u1 / ( k + 1 );
+        g1 += e[ k ] * u2 / ( k + 2 );
+        g2 += e[ k ] * u3 / ( k + 3 );
+        uk = u1;
+    }
+}
+
+/// Gauss-Legendre on `[ 0, 1 ]`, `N` points ( 3, 4 or 5 ), into the caller's arrays ( device code takes no static array )
+template<int N>
+__host__ __device__ __forceinline__ void gauss_leg01( double ( &t )[ N ], double ( &w )[ N ] ) {
+    static_assert( N >= 3 && N <= 5 );
+    if constexpr ( N == 3 ) {
+        t[ 0 ] = 0.11270166537925831148; t[ 1 ] = 0.5; t[ 2 ] = 0.88729833462074168852;
+        w[ 0 ] = 5.0 / 18; w[ 1 ] = 8.0 / 18; w[ 2 ] = 5.0 / 18;
+    } else if constexpr ( N == 4 ) {
+        t[ 0 ] = 0.069431844202973712388; t[ 1 ] = 0.33000947820757186760; t[ 2 ] = 0.66999052179242813240; t[ 3 ] = 0.93056815579702628761;
+        w[ 0 ] = 0.17392742256872692869; w[ 1 ] = 0.32607257743127307131; w[ 2 ] = 0.32607257743127307131; w[ 3 ] = 0.17392742256872692869;
+    } else {
+        t[ 0 ] = 0.046910077030668003601; t[ 1 ] = 0.23076534494715845448; t[ 2 ] = 0.5; t[ 3 ] = 0.76923465505284154552;
+        t[ 4 ] = 0.95308992296933199640;
+        w[ 0 ] = 0.11846344252809454376; w[ 1 ] = 0.23931433524968323402; w[ 2 ] = 0.28444444444444444444; w[ 3 ] = 0.23931433524968323402;
+        w[ 4 ] = 0.11846344252809454376;
+    }
+}
+
+/// the prefixes of row `j` at degree `P` ( `DensImage1::p`, Bernstein in `v` ): pixel `( i, j )` adds, for `F_m`, `h sum_a c_ab J_m( a )`
+/// to the coefficient `b`, `J_m( a ) = int_0^1 ( k + h s )^m B_a( s ) ds`
+template<int P>
+__device__ __forceinline__ void imagep_prefix_row( SI nx, SI ny, SI j, const double *kx, const double *c, double *p ) {
+    constexpr int Q = P + 1;
+    double acc[ 3 * Q ];
+    for ( int q = 0; q < 3 * Q; ++q ) acc[ q ] = 0;
+    for ( SI i = 0; i <= nx; ++i ) {
+        for ( int q = 0; q < 3 * Q; ++q ) p[ ( j * ( nx + 1 ) + i ) * 3 * Q + q ] = acc[ q ];
+        if ( i == nx )
+            break;
+        const double k = kx[ i ], h = kx[ i + 1 ] - k, *cc = c + ( i * ny + j ) * Q * Q;
+        for ( int a = 0; a < Q; ++a ) {
+            const double i0 = bern_moment( P, a, 0 ), i1 = bern_moment( P, a, 1 ), i2 = bern_moment( P, a, 2 );
+            const double j0 = h * i0, j1 = h * ( k * i0 + h * i1 ), j2 = h * ( k * k * i0 + 2 * k * h * i1 + h * h * i2 );
+            for ( int b = 0; b < Q; ++b ) {
+                const double cab = cc[ a * Q + b ];
+                acc[ b ] += cab * j0;
+                acc[ Q + b ] += cab * j1;
+                acc[ 2 * Q + b ] += cab * j2;
+            }
+        }
+    }
+}
+
+/// ONE EDGE of an image of degree `P` ( `image1_edge`, the same walk and the same terms; `P + 2` Gauss points per piece )
+template<int P,bool MOM>
+__device__ __forceinline__ double imagep_edge( const DensImage1 &im, ImageRefs &ref, double X0, double Y0, double X1, double Y1, DensSums &acc ) {
+    constexpr int Q = P + 1, NG = P + 2;
+    double gt[ NG ], gw[ NG ];
+    gauss_leg01<NG>( gt, gw );
+    const double dX = X1 - X0, dY = Y1 - Y0;
+    SI i = knot_cell( im.kx, im.nx, X0 ), j = knot_cell( im.ky, im.ny, Y0 );
+    if ( ! ref.set ) {
+        const double *pp = im.p + ( j * ( im.nx + 1 ) + i ) * 3 * Q;          // ( the Bernstein coefficient 0: the value at `v = 0` )
+        ref.r0 = pp[ 0 ];
+        if constexpr ( MOM ) { ref.r1 = pp[ Q ]; ref.r2 = pp[ 2 * Q ]; }
+        ref.set = true;
+    }
+    const double L = sqrt( dX * dX + dY * dY );
+    if ( ! ( L > 0 ) )
+        return 0;
+    if ( dX == 0 && dY > 0 && i > 0 && X0 == im.kx[ i ] ) --i;
+    if ( dY == 0 && dX < 0 && j > 0 && Y0 == im.ky[ j ] ) --j;
+    const double INF = 1e300;
+    auto next_x = [&]() { return dX > 0 ? ( i + 1 < im.nx ? ( im.kx[ i + 1 ] - X0 ) / dX : INF ) : dX < 0 ? ( i > 0 ? ( im.kx[ i ] - X0 ) / dX : INF ) : INF; };
+    auto next_y = [&]() { return dY > 0 ? ( j + 1 < im.ny ? ( im.ky[ j + 1 ] - Y0 ) / dY : INF ) : dY < 0 ? ( j > 0 ? ( im.ky[ j ] - Y0 ) / dY : INF ) : INF; };
+    double tx = fmax( next_x(), 0.0 ), ty = fmax( next_y(), 0.0 ), tp = 0, line = 0;
+    const SI guard = 2 * ( im.nx + im.ny ) + 4;
+    for ( SI g = 0; g < guard; ++g ) {
+        const bool by_x = tx < ty;
+        double tn = by_x ? tx : ty;
+        const bool last = ! ( tn < 1 );
+        if ( last ) tn = 1;
+        const double dt = tn - tp;
+        if ( dt > 0 ) {
+            const double kx = im.kx[ i ], hx = im.kx[ i + 1 ] - kx, ky = im.ky[ j ], hy = im.ky[ j + 1 ] - ky;
+            const double *c = im.c + ( i * im.ny + j ) * Q * Q, *pp = im.p + ( j * ( im.nx + 1 ) + i ) * 3 * Q;
+            for ( int q = 0; q < NG; ++q ) {
+                const double tau = tp + dt * gt[ q ], X = X0 + dX * tau, Y = Y0 + dY * tau;
+                const double u = ( X - kx ) / hx, v = ( Y - ky ) / hy;
+                double bv[ Q ], al[ Q ];
+                bern1<P>( v, bv );
+                double P0 = 0, P1 = 0, P2 = 0;
+                for ( int a = 0; a < Q; ++a ) {
+                    double s = 0;
+                    for ( int b = 0; b < Q; ++b ) s += c[ a * Q + b ] * bv[ b ];
+                    al[ a ] = s;
+                    P0 += pp[ a ] * bv[ a ];
+                    if constexpr ( MOM ) { P1 += pp[ Q + a ] * bv[ a ]; P2 += pp[ 2 * Q + a ] * bv[ a ]; }
+                }
+                double g0, g1, g2, ru;
+                qp_partials<P>( al, u, g0, g1, g2, ru );
+                const double F0 = P0 - ref.r0 + hx * g0, w = gw[ q ] * dt;
+                acc.m += w * dY * F0;
+                line += w * L * ru;
+                if constexpr ( MOM ) {
+                    const double F1 = P1 - ref.r1 + hx * ( kx * g0 + hx * g1 );
+                    const double F2 = P2 - ref.r2 + hx * ( kx * kx * g0 + 2 * kx * hx * g1 + hx * hx * g2 );
+                    acc.mx += w * dY * F1;
+                    acc.my += w * dY * Y * F0;
+                    acc.m2 += w * dY * ( F2 + Y * Y * F0 );
+                }
+            }
+        }
+        if ( last )
+            break;
+        if ( by_x ) { i += dX > 0 ? 1 : -1; tx = next_x(); }
+        else        { j += dY > 0 ? 1 : -1; ty = next_y(); }
+        tp = tn;
+    }
+    return line;
+}
+
 /// ONE EDGE of the degree-1 image ( image frame ): its share of the circulations into `acc` ( mass, and the moments about the image's
 /// corner for `MOM` ), `int rho ds` returned. An edge along a line of the pixels takes the pixels on the side of its cell ( `GridNewton2D.cuh::grid_image_edge` ).
+/// ( Degree 3: `imagep_edge< 3 >` )
 template<bool MOM>
 __device__ __forceinline__ double image1_edge( const DensImage1 &im, ImageRefs &ref, double X0, double Y0, double X1, double Y1, DensSums &acc ) {
+    if ( im.deg == 2 )
+        return imagep_edge<2,MOM>( im, ref, X0, Y0, X1, Y1, acc );
+    if ( im.deg == 3 )
+        return imagep_edge<3,MOM>( im, ref, X0, Y0, X1, Y1, acc );
     const double dX = X1 - X0, dY = Y1 - Y0;
     SI i = knot_cell( im.kx, im.nx, X0 ), j = knot_cell( im.ky, im.ny, Y0 );
     if ( ! ref.set ) {
@@ -250,8 +434,17 @@ __device__ __forceinline__ double image1_edge( const DensImage1 &im, ImageRefs &
     return line;
 }
 
-/// the prefixes of row `j` ( `DensImage1::p` ): `F_m` of the whole pixels left of i, at `v = 0` and `v = 1` ( one thread per row )
-__device__ __forceinline__ void image1_prefix_row( SI nx, SI ny, SI j, const double *kx, const double *c, double *p ) {
+/// the prefixes of row `j` ( `DensImage1::p` ): `F_m` of the whole pixels left of i, at `v = 0` and `v = 1` ( one thread per row ).
+/// `deg = 2, 3`: `imagep_prefix_row< deg >`
+__device__ __forceinline__ void image1_prefix_row( SI nx, SI ny, SI j, const double *kx, const double *c, double *p, int deg = 1 ) {
+    if ( deg == 2 ) {
+        imagep_prefix_row<2>( nx, ny, j, kx, c, p );
+        return;
+    }
+    if ( deg == 3 ) {
+        imagep_prefix_row<3>( nx, ny, j, kx, c, p );
+        return;
+    }
     double a[ 6 ] = { 0, 0, 0, 0, 0, 0 };
     for ( SI i = 0; i <= nx; ++i ) {
         for ( int q = 0; q < 6; ++q ) p[ ( j * ( nx + 1 ) + i ) * 6 + q ] = a[ q ];
@@ -511,10 +704,19 @@ __device__ __forceinline__ void mesh_walk( const DensMesh &m, double lox, double
     }
 }
 
+// ( a `CodimMesh`: `DensCodim2D.cuh` )
+template<bool MOM>
+__device__ __forceinline__ void codim_triangle( const DensMesh &m, double ox, double oy, double Xa, double Ya, double Xb, double Yb, double Xc, double Yc, DensSums &acc );
+__device__ __forceinline__ double codim_line( const DensMesh &m, double ox, double oy, double ax, double ay, double bx, double by );
+
 /// THE TRIANGLE `( a, b, c )` ( the seed's frame, the seed at `( ox, oy )` ) against the mesh: its SIGNED share of the mass
 /// ( the sign of its orientation ) and, for `MOM`, of the moments about the seed, into `acc`
 template<bool MOM>
 __device__ __forceinline__ void mesh_triangle( const DensMesh &m, double ox, double oy, double Xa, double Ya, double Xb, double Yb, double Xc, double Yc, DensSums &acc ) {
+    if ( m.codim ) {
+        codim_triangle<MOM>( m, ox, oy, Xa, Ya, Xb, Yb, Xc, Yc, acc );
+        return;
+    }
     double sgn = 1;
     const double area2 = ( Xb - Xa ) * ( Yc - Ya ) - ( Xc - Xa ) * ( Yb - Ya );
     if ( ! ( area2 != 0 ) )
@@ -558,6 +760,8 @@ __device__ __forceinline__ bool mesh_owns( const DensMesh &m, SI e, double Ax, d
 /// `int rho ds` along the edge `a -> b` ( the seed's frame ): the segment cut by each triangle, `f` affine on each piece. An
 /// edge ON the boundary of two triangles ( on a mesh line ) is in both, and counted by one of them ( `mesh_owns` )
 __device__ __forceinline__ double mesh_line( const DensMesh &m, double ox, double oy, double ax, double ay, double bx, double by ) {
+    if ( m.codim )
+        return codim_line( m, ox, oy, ax, ay, bx, by );
     const double Ax = ox + ax, Ay = oy + ay, Bx = ox + bx, By = oy + by;
     const double L = sqrt( ( bx - ax ) * ( bx - ax ) + ( by - ay ) * ( by - ay ) );
     if ( ! ( L > 0 ) )
@@ -709,3 +913,5 @@ __device__ __forceinline__ DensSums image_finish( const Im &dens, DensSums acc, 
 }
 
 } // namespace sdot::gpu2d
+
+#include "DensCodim2D.cuh"

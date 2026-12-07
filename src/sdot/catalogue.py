@@ -67,6 +67,22 @@ def provoke():
             if d == 2:
                 sog = SumOfGaussians( positions = pos[ :4 ], sigmas = [ 0.1 ] * 4, weights = [ 1.0 ] * 4 )
                 OtProblem( SumOfDiracs( pos ), sog ).solve( Iterative( max_iter = 20 ) )
+    else:
+        # ON A CARD: the solve is a heavy unit per ( dimension, density, precision ) behind a light handler per call
+        # ( `SdotPlanNd._card_solve_unit` ). A call of another shape than these compiles its handler only: the unit comes from
+        # the catalogue ( `loom.catalogue.lookup_unit` ). The densities of a standard use, the three precisions.
+        for d in ( 2, 3 ):
+            pos = own( rng.uniform( 0.05, 0.95, size = ( 200, d ) ) )
+            frame = ( np.eye( d ) / 8 ).tolist()
+            targets = [ Image( values = np.ones( ( 1, ) * d ), origin = [ 0.0 ] * d, pixel_frame = np.eye( d ).tolist() ),
+                        Image( values = rng.uniform( 0.5, 1.5, size = ( 8, ) * d ), origin = [ 0.0 ] * d, pixel_frame = frame ),
+                        SumOfGaussians( positions = rng.uniform( 0.3, 0.7, size = ( 2, d ) ), sigmas = [ 0.1 ] * 2, weights = [ 1.0 ] * 2,
+                                        support_box = ( [ 0 ] * d, [ 1 ] * d ) ) ]
+            if d == 2:
+                targets.append( Image( values = rng.uniform( 0.5, 1.5, size = ( 8, 8 ) ), origin = [ 0.0, 0.0 ], pixel_frame = frame, degree = 1 ) )
+            for tgt in targets:
+                for precision in ( "fp64", "fp32", "auto" ):
+                    OtProblem( SumOfDiracs( pos ), tgt ).solve( Iterative( max_iter = 20, on_failure = "ignore", precision = precision ) )
 
     # the cell alone, what `Cell` exposes
     for d in ( 2, 3 ):

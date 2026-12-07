@@ -86,6 +86,13 @@ def _engine_unit( dim, seeds ):
 
 
 
+#: `PowerDiagram.moments_of` on the CPU with the moment chosen at run time ( `_integrals` ), as on a card: off ( the static moments,
+#: one instantiation per moment, are what the CPU has always computed ); on for a test that compares the two
+_MOMENTS_AT_RUN_TIME_ON_CPU = False
+#: ... and on a card: on ( off: one call per moment, as before, for a comparison )
+_MOMENTS_AT_RUN_TIME_ON_CARD = True
+
+
 def _on_item( code ):
     """`code` with every value of the call taken at `batch_index`: `inputs.x` becomes `inputs.x( batch_index )`, and so on for the
     outputs and the cotangents. A value selects the axes of `batch_index` it has and lets the others through, so without a `vmap`
@@ -451,13 +458,13 @@ class PowerDiagram( Aggregate, Displayable ):
 
     @staticmethod
     def _check_radial( positions, distribution, radial_func, sink_weight ):
-        """what a radial integrand can integrate today: `RadialExp`, in 2D, a density constant on pieces, no sink"""
+        """what a radial integrand can integrate today: `RadialExp`, in 2D and 3D, a density constant on pieces, no sink"""
         from .radial_funcs import RadialExp
         if not isinstance( radial_func, RadialExp ):
             raise NotImplementedError( f"radial_func: `RadialExp` only for now, not { type( radial_func ).__name__ }" )
         pshape = positions.shape if hasattr( positions, "shape" ) else np.asarray( positions ).shape
-        if len( pshape ) != 2 or int( pshape[ 1 ] ) != 2:
-            raise NotImplementedError( "radial_func: in 2D only for now" )
+        if len( pshape ) != 2 or int( pshape[ 1 ] ) not in ( 2, 3 ):
+            raise NotImplementedError( "radial_func: in 2D and 3D only for now" )
         if distribution is not None and not getattr( distribution, "constant_on_pieces", False ):
             raise NotImplementedError( f"radial_func: a density constant on pieces only for now ( `Image` of degree 0, `Box`, `ConvexHull` ), "
                                        f"not { type( distribution ).__name__ }" )
@@ -838,50 +845,90 @@ class PowerDiagram( Aggregate, Displayable ):
             return RealTensor[ self.num_point ]( self.positions.raw[ :, 0 ] * 0 )   # ( the framework and the dtype of the positions )
         return self._integral( self.dim_count + 2 )
 
+    def moments_of( self, ks ):
+        """`[ moment( k ) for k in ks ]`, in one call on the CPU. Differentiable like `moment`.
+
+        = Internals
+
+        One launch, one pass through Python, for what the derivatives of a plan read at the live weights ( the `d + 2` moments of
+        `SdotPlanNd._attach_derivatives` ): each moment is its own sweep inside the call, and so is its adjoint, the cotangents of
+        all of them accumulated in one backward call. The values are those of `moment( k )`, to the bit. On a CUDA card, one call per
+        moment ( see `_integrals` )."""
+        d = self.dim_count
+        ks = [ int( k ) for k in ks ]
+        for k in ks:
+            if not 0 <= k <= d + 1:
+                raise ValueError( f"moment( { k } ): 0 .. { d - 1 } ( x_k ), { d } ( |x|^2 ) or { d + 1 } ( 1 )" )
+        return self._integrals( ks )
+
     def _integral( self, moment ):
         """`measures` ( `moment = None` ) and `moment`: one sweep, the cell integrated against the density or against a moment of it"""
         if moment is None:
             res = self._measures_on_card()
             if res is not None:
                 return res
+        return self._integrals( [ moment ] )[ 0 ]
 
+    def _integrals( self, moments ):
+        """`_integral` of each of `moments` ( `None`: the measures ), in one call: a sweep per moment in the call, forward and backward.
+        On a CUDA card, one call per moment: the adjoints of several moments inlined in one kernel make `ptxas` run for hours
+        ( lmo, sm_75, the groups' adjoint: 3.5 h and 25 GB, 2026-12-06 )"""
+        d = self.dim_count
+        # several moments of the density in one call, the moment chosen AT RUN TIME ( `diagram::moment_dist_rt` ): one instantiation
+        # of the sweep and of its adjoint for all of them -- on a card, where a `moment_dist< K >` per moment made `ptxas` run for
+        # hours; on the CPU the moments stay static ( `_MOMENTS_AT_RUN_TIME_ON_CPU`: the same values to the bit, measured )
+        at_run_time = len( moments ) > 1 and all( m is not None and 0 <= int( m ) <= d + 1 for m in moments ) and \
+            ( _MOMENTS_AT_RUN_TIME_ON_CPU if loom.resolved_device().is_cpu else _MOMENTS_AT_RUN_TIME_ON_CARD )
+        if len( moments ) > 1 and not at_run_time and not loom.resolved_device().is_cpu:
+            return [ self._integrals( [ m ] )[ 0 ] for m in moments ]
         dom = self._domain_cell()
         # the budget that decides parallelism: what ONE work-item holds -- its scratch, sized
         # for the backward from the forward on ( it redoes the sweep on a scratch of the same shape )
         nb_words = self._scratch_words( self._scratch_capacity, self._nb_work_cells(), True )
-        kp = loom.kernel_parameters_for( "power_diagram_moment" if moment is not None else "power_diagram_measures" )
+        kp = loom.kernel_parameters_for( "power_diagram_moment" if moments != [ None ] else "power_diagram_measures" )
         nt = kp.nb_threads( nb_local_bytes_per_thread = 4 * nb_words, batch_axes = [ self.num_point ] )
 
         # the work-item axis is a BATCH axis carried by the scratch: `thread_index` /
         # `nb_threads` are the rank of this work-item and their number, the strided loop reads off them
         num_thread = new_batch_axis( nt, prefix = "thread" )
-        res = RealTensor[ self.num_point ]()
-        dist_expr, grad_dist_expr, dist_kwargs = self._dist_for( moment )
+        res = [ RealTensor[ self.num_point ]() for _ in moments ]
+        names = [ "res" ] if len( moments ) == 1 else [ f"res_{ q }" for q in range( len( moments ) ) ]
+        exprs = [ self._dist_for( m ) for m in moments ]
+        dist_kwargs = exprs[ 0 ][ 2 ]
+        grad_dist_expr = exprs[ 0 ][ 1 ]
         memo_expr, memo_args, memo_produced = self._memo_for_call()
 
         # the rank of a work-item in the sweep, read off its OWN axis: `thread_index` / `nb_threads` count every item launched, and
         # under a `vmap` those are the work-items of all the batch -- each item of which must sweep all the seeds
         rank = "SI( inputs.thread_rank( batch_index ) ), SI( inputs.thread_rank.shape( 0 ) )"
+        # ( the neighbour memory, if any, written by the first sweep only )
+        if at_run_time:
+            fwd, bwd = self._run_time_moments_code( names, [ int( m ) for m in moments ], self._dist_for( None )[ 0 ], grad_dist_expr, memo_expr, rank )
+        else:
+            fwd = " ".join( _on_item( f"inputs.power_diagram.measures( outputs.{ nm }, inputs.dom_cell, scratch.pool( batch_index ), "
+                                      f"{ e[ 0 ] }, { memo_expr if q == 0 else '0, 0' }, " ) + rank + " );"
+                            for q, ( nm, e ) in enumerate( zip( names, exprs ) ) )
+            bwd = " ".join( _on_item( f"inputs.power_diagram.measures_bwd( outputs.{ nm }, inputs.dom_cell, grad_of_outputs.{ nm }, "
+                                      f"{ self._grad_seeds_expr() }, { self._grad_groups_expr() }, "
+                                      f"scratch.pool( batch_index ), { e[ 0 ] }, { grad_dist_expr }, " ) + rank + " );"
+                            for nm, e in zip( names, exprs ) )
+        # what this adjoint derives: the seeds, as the storage names them, and the density's own parameters, as IT knows them
+        # ( loom refuses a differentiation that needs anything else ) -- the same for every output
+        grads = "".join( f"inputs.power_diagram.measures_computed_grads( computed_grads.from_{ nm }.power_diagram );"
+                         + ( "" if self.distribution is None else
+                             f" inputs.distribution.computed_grads( computed_grads.from_{ nm }.distribution );" )
+                         # the frame and the origin of an image ( `diagram::AffineAcc` ): not through a periodicity nor in balls
+                         + ( f" DECAYED_TYPE_OF( inputs.distribution )::affine_computed_grads( computed_grads.from_{ nm }.distribution );"
+                             if self._affine_derivable() else "" )
+                         for nm in names )
         kp.ffi_call(
-            FfiCode.per_item( code = _on_item( "inputs.power_diagram.measures( outputs.res, inputs.dom_cell, scratch.pool( batch_index ), "
-                           f"{ dist_expr }, { memo_expr }, " ) + rank + " );",
-                # the gradients on the seeds are SHARED by all items: each work-item
-                # accumulates into them ( `atomic_add` C++ side ), and the platform zeroes them before the body
-                ),
-            FfiCode.per_item( _on_item( "inputs.power_diagram.measures_bwd( outputs.res, inputs.dom_cell, grad_of_outputs.res, "
-                           f"{ self._grad_seeds_expr() }, { self._grad_groups_expr() }, "
-                           f"scratch.pool( batch_index ), { dist_expr }, { grad_dist_expr }, " ) + rank + " );",
-                # what this adjoint derives: the seeds, as the storage names them, and the density's own
-                # parameters, as IT knows them ( loom refuses a differentiation that needs anything else )
-                computed_grads = "inputs.power_diagram.measures_computed_grads( computed_grads.from_res.power_diagram );"
-                    + ( "" if self.distribution is None else
-                        " inputs.distribution.computed_grads( computed_grads.from_res.distribution );" )
-                    # the frame and the origin of an image ( `diagram::AffineAcc` ): not through a periodicity nor in balls
-                    + ( " DECAYED_TYPE_OF( inputs.distribution )::affine_computed_grads( computed_grads.from_res.distribution );"
-                        if self._affine_derivable() else "" ) ),
+            # the gradients on the seeds are SHARED by all items: each work-item accumulates into them ( `atomic_add` C++ side ),
+            # and the platform zeroes them before the body
+            FfiCode.per_item( code = fwd ),
+            FfiCode.per_item( bwd, computed_grads = grads ),
             power_diagram = self,
             dom_cell = dom,
-            res = loom.out( res ),
+            **{ nm: loom.out( r ) for nm, r in zip( names, res ) },
             pool = CellScratch.for_call( nb_words, dom.kernel_dtype, batch_axes = [ num_thread ] ),
             thread_rank = IntTensor[ num_thread ]( np.arange( nt, dtype = np.int32 ) ),
             **dist_kwargs,
@@ -889,6 +936,36 @@ class PowerDiagram( Aggregate, Displayable ):
         )
         self._memo_after_call( memo_produced )
         return res
+
+    def _run_time_moments_code( self, names, ks, dist_expr, grad_dist_expr, memo_expr, rank ):
+        """`( forward, backward )` bodies of `_integrals` for the moments `ks`, chosen at run time: a LOOP over them, so the sweep
+        and its adjoint are instantiated once ( `diagram::moment_dist_rt` ). The neighbour memory, when there is one, is written
+        by the first sweep, out of the loop ( its arguments are of another type )."""
+        def loop( items, stmt ):
+            # ( the outputs of the call are all of the same type: `RealTensor[ num_point ]` )
+            if not items:
+                return ""
+            outs = ", ".join( f"outputs.{ names[ q ] }" for q in items )
+            gouts = ", ".join( f"sdot::diagram::rt_cotangent( grad_of_outputs.{ names[ q ] } )" for q in items )
+            kk = ", ".join( str( ks[ q ] ) for q in items )
+            return _on_item( "{ "
+                             f"DECAYED_TYPE_OF( outputs.{ names[ items[ 0 ] ] } ) outs[] = {{ { outs } }}; "
+                             # ( the cotangents may differ in type: a symbolic zero for a moment nobody derives -- one type, `RtCotangent` )
+                             + ( f"DECAYED_TYPE_OF( sdot::diagram::rt_cotangent( grad_of_outputs.{ names[ items[ 0 ] ] } ) ) gouts[] = {{ { gouts } }}; " if "gouts" in stmt else "" )
+                             + f"const int ks[] = {{ { kk } }}; "
+                             f"for ( int q = 0; q < { len( items ) }; ++q ) { stmt } }}" ).replace( "@RANK@", rank )   # ( the rank as it is: see `_integrals` )
+        moment = f"sdot::diagram::moment_dist_rt( { dist_expr }, ks[ q ] )"
+        first = [] if memo_expr == "0, 0" else [ 0 ]
+        fwd = ""
+        if first:
+            fwd = _on_item( f"inputs.power_diagram.measures( outputs.{ names[ 0 ] }, inputs.dom_cell, scratch.pool( batch_index ), "
+                            f"sdot::diagram::moment_dist_rt( { dist_expr }, { ks[ 0 ] } ), { memo_expr }, " ) + rank + " ); "
+        fwd += loop( list( range( len( first ), len( ks ) ) ),
+                     f"inputs.power_diagram.measures( outs[ q ], inputs.dom_cell, scratch.pool( batch_index ), { moment }, 0, 0, @RANK@ );" )
+        bwd = loop( list( range( len( ks ) ) ),
+                    f"inputs.power_diagram.measures_bwd( outs[ q ], inputs.dom_cell, gouts[ q ], { self._grad_seeds_expr() }, "
+                    f"{ self._grad_groups_expr() }, scratch.pool( batch_index ), { moment }, { grad_dist_expr }, @RANK@ );" )
+        return fwd, bwd
 
     def laplacian_solve( self, rhs, linear_solver = "auto" ) -> Tensor:
         """The solution `x` of `L x = rhs`, `L` being the derivative of the measures with respect to the weights ( `rhs` sums to zero; `x[ 0 ] == 0` ). Differentiable with respect to `rhs`.

@@ -119,6 +119,10 @@ The solution `x` of `L x = rhs`, `L` being the derivative of the measures with r
 
 `int_{cell_i} p( x ) rho( x ) dx`, `[ n ]`, for `p = x_k` ( `k < d` ), `|x|^2` ( `k == d` ) or `1` ( `k == d + 1` ). Differentiable like `measures`.
 
+### `.moments_of(ks)`
+
+`[ moment( k ) for k in ks ]`, in one call on the CPU. Differentiable like `moment`.
+
 ### `.periodicity_rings(nb_rings=1)`
 
 The elements of the group of `periodicity` up to the ring `nb_rings`, as affine maps `[ m, d, d + 1 ]` ( `[ M | V ]`, the map
@@ -167,7 +171,7 @@ Writes this object for ParaView, as a `.vtu`. Returns the path written.
 ## `Groups`
 
 ```python
-Groups(parent, agg_parent, center, scale, outer, dirs=None, seed_v=None, agg_v=None, positions=None, apex_shift=None)
+Groups(parent, agg_parent, center, scale, outer, dirs=None, seed_v=None, agg_v=None, positions=None, apex_shift=None, extent=None, extended=None)
 ```
 
 THE TREE OF AGGREGATES of a diagram, in the user's order. Aggregates are numbered top-down ( a parent before its children ).
@@ -189,6 +193,8 @@ seeds, not through the tree ). Built by `find_groups( positions )` ( `groups = "
 |---|---|
 | `apex_shift` | per aggregate of duplicates: its apex minus the position of its site ( the fan follows the site ), zero for the others |
 | `depth` | the largest number of nested aggregates above a seed |
+| `extent` | per aggregate: the diagonal of the bounding box of its diracs ( 0 when unknown ), and whether it is EXTENDED ( `KAPPA_D` ) |
+| `nb_extended` | the EXTENDED aggregates ( `KAPPA_D`: chains, sheets ) |
 | `nb_groups` | the ROOT aggregates ( the groups of seeds that share one outer cell ) |
 | `rep` | per seed: the smallest index of its root aggregate ( itself when it is alone ) |
 | `site` | per seed: the smallest index at its exact position ( the first seed of its aggregate of duplicates, or itself ) |

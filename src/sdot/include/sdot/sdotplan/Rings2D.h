@@ -27,7 +27,6 @@
 #include "Images.h"
 #include "Zones2D.h"
 #include "Laplacian.h"
-#include "RingsMem.h"
 #include <loom/support/kernels/CpuQueue.h>
 
 #include <algorithm>
@@ -117,13 +116,14 @@ struct Rings2D {
     Zones2D<PER> zones;
     bool zones_ready = false;
     static constexpr double PER_ZONE = 128;              ///< cells per zone
-    int ext_mode = [] { const char *e = std::getenv( "SDOT_RINGS_EXT" ); return e ? std::atoi( e ) : 7; }();   ///< default 7. 7: a cell made again looks in the zones whose box it meets ( `by_zones` ); otherwise the walk
-    double per_zone = [] { const char *e = std::getenv( "SDOT_RINGS_PZ" ); return e ? std::atof( e ) : PER_ZONE; }();
-    int zone_mode = [] { const char *e = std::getenv( "SDOT_RINGS_ZONES" ); return e ? std::atoi( e ) : 4; }();   ///< default 4. the boxes of the zones ( `ZoneTree.h` ); 4: the grid, then the cells ( 3 ) once a zone is crowded
-    std::vector<float> MX, MY;                           ///< the middles of the cells ( `zone_mode` 3 )
+    static constexpr double per_zone = PER_ZONE;
+    /// THE BOXES OF THE ZONES ( `ZoneTree.h` ): those of a grid ( `zones.mode` 0 ), then those of the middles of the cells of the last sweep
+    /// ( `zones.mode` 3 ) once a zone of the grid is crowded ( `crowded` ). A cell made again looks in the zones whose box it meets
+    /// ( `by_zones` ), or walks
+    std::vector<float> MX, MY;                           ///< the middles of the cells ( `zones.mode` 3 )
     double t_zones = 0;
-    int zone_sweeps = 0;                                 ///< sweeps since the zones were made ( `zone_mode` 3: made again at 1, 2, 3, 4, 6, 8, 12, 16, 24... )
-    static bool remake( int s ) { static const bool every = [] { const char *e = std::getenv( "SDOT_RINGS_ZEVERY" ); return e && std::atoi( e ); }(); if ( every || s <= 4 ) return true; int p = 1; while ( p * 4 <= s ) p *= 2; return s == 2 * p || s == 3 * p; }                                  ///< ( the time to make the zones, this sweep )
+    int zone_sweeps = 0;                                 ///< sweeps since the zones were made ( `zones.mode` 3: made again at 1, 2, 3, 4, 6, 8, 12, 16, 24... )
+    static bool remake( int s ) { if ( s <= 4 ) return true; int p = 1; while ( p * 4 <= s ) p *= 2; return s == 2 * p || s == 3 * p; }                                  ///< ( the time to make the zones, this sweep )
     bool only_walk = false;
     std::vector<double> zbox;                            ///< the box of the cells of each zone
     struct Near { int z, ix, iy; };                      ///< a zone whose box meets a square of the grid; the first column, the first row of that box
@@ -338,7 +338,7 @@ struct Rings2D {
     }
     /// the cell made again, from the planes `pl`, by the cells of the zones whose box it meets: `C_j` is in the box of its zone, and two neighbours touch
     template<class Exact> bool by_zones( Th &t, int tid, SI i, Exact &&exact, const int *pl, int cnt ) {
-        if ( ext_mode < 7 || only_walk || forced[ i ] ) return by_walk( t, tid, i, exact );
+        if ( only_walk || forced[ i ] ) return by_walk( t, tid, i, exact );
         const double t0 = clk();
         ++t.n_redo;
         Poly &c = t.S;
@@ -587,12 +587,11 @@ struct Rings2D {
 
     /// ONE SWEEP, the weights in `W` ( tree order ): the areas in `A` ( masses ), the graph and its coefficients read by `facets`.
     /// `false`: the scratch of the walk was too small. `for_blocks( tid, f )`: the seeds dealt to thread `tid`
-    /// `zone_mode` 4: whether a zone of the grid held more than `SDOT_RINGS_ZSWITCH` ( 8 ) `per_zone` cells at the last sweep ( from the enrolments )
+    /// whether a zone of the grid held more than 8 `per_zone` cells at the last sweep ( from the enrolments ): the boxes of the cells then
     bool crowded() {
-        static const double r = [] { const char *e = std::getenv( "SDOT_RINGS_ZSWITCH" ); return e ? std::atof( e ) : 8.0; }();
         std::vector<int> c( zones.NZ, 0 );
         for ( auto &t : th ) for ( auto &e : t.zt.en ) ++c[ e.first ];
-        return *std::max_element( c.begin(), c.end() ) > r * per_zone;
+        return *std::max_element( c.begin(), c.end() ) > 8 * per_zone;
     }
 
     /// THE WALKS PUT OFF in the pass that ends: the majorants redone ( `prep` ), then each thread walks its own. `false`: an overflow
@@ -629,15 +628,15 @@ struct Rings2D {
                 return m;
             };
             zones.MX = zones.MY = nullptr;
-            zones.setup( n, img, X.data(), Y.data(), dx, dy, ne, per_zone, zone_mode == 4 ? 0 : zone_mode, nt, par, mass );
-            if ( zone_mode >= 3 ) {                      // ( 4: the grid, the middles kept for the switch )
+            zones.setup( n, img, X.data(), Y.data(), dx, dy, ne, per_zone, 0, nt, par, mass );
+            {                                            // ( the grid; the middles kept for the switch )
                 MX.resize( n ); MY.resize( n );
                 for ( SI i = 0; i < n; ++i ) { MX[ i ] = float( X[ i ] ); MY[ i ] = float( Y[ i ] ); }
                 zones.MX = MX.data(); zones.MY = MY.data();
             }
             bad.resize( zones.NZ ); exc.resize( zones.NZ ); zones_ready = true; zone_sweeps = 0;
             t_zones = clk() - t0;
-        } else if ( zone_mode == 4 && zones.mode == 0 && have && zones.ok && crowded() ) {   // a zone holds too many cells: the boxes of the cells from now on
+        } else if ( zones.mode == 0 && have && zones.ok && crowded() ) {   // a zone holds too many cells: the boxes of the cells from now on
             zones.mode = 3; zone_sweeps = 0;
             zones.make( nt, par, []( int, const double *, const double *, int ) { return 0.0; }, MX.data(), MY.data() );
             bad.resize( zones.NZ ); exc.resize( zones.NZ );
@@ -671,7 +670,7 @@ struct Rings2D {
         only_walk = built = false;
         queue.run_threads( nt, [&]( int tid ) {
             Th &t = th[ tid ];
-            t.zt.enrol = have && ext_mode >= 7;
+            t.zt.enrol = have;
             t.n_redo = t.n_xfail = t.c_zones = t.c_cells = 0; t.t_redo = 0;
             t.zt.reset( zones.NZ );
             t.ids.clear(); t.cs.clear(); t.doubt.clear();
@@ -756,7 +755,7 @@ struct Rings2D {
         auto walk = [&] {
             std::atomic<SI> next{ 0 };
             const SI m = SI( doubt.size() );
-            if ( m && have && ext_mode >= 7 && ! only_walk && ! built ) build();
+            if ( m && have && ! only_walk && ! built ) build();
             pre_off.assign( m + 1, 0 );                  // ( their planes set apart: the threads write in the lists the others read )
             for ( SI q = 0; q < m; ++q ) pre_off[ q + 1 ] = pre_off[ q ] + rec[ doubt[ q ] ].cnt;
             pre.resize( pre_off[ m ] );
@@ -863,7 +862,7 @@ struct Rings2D {
             for ( auto &t : th ) nth += t.n_thin;
             if ( nth ) std::fprintf( stderr, "RINGSTHIN %lld cells of the pass too thin for the zones: walked\n", nth );
             for ( auto &t : th ) { nr += t.n_redo; xf += t.n_xfail; cz += t.c_zones; cc += t.c_cells; tr += t.t_redo; }
-            if ( nr ) std::fprintf( stderr, "RINGSEXT mode %d redone %lld ( %.2f %% ) us/redo %.2f | per redo: zones %.1f cells %.1f | fail %lld | build ns/cell %.1f zmax %d zones %d\n", ext_mode, nr, nr * g, tr * 1e6 / double( nr ), cz / double( nr ), cc / double( nr ), xf, t_build * f, z_max, zones.NZ );
+            if ( nr ) std::fprintf( stderr, "RINGSEXT redone %lld ( %.2f %% ) us/redo %.2f | per redo: zones %.1f cells %.1f | fail %lld | build ns/cell %.1f zmax %d zones %d\n", nr, nr * g, tr * 1e6 / double( nr ), cz / double( nr ), cc / double( nr ), xf, t_build * f, z_max, zones.NZ );
             {                                            // the cells in the zones: how many per zone ( pieces, from the lists ), median, 99 %, max
                 std::vector<int> cnt( zones.NZ, 0 );
                 long long np = 0;
@@ -876,25 +875,6 @@ struct Rings2D {
             std::fprintf( stderr, "RINGS n %lld nt %d have %d | ns/cell setup %.0f pass %.0f walks %.0f graph %.0f | %% simd %.1f scalar %.1f skipped %.1f early %.2f doubtful %.2f | empty %d rejected %d | loose %.2f | zones %d open %d bad %d in bad %lld flat %d\n",
                           ( long long ) n, nt, int( have ), ( tp[ 1 ] - tp[ 0 ] ) * f, ( tp[ 2 ] - tp[ 1 ] ) * f, ( tp[ 3 ] - tp[ 2 ] ) * f, ( tp[ 4 ] - tp[ 3 ] ) * f,
                           si * g, sc * g, sk * g, ea * g, nd * g, int( any_empty ), int( rejected ), nl * g, zones.NZ, zones.nb_open, nbad, ( long long ) nb_redo, int( flat ) );
-        }
-        if ( RingsMem::on() ) {                          // EXPERIMENT: what is held, MB of capacity
-            double rc = 0, zt = 0, zp = 0, zc = 0, sc = 0, dl = 0;
-            for ( auto &t : th ) {
-                rc += RingsMem::mb( t.ids ) + RingsMem::mb( t.cs );
-                zt += RingsMem::mb( t.zt.E ) + RingsMem::mb( t.zt.T ) + RingsMem::mb( t.zt.box ) + RingsMem::mb( t.zt.en ) + RingsMem::mb( t.zt.loose );
-                zp += RingsMem::mb( t.zt.pc ) + RingsMem::mb( t.zt.pz );
-                sc += RingsMem::mb( t.cx ) + RingsMem::mb( t.cy ) + RingsMem::mb( t.cand ) + RingsMem::mb( t.cr ) + RingsMem::mb( t.ch ) + RingsMem::mb( t.zn )
-                    + RingsMem::mb( t.gx ) + RingsMem::mb( t.gy ) + RingsMem::mb( t.k2 ) + RingsMem::mb( t.sv ) + RingsMem::mb( t.known ) + RingsMem::mb( t.hit );
-                dl += RingsMem::mb( t.doubt );
-            }
-            const double per = RingsMem::mb( X ) + RingsMem::mb( Y ) + RingsMem::mb( W ) + RingsMem::mb( A ) + RingsMem::mb( Wp ) + RingsMem::mb( slack ) + RingsMem::mb( slackp ) + RingsMem::mb( mdw )
-                             + RingsMem::mb( lvl ) + RingsMem::mb( lvlp ) + RingsMem::mb( flag ) + RingsMem::mb( forced ) + RingsMem::mb( rec ) + RingsMem::mb( MX ) + RingsMem::mb( MY );
-            const double gr = RingsMem::mb( off ) + RingsMem::mb( nb ), ex = RingsMem::mb( pre ) + RingsMem::mb( pre_off ) + RingsMem::mb( doubt ) + dl;
-            zc = RingsMem::mb( zsx ) + RingsMem::mb( zsy ) + RingsMem::mb( zsw ) + RingsMem::mb( zst );
-            const double zg = RingsMem::mb( zbox ) + RingsMem::mb( zoff ) + RingsMem::mb( zids ) + RingsMem::mb( goff ) + RingsMem::mb( gz ) + RingsMem::mb( bad ) + RingsMem::mb( exc )
-                            + RingsMem::mb( zones.za ) + RingsMem::mb( zones.open ) + RingsMem::mb( zones.beyond ) + RingsMem::mb( zones.tree.sq ) + RingsMem::mb( zones.tree.kid ) + RingsMem::mb( zones.tree.zr ) + RingsMem::mb( zones.tree.zd );
-            std::fprintf( stderr, "RINGSMEM D 2 n %lld nt %d | MB rec %.0f zt %.0f pieces %.0f zc %.0f scratch %.0f | per-cell %.0f graph %.0f redo %.0f zones %.0f | doubt %zu | rss %.0f peak %.0f\n",
-                          ( long long ) n, nt, rc, zt, zp, zc, sc, per, gr, ex, zg, doubt.capacity(), RingsMem::rss(), RingsMem::peak() );
         }
         keep = ! rejected && ( ! have || ! any_empty );                        // ( a diagram with empty cells is a poor guess: the older one stays )
         return true;

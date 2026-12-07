@@ -41,7 +41,7 @@ In 2D and more, the solver is a damped Newton method ( Kitagawa, Mérigot, Thibe
 | `tol` | `1e-8` | stop when every cell mass is within `tol` of its target ( the masses are normalized, the target of a dirac is `1 / n` ) |
 | `max_iter` | `100` | Newton steps, at most |
 | `ot_plan` | `None` | a previous plan to start from |
-| `precision` | `"auto"` | `"fp64"`, `"fp32"`, or `"mixed"` on a GPU ( `"auto"`: fp64 on a CPU, mixed on a GPU ) |
+| `precision` | `"auto"` | `"fp64"`, `"fp32"`, or `"mixed"`: fp32, then fp64 where the float no longer suffices ( `"auto"`: fp64 on a CPU, mixed on a GPU ) |
 | `continuation` | `"auto"` | solve first for a smoothed density: `"auto"` ( when a cell starts empty ), `"always"`, `"never"` |
 | `on_failure` | `"raise"` | `"raise"` an `OtNotConverged` ( which carries the plan reached ), or `"ignore"` and read `p.converged` |
 

@@ -141,7 +141,7 @@ struct Zones2D {
     template<class Par,class Mass>
     void make( int nt, Par &&par, Mass &&mass, const float *mx, const float *my ) {
         const double l[ 2 ] = { x0, y0 }, h[ 2 ] = { x1, y1 };
-        const double top = mode ? std::max( 1, ZoneTree<2>::env( "SDOT_RINGS_ZTOP", 4 ) ) : 1;
+        const double top = mode ? 4 : 1;
         tree.grid( l, h, double( n ), per_zone, top, af );
         if ( mode == 1 ) {                               // the mass of the density over each box, in cells
             std::vector<double> qx, qy;
@@ -154,14 +154,13 @@ struct Zones2D {
                     if ( qx.size() < 3 ) return 0.0;
                     for ( size_t e = 0; e < qx.size(); ++e ) { qx[ e ] += l[ 0 ]; qy[ e ] += l[ 1 ]; }
                     return mass( tid, qx.data(), qy.data(), int( qx.size() ) ) * sc;
-                }, per_zone, ZoneTree<2>::env( "SDOT_RINGS_ZDEPTH", 16 ) );
+                }, per_zone, 16 );
             }
         } else if ( mode >= 2 ) {
             std::vector<std::uint32_t> idx;
             if ( mx ) tree.build_points( nt, par, n, [&]( long long i, int a ) { return double( a ? my[ i ] : mx[ i ] ); }, per_zone, idx );
             else      tree.build_points( nt, par, n, [&]( long long i, int a ) { return a ? Y[ i ] : X[ i ]; }, per_zone, idx );
         }
-        const double t_tree = ZoneTree<2>::clk();
         GX = tree.G[ 0 ]; GY = tree.G[ 1 ]; NG = tree.NG; NZ = tree.NZ;
         za.assign( NZ, 0 ); open.assign( NZ, 0 ); beyond.assign( NZ, 0 ); nb_open = 0; hit = 0;
         par( [&]( int tid ) {
@@ -181,7 +180,6 @@ struct Zones2D {
                         }
             }
         } );
-        if ( std::getenv( "SDOT_RINGS_ZPROF" ) ) std::fprintf( stderr, "ZPROF n %lld nz %d ns/cell squares %.1f counts %.1f scatter %.1f tree %.1f zones %.1f\n", n, NZ, tree.prof[ 0 ] * 1e9 / n, tree.prof[ 1 ] * 1e9 / n, tree.prof[ 2 ] * 1e9 / n, tree.prof[ 3 ] * 1e9 / n, ( ZoneTree<2>::clk() - t_tree ) * 1e9 / n );
     }
     int mark_open() {
         nb_open = 0;

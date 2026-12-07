@@ -269,13 +269,28 @@ def grid_cloud( kind, n ):
     pos = numpy.ascontiguousarray( numpy.stack( numpy.meshgrid( u, u, indexing = "ij" ), -1 ).reshape( -1, 2 ) )
     if kind == "voronoi":
         return pos, numpy.zeros( n )
-    path = os.path.join( cases_dir(), f"grid_{ kind }_N{ N }.npy" )
-    if os.path.exists( path ):
-        return pos, numpy.load( path )
+    name = f"grid_{ kind }_N{ N }.npy"
+    for d in [ *cases_dirs(), _solved_dir() ]:
+        if os.path.exists( os.path.join( d, name ) ):
+            return pos, numpy.load( os.path.join( d, name ) )
     w = grid_weights( kind, N )
+    path = os.path.join( _solved_dir(), name )
     os.makedirs( os.path.dirname( path ), exist_ok = True )
-    numpy.save( path, w )
+    numpy.save( path + ".part.npy", w )                  # ( written whole, then renamed: two runs may solve the same size )
+    os.replace( path + ".part.npy", path )
     return pos, w
+
+
+def _solved_dir():
+    """where the solved grid weights are kept: in an errand run, a library cache of errand's ( a run writes nothing into the
+    project's tree ); by hand, `cases_dir()`"""
+    try:
+        import errand
+        if os.environ.get( "ERRAND_OUT_DIR" ):
+            return str( errand.library_cache( "sdot-bench-cases" ) )
+    except ImportError:
+        pass
+    return cases_dir()
 
 
 def grid_weights( kind, N ):

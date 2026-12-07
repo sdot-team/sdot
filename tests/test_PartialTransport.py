@@ -460,3 +460,63 @@ if test( "a_partial_plan_on_the_card" ):
                 if periodicity is not None:
                     bar = numpy.asarray( pd.unfold( bar ) )
                 assert numpy.allclose( numpy.asarray( p.barycenters ).reshape( n, 2 ), bar, atol = 1e-7 ), ( type( tgt ).__name__, periodicity, tm )
+
+
+if test( "traced_masses_still_decide_between_partial_and_balanced" ):
+    # the sink is a choice of kernels, made on the host ( `SdotPlanNd._sink_of` ): under a trace, from the masses' values when the
+    # host knows them ( a `jit` constant, a differentiation's primal ), or from one traced `target_mass` on both sides ( balanced );
+    # a mass only known when the traced function runs is refused -- it was solved as balanced, a wrong result without a word.
+    # 1D ( `SdotPlan1dCells` ), 2D and 3D on the CPU; 2D on the card ( its only partial solve for now )
+    import numpy
+    import loom
+    from loom.testing import need
+    from sdot.OtProblem import OtProblem
+    from sdot.distributions.Box import Box
+    from sdot.distributions.SumOfDiracs import SumOfDiracs
+    need( "jax" )
+    import jax
+    import jax.numpy as jnp
+    jax.config.update( "jax_enable_x64", True )
+    dims = ( 1, 2, 3 ) if loom.resolved_device().is_cpu else ( 2, )    # ( the card's partial solve: 2D only for now )
+    for dim in dims:
+        rng = numpy.random.default_rng( 11 + dim )
+        n = 40
+        pos = rng.uniform( 0.2, 0.8, size = ( n, dim ) )
+        nu = numpy.full( n, 0.5 / n )
+
+        def cost( p, w = None, tm = 1.0, tt = 1.0 ):
+            src = SumOfDiracs( p, target_mass = tm ) if w is None else SumOfDiracs( p, w, target_mass = tm )
+            c = OtProblem( src, Box( nb_dims = dim, target_mass = tt ) ).solve().cost
+            return jnp.reshape( getattr( c, "raw", c ), () )
+
+        def same( a, b ):
+            return abs( float( a ) - float( b ) ) <= 1e-7 * abs( float( b ) )
+
+        def is_partial( f, *args ):
+            """the traced solve is the partial one -- or, on the card, refused for its sink: the derivatives of a partial plan
+            ( `laplacian_solve` ) are the CPU's for now, and a traced input asks for them"""
+            try:
+                return same( f( *args ), partial )
+            except NotImplementedError as e:
+                return not loom.resolved_device().is_cpu and "sink" in str( e )
+
+        p = jnp.asarray( pos )
+        partial, balanced, halves = cost( pos, tm = 0.5 ), cost( pos ), cost( pos, tm = 0.5, tt = 0.5 )      # untraced
+        assert not same( partial, halves ) and not same( partial, balanced ), ( dim, partial, halves, balanced )
+        # partial: a `target_mass` that is a constant of the trace; traced weights normalized to a concrete `target_mass`
+        assert is_partial( jax.jit( lambda p: cost( p, tm = jnp.float64( 0.5 ) ) ), p ), dim
+        assert is_partial( jax.jit( lambda p, w: cost( p, w, tm = 0.5 ) ), p, jnp.asarray( nu ) ), dim
+        # partial: the weights' own mass ( `target_mass = None` ), traced by a differentiation ( concrete primal )
+        assert is_partial( lambda w: jax.vjp( lambda w: cost( p, w, tm = None ), w )[ 0 ], jnp.asarray( nu ) ), dim
+        # balanced: the same traced `target_mass` on both sides, and the default masses under `jit`
+        assert same( jax.jit( lambda p, t: cost( p, tm = t, tt = t ) )( p, jnp.float64( 0.5 ) ), halves ), dim
+        assert same( jax.jit( lambda p: cost( p ) )( p ), balanced ), dim
+        # undecidable: refused, with the fix in the message
+        for f, args in ( ( lambda p, t: cost( p, tm = t ), ( p, jnp.float64( 0.5 ) ) ),
+                         ( lambda p, w: cost( p, w, tm = None ), ( p, jnp.asarray( nu ) ) ) ):
+            try:
+                jax.jit( f )( *args )
+            except ValueError as e:
+                assert "concrete `target_mass`" in str( e ), str( e )
+            else:
+                raise AssertionError( f"{ dim }D: a traced mass was solved without a word" )

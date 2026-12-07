@@ -42,8 +42,9 @@ struct ImageIn { const Vals &values; };
 template<class Vals>
 ImageIn<Vals> image_in( const Vals &values ) { return { values }; }
 
-/// an image of degree 1: its knots `[ nx + 1 + ny + 1 ]` ( from its corner: `kx[ 0 ] = ky[ 0 ] = 0` ), its Bernstein coefficients
-/// `[ nx * ny * 4 ]` ( `( i * ny + j ) * 4 + a * 2 + b` ), its corner and its size in the solver's options ( `img_x0`, `img_y0`, `img_nx`, `img_ny` )
+/// an image of degree 1, 2 or 3: its knots `[ nx + 1 + ny + 1 ]` ( from its corner: `kx[ 0 ] = ky[ 0 ] = 0` ), its Bernstein coefficients
+/// `[ nx * ny * ( P + 1 )^2 ]` ( `( i * ny + j ) ( P + 1 )^2 + a ( P + 1 ) + b` ), its corner, its degree and its size in the solver's options
+/// ( `img_x0`, `img_y0`, `img_hx` = `P`, `img_nx`, `img_ny` )
 template<class K,class C>
 struct Image1In { const K &knots; const C &coeffs; };
 template<class K,class C>
@@ -182,10 +183,10 @@ __global__ void __launch_bounds__( BLOCK ) image_prefix( SI nx, SI ny, double hx
 }
 
 /// the prefixes of the rows of an image of degree 1 ( one thread per row, `Density2D.cuh::image1_prefix_row` )
-__global__ void __launch_bounds__( BLOCK ) image1_prefix( SI nx, SI ny, const double *kx, const double *c, double *p ) {
+__global__ void __launch_bounds__( BLOCK ) image1_prefix( SI nx, SI ny, const double *kx, const double *c, double *p, int deg ) {
     const SI j = SI( blockIdx.x ) * BLOCK + threadIdx.x;
     if ( j < ny )
-        image1_prefix_row( nx, ny, j, kx, c, p );
+        image1_prefix_row( nx, ny, j, kx, c, p, deg );
 }
 
 // ---- the kinds ----------------------------------------------------------------------------------------------------
@@ -273,8 +274,8 @@ struct ImageDensityHost {
     }
 };
 
-/// an image of degree 1: its knots and coefficients gathered as doubles, the prefixes of its rows, once. No continuation ( `possible`
-/// is false, as for a mesh: the CPU does not convolve a polynomial image either )
+/// an image of degree 1, 2 or 3 ( `geom[ 2 ]`, 0 read as 1 ): its knots and coefficients gathered as doubles, the prefixes of its rows, once.
+/// No continuation ( `possible` is false, as for a mesh: the CPU does not convolve a polynomial image either )
 struct Image1DensityHost {
     using Dev = DensImage1;
     Dev     dev{};
@@ -282,17 +283,18 @@ struct Image1DensityHost {
 
     template<class In>
     bool prepare( const CudaQueue &queue, auto &allocator, const In &in, const double *geom ) {
-        const SI nx = SI( geom[ 4 ] ), ny = SI( geom[ 5 ] ), nk = nx + ny + 2, nc = 4 * nx * ny;
+        const int deg = geom[ 2 ] >= 2 && geom[ 2 ] <= 3 ? int( geom[ 2 ] ) : 1, Q = deg + 1;
+        const SI nx = SI( geom[ 4 ] ), ny = SI( geom[ 5 ] ), nk = nx + ny + 2, nc = Q * Q * nx * ny;
         auto vec = [&]( SI m ) { return static_cast<double *>( take( allocator, SI( sizeof( double ) ) * std::max<SI>( m, 1 ) ) ); };
-        double *k = vec( nk ), *c = vec( nc ), *p = vec( 6 * ( nx + 1 ) * ny );
+        double *k = vec( nk ), *c = vec( nc ), *p = vec( 3 * Q * ( nx + 1 ) * ny );
         if ( ! k || ! c || ! p )
             return false;
         using TK = std::remove_const_t<typename std::decay_t<decltype( in.knots )>::TF>;
         using TC = std::remove_const_t<typename std::decay_t<decltype( in.coeffs )>::TF>;
         launch_kernel( queue, &gather_doubles<TK>, blocks_for( nk ), BLOCK, 0, nk, strided( in.knots ), k );
         launch_kernel( queue, &gather_doubles<TC>, blocks_for( nc ), BLOCK, 0, nc, strided( in.coeffs ), c );
-        launch_kernel( queue, &image1_prefix, blocks_for( ny ), BLOCK, 0, nx, ny, ( const double * ) k, ( const double * ) c, p );
-        dev = DensImage1{ nx, ny, geom[ 0 ], geom[ 1 ], k, k + nx + 1, c, p };
+        launch_kernel( queue, &image1_prefix, blocks_for( ny ), BLOCK, 0, nx, ny, ( const double * ) k, ( const double * ) c, p, deg );
+        dev = DensImage1{ nx, ny, geom[ 0 ], geom[ 1 ], k, k + nx + 1, c, p, deg };
         return true;
     }
 
@@ -627,3 +629,7 @@ template<class N,class V,class T,class G,class L,class H,class K,class EV> struc
 template<class N,class V,class T,class G,class L,class H,class K,class EV> struct DensityHostOf<Mesh3In<N,V,T,G,L,H,K,EV>> { using type = Mesh3DensityHost; };
 
 } // namespace sdot::gpu2d
+
+#include "DensityHost3D.cuh"                           // ( the 3D images: `DensityHostOf< Image3In >` )
+#include "DensityHostCodim2D.cuh"                     // ( a 2D `CodimMesh`: `DensityHostOf< CodimIn >` )
+#include "DensityHostCodim3D.cuh"                     // ( a 3D `CodimMesh`: `DensityHostOf< Codim3In >` )

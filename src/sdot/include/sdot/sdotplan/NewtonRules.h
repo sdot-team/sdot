@@ -19,6 +19,18 @@ namespace sdotplan {
 /// the crushed cells: the log residual is used in any iteration where a cell holds less than this fraction of its target
 constexpr double CRUSH_RESIDUAL = 1e-2;
 
+/// THE ROWS OF THE LINEAR SOLVE, RELATIVE TO THEIR CELLS ( `Linear.h::LinearSolver::row_scale`, the card's `Linear2D.cuh` alike ): the
+/// right-hand side of a row is the move of a cell's mass ( the cell's mass for the log residual, its target for the lin one ). When
+/// those scales span many decades ( a cloud over 6 decades of radii: 1e-21 to 5e-2 in 3D ), two things a plain solve does are wrong
+/// for the small rows: the remainder that makes `b` consistent ( the rounding of a sum over the large cells, 1e-17 ) spread evenly or
+/// put on the gauge seed, and a stop on `| r |_2`, which the large rows rule. Both then go by the scales: the remainder in proportion
+/// to them, the stop on `| r_i / s_i |_2`. Measured ( spike3, 1e5 ): stagnation at 1e-2 -> converged, either alone not enough.
+/// Only when the positive scales span more than `ROW_SCALE_SPAN`: under it the plain solve is as good, and a regular solve unchanged.
+constexpr double ROW_SCALE_SPAN = 1e3;
+/// ( the tolerance of such a solve stays the solver's own, 1e-6 in that norm: 1e-3 or 1e-5 cut spike3's linear part 25x, but a 2D cloud
+///   over 6 decades, 3e5 seeds, then stagnated -- measured 2026-12-04 )
+SDOT_NR_HD bool rows_scaled( double s_min_positive, double s_max ) { return s_max > ROW_SCALE_SPAN * s_min_positive; }
+
 /// THE RESIDUAL OF EACH ITERATION ( see the head of `Newton.h` ). The residual kinds are the solvers' ( `0` is LIN everywhere ):
 ///   - WIDE: `residual` until `max |a - nu| / nu <= switch_residual` is seen once ( latched: `worst_rel` is not monotone );
 ///   - CRUSHED: `residual` again in any iteration where `min a / nu < crush` ( re-entrant );
@@ -154,6 +166,48 @@ struct StepSearch {
         s = std::clamp( s, lo * t, hi * t );
         return floor_hard && t_floor < 1e300 ? std::min( s, factor * t_floor ) : s;
     }
+};
+
+/// MIXED PRECISION ( `precision = "mixed"` ): the FLOAT kernel first, the DOUBLE one from the first iteration where one of these
+/// rules says so, the same on the CPU ( `Newton.h`, `Solve.h::solve_mixed` ) and on the card ( `gpu/Newton2D.cuh::to_double` ):
+///   - at the head of an iteration: CLUSTERS or a tree of AGGREGATES ( the float kernel decides the cuts around them wrongly:
+///     5e-9 of a cell's mass for a triple 1e-10 apart ), or EMPTY CELLS among cells that span decades ( `rows_scaled` on the
+///     masses: a 2D cloud over 6 decades of radii, 1e5 seeds, has 2149 empty cells at its float Voronoi start, none in double );
+///   - a step the float kernel REFUSES ( its merit stops decreasing: a cut decided in float on a degenerate cloud ), the iteration
+///     done again in double;
+///   - a float step that CRAWLS ( `t < 1 / 1024`, the merit down by less than a thousandth ): the float kernel at its limit;
+///   - a SHORT float step NEAR THE SOLUTION ( `t < 1 / 32`, every cell within a percent of its target ): the merit is at the float
+///     kernel's rounding, which a refused step would only say many short steps later ( 3D gaussians, 5000 seeds: 13 steps of
+///     1e-2 .. 1e-10 at 2e-3 relative ).
+/// ( and on the card: a cell the float kernel cannot cut, its diagram redone in double -- the CPU's cells grow their capacity )
+/// At the switch the accepted weights are measured again in double, the anchor chosen again on those cells ( the float kernel's
+/// smallest cells are not the true ones ) and the next trial starts from a full step.
+struct MixedRule {
+    /// `nullptr`, or why the double kernel takes over at the head of an iteration ( `s_lo`, `s_hi`: the smallest positive mass
+    /// and the largest one )
+    SDOT_NR_HD static const char *at_iteration( bool clustered, bool grouped, long long nb_empty, double s_lo, double s_hi ) {
+        if ( clustered ) return "clusters";
+        if ( grouped ) return "aggregates";
+        if ( nb_empty > 0 && s_hi > 0 && rows_scaled( s_lo, s_hi ) ) return "empty cells among cells over decades";
+        return nullptr;
+    }
+    /// after an accepted float step `t`, its cells at most `max_rel` off their targets ( relative )
+    SDOT_NR_HD static bool short_step_near( double t, double max_rel ) { return t < 1.0 / 32 && max_rel < 1e-2; }
+    /// after an accepted float step `t` that took the merit from `before` to `after`: a step a thousand times shorter than a full one
+    /// that gains less than a thousandth is the float kernel at its limit, whatever the distance to the solution ( the lines cloud
+    /// at 1e6, Voronoi start: float steps 2.4e-4, 6e-5, 1.5e-8, 5.8e-11, merit 2090 -> 2089 over 43 diagrams before the refusal said
+    /// so; the double kernel's first step from the same weights is 3.1e-2, merit -2.6 % )
+    SDOT_NR_HD static bool crawls( double t, double before, double after ) { return t < 1.0 / 1024 && after > ( 1 - 1e-3 ) * before; }
+};
+
+/// THE SURPRISE ( `Newton.h`, `Solve.h`; the card's `gpu/Newton2D.cuh` alike ): the masses of the first accepted step against the
+/// linear model, `| a( w + t d ) - a - t b |_2 / | t b |_2`. Above the threshold ( `Tuning.surprise`, 0.5 ) with a step under `STEP`,
+/// the plain Newton stops at its start and the caller smooths the density at `WIDTH` displacements of the full step, each smoothed
+/// stage solved to `RTOL` relative, the density itself next, the surprise watched again ( `MAX_ROUNDS` at most )
+struct SurpriseRule {
+    static constexpr double STEP = 0.5, WIDTH = 0.25, RTOL = 1e-3;
+    static constexpr int MAX_ROUNDS = 6;
+    SDOT_NR_HD static bool surprised( double surprise, double threshold, double t ) { return threshold > 0 && surprise > threshold && t < STEP; }
 };
 
 /// INEXACT NEWTON: the accuracy of each linear solve ( the card's Newton, `gpu/Newton2D.cuh`; measured on lmo 2026-12-02,

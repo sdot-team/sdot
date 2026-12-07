@@ -6,6 +6,9 @@
 #include <loom/support/containers/Vector.h>
 #include <loom/support/atomic_add.h>
 #include "PointwiseDensity.h"
+#include "HighOrderPointwiseDensity.h"
+#include "SlicedGaussians4.h"
+#include "integration/StdGaussian3.h"
 #include "GaussianTree.h"
 
 namespace sdot {
@@ -66,8 +69,10 @@ struct SumOfGaussians {
     /// HOW we integrate depends on the dimension, and it is a choice made here, by
     /// composition -- the integrator only sees the contract:
     ///   * in 2D and 3D we KNOW how (see `wedge_measure`, `face3`), so we pass ourselves;
+    ///   * in 4D, by slices: 3D tetrahedra integrated exactly, Gauss-Legendre across ( `SlicedGaussians4` );
     ///   * beyond that we do not, so we declare ourselves a BLACK BOX by wrapping in
-    ///     `PointwiseDensity`, which only needs `value_at` / `gradient_at`.
+    ///     `HighOrderPointwiseDensity` ( an adaptive Grundmann-Moller rule of degree 9, its error estimated by the one of degree 7 ),
+    ///     which only needs `value_at` / `gradient_at`.
     ///
     /// With a `tree`, the piece is integrated by a copy of `self` that carries the terms of this cell.
     HD void for_each_piece( const auto &cell, auto &&/*ws*/, auto &&func ) const {
@@ -88,15 +93,19 @@ struct SumOfGaussians {
             local.nb_local = SI( buf.size() );
             if constexpr ( ct_dim == 2 || ct_dim == 3 )
                 func( cell, local );
+            else if constexpr ( ct_dim == 4 )
+                func( cell, SlicedGaussians4{ local } );
             else
-                func( cell, PointwiseDensity{ local } );
+                func( cell, HighOrderPointwiseDensity{ local } );
             return;
         }
 #endif
         if constexpr ( ct_dim == 2 || ct_dim == 3 )
             func( cell, *this );
+        else if constexpr ( ct_dim == 4 )
+            func( cell, SlicedGaussians4{ *this } );
         else
-            func( cell, PointwiseDensity{ *this } );
+            func( cell, HighOrderPointwiseDensity{ *this } );
     }
 
     /// a term WIDE against the triangle `pts` ( during a continuation ) is integrated by a 7 point rule instead of the
@@ -128,7 +137,7 @@ struct SumOfGaussians {
     static constexpr bool is_constant = false;
 
     /// the moments ( `diagram::integrate_moments_into` ): in 2D and 3D the exact ones ( `integrate_moment_over_simplex`, the
-    /// same as those the derivatives of a plan differentiate ), elsewhere the adaptive quadrature of `PointwiseDensity`.
+    /// same as those the derivatives of a plan differentiate ), elsewhere the adaptive quadrature of `HighOrderPointwiseDensity`.
     HD void integrate_moments_over_simplex( const auto &pts, TF &m, auto &mx, TF &m2 ) const {
         if constexpr ( ct_dim == 2 ) {
             m += integrate_moment_over_simplex<3>( pts );
@@ -137,8 +146,10 @@ struct SumOfGaussians {
             m2 += integrate_moment_over_simplex<2>( pts );
         } else if constexpr ( ct_dim == 3 )
             moments3( pts, m, mx, m2 );                  // ( one pass over the faces for the three )
+        else if constexpr ( ct_dim == 4 )
+            SlicedGaussians4{ *this }.integrate_moments_over_simplex( pts, m, mx, m2 );
         else
-            PointwiseDensity{ *this }.integrate_moments_over_simplex( pts, m, mx, m2 );
+            HighOrderPointwiseDensity{ *this }.integrate_moments_over_simplex( pts, m, mx, m2 );
     }
 
     /// `Int_T p_K rho` over the triangle `pts`, EXACT, in 2D -- what `diagram::moment_dist<K>` integrates ( `K < 2`: `x_K`,
@@ -181,7 +192,7 @@ struct SumOfGaussians {
     // `1 / width`, and the closed form of `Int_f p phi lambda_k` cancels as `eps / width^2`: a face 1e-7 wide ( a cell cut corners
     // first has such faces ) gave the vertices of its tetrahedra 1e-6 of the gradient. There the adjoint integrates across the width by
     // quadrature instead ( `detail::g3_thin_face` ), the barycentric coordinates exact.
-    struct Face3 { TF n[ 3 ]; TF e1[ 3 ]; TF e2[ 3 ]; TF h; TF phi1; TF cone; TF M[ 10 ]; TF lam[ 3 ][ 3 ]; int vid[ 3 ]; TF q[ 3 ][ 2 ]; TF width; };
+    using Face3 = integration::StdFace3<TF>;           ///< ( `integration/StdGaussian3.h` )
     static constexpr TF thin_width = 0.05;              ///< ( standard units: the closed form loses `eps / width^2`, 4e-14 here )
     HD void face3( const TF ( &Y )[ 4 ][ 3 ], int opp, int deg, Face3 &f ) const;
     HD void tet3( SI i, const auto &pts, int deg, TF ( &Y )[ 4 ][ 3 ], Face3 ( &F )[ 4 ], TF &Mt, TF ( &Nv )[ 3 ], TF &Y2 ) const;

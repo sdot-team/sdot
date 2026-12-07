@@ -193,5 +193,94 @@ HD auto moment_dist( const auto &dist ) {
     return MomentDist<std::decay_t<decltype( dist )>, K>{ dist };
 }
 
+// =====================================================================================
+// THE MOMENT CHOSEN AT RUN TIME: `moment_dist_rt( dist, k )` integrates what `moment_dist<k>( dist )` does, `k` in `0 .. D + 1`,
+// but it is ONE type for every `k`. A call that integrates several moments ( `PowerDiagram.moments_of` on a card ) loops on them
+// with ONE instantiation of the sweep and of its adjoint, where a `moment_dist<K>` per moment inlined the whole sweep once per
+// moment ( `ptxas` ran for hours on the adjoints of the groups ). Only the leaves differ with `k` ( the polynomial, a density's
+// closed forms ): each is a switch to the `MomentDensity< Dens, D, K >` of `k`, the same code as the static moment.
+// =====================================================================================
+
+/// the density of one piece times the polynomial `k` ( `0 .. D + 1`, as `MomentDensity` )
+template<class Dens,int D>
+struct MomentDensityRt {
+    using TF = typename Dens::TF;
+    static constexpr int ct_dim = D;
+    static constexpr bool is_constant = false;
+
+    Dens dens;
+    int  k;
+
+    /// `f( MomentDensity< Dens, D, k >{ dens } )`
+    template<int K = 0>
+    HD decltype( auto ) with( auto &&f ) const {
+        if constexpr ( K == D + 1 )
+            return f( MomentDensity<Dens,D,K>{ dens } );
+        else {
+            if ( k == K )
+                return f( MomentDensity<Dens,D,K>{ dens } );
+            return with<K + 1>( f );
+        }
+    }
+
+    HD TF   value_at( const auto &x ) const { return with( [&]( const auto &m ) { return m.value_at( x ); } ); }
+    HD auto gradient_at( const auto &x ) const { return with( [&]( const auto &m ) { return m.gradient_at( x ); } ); }
+    HD void add_value_grad_at( auto &&grad_dist, const auto &x, TF g ) const { with( [&]( const auto &m ) { m.add_value_grad_at( grad_dist, x, g ); } ); }
+    HD TF   integrate_over_simplex( const auto &pts ) const { return with( [&]( const auto &m ) { return m.integrate_over_simplex( pts ); } ); }
+    HD void integrate_over_simplex_bwd( const auto &pts, TF g, auto &&grad_pts, auto &&grad_dist ) const {
+        with( [&]( const auto &m ) { m.integrate_over_simplex_bwd( pts, g, grad_pts, grad_dist ); } );
+    }
+
+    static constexpr bool depends_on_seed = MomentDensity<Dens,D,0>::depends_on_seed;
+    HD void seed_bwd( const auto &pc, TF g, TF *gp, TF &gw ) const { with( [&]( const auto &m ) { m.seed_bwd( pc, g, gp, gw ); } ); }
+
+    static constexpr bool has_affine_terms = MomentDensity<Dens,D,0>::has_affine_terms;
+    HD void affine_terms( const auto &pts, TF g, auto &acc ) const { with( [&]( const auto &m ) { m.affine_terms( pts, g, acc ); } ); }
+};
+
+/// a distribution whose pieces carry the moment `k` of their density, `k` known at run time
+template<class Dist>
+struct MomentDistRt {
+    static constexpr bool moment_at_run_time = true;     ///< ( what `cell_dist` reads to put an integrand UNDER the moment )
+    static constexpr bool cuts_pieces = [] { if constexpr ( requires { Dist::cuts_pieces; } ) return bool( Dist::cuts_pieces ); else return false; }();
+
+    Dist dist;
+    int  k;
+
+    HD void for_each_piece( const auto &cell, auto &&ws, auto &&func ) const {
+        dist.for_each_piece( cell, ws, [&]( const auto &pc, const auto &dens ) {
+            func( pc, MomentDensityRt<std::decay_t<decltype( dens )>, std::decay_t<decltype( pc )>::ct_dim>{ dens, k } );
+        } );
+    }
+
+    static constexpr bool is_affine = [] { if constexpr ( requires { Dist::is_affine; } ) return bool( Dist::is_affine ); else return false; }();
+    HD bool affine_wanted( const auto &grad_dist ) const { return dist.affine_wanted( grad_dist ); }
+    HD void affine_origin( auto *o ) const { dist.affine_origin( o ); }
+    HD void add_affine_grad( auto &&grad_dist, const auto &acc ) const { dist.add_affine_grad( grad_dist, acc ); }
+};
+
+HD auto moment_dist_rt( const auto &dist, int k ) {
+    return MomentDistRt<std::decay_t<decltype( dist )>>{ dist, k };
+}
+
+/// a cotangent of one of the outputs of a call ( `grad_of_outputs.x` ) as ONE type, whatever the framework handed: a view, or a
+/// symbolic zero ( `ZeroTensor` ) -- what a loop over the moments of a call indexes ( `PowerDiagram._run_time_moments_code` )
+template<class TF>
+struct RtCotangent {
+    const char *ptr    = nullptr;                        ///< none: a zero cotangent
+    SI          stride = 0;                              ///< in bytes
+
+    HD TF operator()( auto i ) const { return ptr ? *reinterpret_cast<const TF *>( ptr + SI( i ) * stride ) : TF( 0 ); }
+};
+
+template<class View>
+HD auto rt_cotangent( const View &v ) {
+    using TF = std::remove_const_t<typename std::decay_t<View>::TF>;
+    if constexpr ( requires { v.data().raw; v._strides; } )
+        return RtCotangent<TF>{ reinterpret_cast<const char *>( v.data().raw ), SI( v._strides[ Ct<int,0>() ] ) };
+    else
+        return RtCotangent<TF>{};
+}
+
 } // namespace diagram
 } // namespace sdot

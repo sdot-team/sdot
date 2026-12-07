@@ -21,6 +21,7 @@
 #include "../sdotplan/NewtonRules.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <vector>
 
 #if defined( __CUDACC__ )
@@ -31,6 +32,12 @@
 
 namespace sdot {
 namespace grid {
+
+/// `SDOT_SOLVE_TRACE`: the traces of the grid solvers on the host ( set: the levels; 2: the Newton steps too ), read once ( getenv takes a lock )
+inline int grid_trace() {
+    static const int t = [] { const char *e = std::getenv( "SDOT_SOLVE_TRACE" ); return e ? std::max( 1, std::atoi( e ) ) : 0; }();
+    return t;
+}
 
 constexpr int RES_LIN = 0, RES_LOG = 1;                  ///< the residual kinds ( those of `sdotplan::NewtonOptions` )
 constexpr double NO_START_PHASE = 1e300;                 ///< `ResidualRule::switch_residual`: the start phase ends at once

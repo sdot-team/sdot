@@ -9,6 +9,7 @@
 #include <loom/support/math.h>
 #include <sdot/integration/CodimMeshIntegrals.h>
 #include <sdot/PointwiseDensity.h>
+#include <sdot/ConstantDensity.h>
 #include <atomic>
 #include <cmath>
 #include <limits>
@@ -59,10 +60,10 @@ struct CodimMeshElementDensity {
             r += TF( mesh->grads( e, i, c ) ) * ( TF( x[ c ] ) - TF( mesh->nodes( n0, c ) ) );
         return r;
     }
-    HD TF rho_at( const auto &x ) const { TF r = 0; for ( int i = 0; i <= D; ++i ) r += lambda( i, x ) * TF( mesh->values( e, i ) ); return r; }
+    HD TF rho_at( const auto &x ) const { TF r = 0; for ( int i = 0; i <= D; ++i ) r += lambda( i, x ) * TF( mesh->values( e, i ) ); return r * mesh->stage_norm(); }
     HD TF d_at( const auto &x ) const { TF r = 0; for ( int i = 0; i <= D; ++i ) r += lambda( i, x ) * TF( mesh->dists( e, i ) ); return r; }
     HD TF grad_of( const auto &field, int c ) const { TF r = 0; for ( int i = 0; i <= D; ++i ) r += field( i ) * TF( mesh->grads( e, i, c ) ); return r; }
-    HD TF grad_rho( int c ) const { return grad_of( [&]( int i ) { return TF( mesh->values( e, i ) ); }, c ); }
+    HD TF grad_rho( int c ) const { return grad_of( [&]( int i ) { return TF( mesh->values( e, i ) ); }, c ) * mesh->stage_norm(); }
     HD TF grad_d( int c ) const { return grad_of( [&]( int i ) { return TF( mesh->dists( e, i ) ); }, c ); }
 
     // ---- pointwise ( `PointwiseDensity` ) -----------------------------------------------------------------------------------
@@ -355,6 +356,16 @@ struct CodimMeasureDensity {
 
     HD TF rho_of( const TF *phi ) const { TF r = 0; for ( int i = 0; i < nb_verts(); ++i ) r += phi[ i ] * R( i ); return r; }
 
+    /// `int rho` over the whole element ( P1 `rho`: its length ( area ) times the mean of `rho` at its vertices )
+    HD TF integrate_whole() const {
+        TF r = 0;
+        for ( int i = 0; i < nb_verts(); ++i ) r += R( i );
+        r /= TF( nb_verts() );
+        if ( nb_verts() == 2 ) return r * length();
+        if constexpr ( D == 3 ) return r * jacobian() / 2;
+        return 0;
+    }
+
     HD TF integrate_over_simplex( const auto &P ) const {
         TF s = 0;
         for_each_point( P, [&]( TF w, const TF *, const TF *phi ) { s += w * rho_of( phi ); } );
@@ -492,6 +503,9 @@ struct CodimMeasureDensity {
     }
 };
 
+/// the background of the blend has no parameter of the distribution ( its adjoint is never asked: the last stage is the measure )
+struct NoSink { HD void operator()( auto &&, auto ) const {} };
+
 // The density on the envelope: a cell is cut by each element it meets ( as `Mesh`, whose walk and cuts this repeats ), each
 // piece integrated by `CodimMeshElementDensity`.
 SDOT_TEMPLATE_DECL_FOR_CodimMesh
@@ -504,6 +518,9 @@ struct CodimMesh {
     /// the width of the continuation ( `Convolved<CodimMesh>::at` ): a member APART from the generated attributes, `0` by default,
     /// and then `params( 0 )`
     TF conv_s = 0;
+    /// THE BACKGROUND of a stage of the BLEND continuation ( `params( 3 ) != 0`, `Convolved<CodimMesh>::at` ): the smoothed density
+    /// plus the constant `conv_t` on the whole cell ( the cells are in the box of the envelope ), `0` by default
+    TF conv_t = 0;
     /// the integrals of the smoothed density over the WHOLE elements, at `conv_s`: computed the first time an element lies inside a
     /// cell ( `integrate_cell` ), NaN before -- set by `Convolved<CodimMesh>::at` for each width, none otherwise ( computed each time )
     std::shared_ptr<std::vector<std::atomic<double>>> whole;
@@ -511,7 +528,19 @@ struct CodimMesh {
     HD TF width() const { return conv_s > 0 ? conv_s : TF( params( 0 ) ); }
     HD bool by_quadrature() const { return SI( params.shape( 0 ) ) > 1 && TF( params( 1 ) ) != 0; }
     /// the measure on M itself: the last stage ( `conv_s = 0` ), unless `params( 2 )` asks for the smoothed density at `params( 0 )`
+    /// the stages of the width continuation ( `conv_s > 0` ) are NORMALIZED: `rho exp( -d^2 / s^2 ) / ( sqrt( pi ) s )^k`, `k` the
+    /// codimension of M, has the mass of the measure on M at any width -- unnormalized, the mass of a stage fell like `s^k` and its
+    /// cells under the absolute tolerance of Newton ( `tol_abs`, `1e-8` ): the narrow stages "converged" at their first step
+    HD TF stage_norm() const {
+        if ( ! ( conv_s > 0 ) ) return TF( 1 );
+        const int k = ct_dim - ( int( m_simplices.shape( 1 ) ) - 1 );
+        TF r = 1;
+        for ( int i = 0; i < k; ++i ) r *= TF( 1.7724538509055160273 ) * conv_s;
+        return TF( 1 ) / r;
+    }
     HD bool exact() const { return ! ( conv_s > 0 ) && ! ( SI( params.shape( 0 ) ) > 2 && TF( params( 2 ) ) != 0 ); }
+    /// the continuation BLENDS the measure with a constant background instead of smoothing it ( see `Convolved<CodimMesh>` )
+    HD bool blended() const { return SI( params.shape( 0 ) ) > 3 && TF( params( 3 ) ) != 0; }
 
     static constexpr bool cuts_pieces = true;
     static constexpr bool cuts_facets = true;
@@ -606,6 +635,8 @@ struct CodimMesh {
             return;
         }
         walk( bounded, clo, chi, [&]( SI e ) { return negligible( e ) || piece_of( e, cell, bounded, clo, chi, ws, func ); } );
+        if ( conv_t > 0 )
+            func( cell, ConstantDensity<TF,NoSink>{ conv_t, NoSink{} } );
     }
 
     /// `int rho w exp( -d^2 / width^2 )` over the whole element `e` ( once per width when `whole` is set )
@@ -722,6 +753,8 @@ struct CodimMesh {
                 } );
             } );
         } );
+        if ( conv_t > 0 )
+            acc += conv_t * cell.template measure<TF>();
         sum = TI( acc );
         return true;
     }
@@ -737,6 +770,14 @@ struct CodimMesh {
     }
 
     // ---- the facets ( the Hessian ), cut by the elements: see `Mesh.h`, the same rule for a facet on a side of two elements ----
+
+    /// the background of a stage of the continuation: `conv_t` times each facet
+    HD void add_background_facets( const auto &cell, int nc, auto &&func ) const {
+        cell.template for_each_facet<TF>( [&]( int q, TF mes ) {
+            if ( q < nc && cell.cid[ q ] >= 0 && mes > 0 )
+                func( q, conv_t * mes );
+        } );
+    }
 
     HD void for_each_facet_mass( const auto &cell, auto &&plane_of, auto &&func ) const {
         if ( cell.nb_vertices() == 0 )
@@ -768,6 +809,8 @@ struct CodimMesh {
                 }
             return true;
         } );
+        if ( conv_t > 0 )
+            add_background_facets( cell, nc, func );
     }
 
     /// what the element `e` of M holds of the facet `q` of `cell` ( `CodimMeasureDensity::facet_part` ), the other cuts of the cell

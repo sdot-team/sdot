@@ -110,6 +110,19 @@ struct OnProbe3 {
     }
 };
 template<class Pr> constexpr bool probe_on = std::decay_t<Pr>::ON;
+
+/// WHAT A FINISHED CELL ALSO HANDS ON ( `post( k, fin, o, vol )`, every lane, `vol` its volume ( its mass with a density ), while the cell is still in its shared memory or slot ):
+/// nothing by default; the rings of the card ( `Rings3D.cuh` ) add its pieces to the zones there
+struct NoPost3 { template<class... A> __device__ __forceinline__ void operator()( A &&... ) const {} };
+
+/// WHAT RIDES ON THE WALK OF THE FACES of `finish_warp` ( a `post` with `fused()` hands one, `post( k, fin, o, vol, zn )` then
+/// gets it back ): `begin( fin, o )` before the faces, `vertex( fs, x, y, z )` for each vertex of a face in the order of the walk,
+/// `face_end( fs, plane, v0, N, one_cycle, again )` after it ( `N` twice its vector area, `again( cb )` walks it once more ).
+/// Nothing by default; the rings of the card ( `Rings3D.cuh::RingFuse` ) clip the faces by the zone lines there
+struct NoZones3 { static constexpr bool ON = false; };
+template<class Post> __device__ __forceinline__ auto zones_of( const Post &post ) {
+    if constexpr ( requires { post.fused(); } ) return post.fused(); else return NoZones3{};
+}
 __device__ __forceinline__ long long probe_clock() { return clock64(); }
 
 /// what a cell gives ( the bits of `gpu2d::Out` )
@@ -427,7 +440,7 @@ __device__ __forceinline__ float proximity( const ND &n, const SeedF &f, float s
 // ---- what a kernel receives ---------------------------------------------------------------------------------------
 
 /// EVERYTHING A CELL READS AND WRITES, by value ( kernel parameters ). `D`: the density, `DensConst` ( `rho` ), a tetrahedral
-/// mesh ( `Density3D.cuh::DensMesh3` ) or isotropic gaussians ( `Density3D.cuh::DensGauss3` )
+/// mesh ( `Density3D.cuh::DensMesh3` ), isotropic gaussians ( `Density3D.cuh::DensGauss3` ) or an image ( `DensImage3D.cuh::DensImage3` )
 template<class _V,class TF,class TI,bool _W,unsigned _OUT,class _D = DensConst>
 struct Problem {
     using V     = _V;
@@ -1523,12 +1536,13 @@ template<class Topo> __device__ __forceinline__ int nbr_slot( const Topo &t, int
 /// THE END OF A CELL ( every lane of the warp ): each lane walks faces `lane, lane + 32, ...` -- the fan from the face's
 /// lowest vertex, the tetrahedra from `g`, the face's sums signed by its own volume -- then the totals by a butterfly
 /// ( the same bits on every lane ), written by lane 0. The upper facets go to the COO, room taken by one atomic per warp.
-template<class Pb,class Topo>
-__device__ __forceinline__ void finish_warp( const Pb &pb, typename Pb::TR k, const Fin<typename Pb::TR,Topo> &c, int lane, const Origin &o ) {
+template<class Pb,class Topo,class Zn = NoZones3>
+__device__ __forceinline__ double finish_warp( const Pb &pb, typename Pb::TR k, const Fin<typename Pb::TR,Topo> &c, int lane, const Origin &o, Zn &&zn = Zn{} ) {
     using TR = typename Pb::TR;
     using TF = std::remove_reference_t<decltype( pb.res( 0 ) )>;
     constexpr unsigned OUT = Pb::OUT;
     constexpr bool FAC = OUT & FACETS, ADJ = OUT & VJP, MOM = OUT & MOMENTS;
+    constexpr bool ZON = std::decay_t<Zn>::ON;
     constexpr bool DENS = ! Pb::CONST_DENSITY;
     const double rho = DENS ? 1.0 : pb.density();
 
@@ -1739,7 +1753,7 @@ __device__ __forceinline__ void finish_warp( const Pb &pb, typename Pb::TR k, co
                 };
                 gpu3d::gauss3_cell<MOM,FAC,FAC ? FL : 0>( pb.dens, O, c.pl, c.nc, c.nv, lo, hi, lane, dtot, fmine, face_edges, has_face, half_edge );
             } else
-                gpu3d::mesh3_cell<MOM,FAC,FAC ? FL : 0>( pb.dens, O, G, c.pl, c.nc, lo, hi, L, lane, dtot, fl, face, has_face );
+                gpu3d::dens3_cell<MOM,FAC,FAC ? FL : 0>( pb.dens, O, G, c.pl, c.nc, lo, hi, L, lane, dtot, fl, face, has_face );
         }
         if constexpr ( FAC && ! GAUSS )
             for ( int j = 0; j < nfl; ++j ) {
@@ -1747,6 +1761,8 @@ __device__ __forceinline__ void finish_warp( const Pb &pb, typename Pb::TR k, co
                 if ( ( j & 31 ) == lane ) fmine[ j >> 5 ] = v;
             }
     }
+    if constexpr ( ZON )
+        zn.begin( c, o );
     unsigned t = 0;
     for ( int f = lane; f < c.nc; f += 32 ) {
         int v0, cntf;
@@ -1757,6 +1773,8 @@ __device__ __forceinline__ void finish_warp( const Pb &pb, typename Pb::TR k, co
         const double ox = c.vx[ v0 ], oy = c.vy[ v0 ], oz = c.vz[ v0 ];
         const double qx = ox - gx, qy = oy - gy, qz = oz - gz;
         double fv = 0, fw = 0, fcx = 0, fcy = 0, fcz = 0, f1x = 0, f1y = 0, f1z = 0, f2 = 0;
+        [[maybe_unused]] double fnx = 0, fny = 0, fnz = 0;   // ( the zones: twice the vector area of the face )
+        [[maybe_unused]] auto fz = [&] { if constexpr ( ZON ) return zn.face(); else return 0; }();
         // the triangle ( o, a, b ) of the fan, the tetrahedron ( g, o, a, b ), oriented by the order of `a` and `b`
         auto tri = [&]( int a, int b ) {
             const double ax = c.vx[ a ], ay = c.vy[ a ], az = c.vz[ a ];
@@ -1765,6 +1783,7 @@ __device__ __forceinline__ void finish_warp( const Pb &pb, typename Pb::TR k, co
             const double cx = e1y * e2z - e1z * e2y, cy = e1z * e2x - e1x * e2z, cz = e1x * e2y - e1y * e2x;
             const double det = qx * cx + qy * cy + qz * cz;          // 6 vol( g, o, a, b ), signed
             fv += det;
+            if constexpr ( ZON ) { fnx += cx; fny += cy; fnz += cz; }
             if constexpr ( FAC || ADJ ) {
                 const double wt = cx * nx + cy * ny + cz * nz;       // 2 |triangle| |n|, signed
                 fw += wt;
@@ -1785,16 +1804,33 @@ __device__ __forceinline__ void finish_warp( const Pb &pb, typename Pb::TR k, co
         // THE WALK around the face from its lowest vertex: one cycle, oriented by the sign of its volume
         const int io = cut_slot( c.topo, v0, f );
         int prev = v0, at = c.topo.nbr( v0, io == 0 ? 1 : 0 ), seen = 2;
+        if constexpr ( ZON ) { zn.vertex( fz, ox, oy, oz ); zn.vertex( fz, c.vx[ at ], c.vy[ at ], c.vz[ at ] ); }
         for ( int step = 0; step < c.nv; ++step ) {
             const int i1 = cut_slot( c.topo, at, f ), e = nbr_slot( c.topo, at, prev );
             const int nxt = c.topo.nbr( at, 3 - i1 - e );
             if ( nxt == v0 )
                 break;
             tri( at, nxt );
+            if constexpr ( ZON ) zn.vertex( fz, c.vx[ nxt ], c.vy[ nxt ], c.vz[ nxt ] );
             ++seen;
             prev = at;
             at = nxt;
         }
+        if constexpr ( ZON )
+            zn.face_end( fz, c.pl + 4 * f, ox, oy, oz, fnx, fny, fnz, seen == cntf, [&]( auto &&cb ) {
+                int pv = v0, av = c.topo.nbr( v0, io == 0 ? 1 : 0 );
+                cb( ox, oy, oz );
+                cb( c.vx[ av ], c.vy[ av ], c.vz[ av ] );
+                for ( int step = 0; step < c.nv; ++step ) {
+                    const int i1 = cut_slot( c.topo, av, f ), e = nbr_slot( c.topo, av, pv );
+                    const int nxt = c.topo.nbr( av, 3 - i1 - e );
+                    if ( nxt == v0 )
+                        break;
+                    cb( c.vx[ nxt ], c.vy[ nxt ], c.vz[ nxt ] );
+                    pv = av;
+                    av = nxt;
+                }
+            } );
         double sg = fv < 0 ? -1.0 : 1.0;
         if ( seen != cntf ) {
             // SEVERAL CYCLES ( a degenerate input: cuts through vertices that are on them, decided at the rounding, may leave
@@ -1872,7 +1908,7 @@ __device__ __forceinline__ void finish_warp( const Pb &pb, typename Pb::TR k, co
         gpx = warp_sum( gpx ); gpy = warp_sum( gpy ); gpz = warp_sum( gpz );
     }
     if ( lane != 0 )
-        return;
+        return vol;
     if constexpr ( bool( OUT & MEASURES ) )
         pb.res( pb.user( k ) ) = TF( rho * vol );
     if constexpr ( ADJ ) {
@@ -1892,6 +1928,7 @@ __device__ __forceinline__ void finish_warp( const Pb &pb, typename Pb::TR k, co
         pb.bary( u, 2 ) = TF( vol > 0 ? o.z + m1z / vol : o.z );
         pb.cost( u ) = TF( rho * m2 );
     }
+    return vol;
 }
 
 /// A CELL THAT COULD NOT BE DONE: zeros where it writes ( never a NaN: the error buffer says why )
@@ -1912,6 +1949,14 @@ __device__ __forceinline__ void failed3( const Pb &pb, typename Pb::TR k ) {
     }
 }
 
+/// `finish_warp`, then `post` ( with what rode on the walk of the faces when it hands something, `zones_of` )
+template<class Pb,class Topo,class Post>
+__device__ __forceinline__ void finish_post( const Pb &pb, typename Pb::TR k, const Fin<typename Pb::TR,Topo> &fin, int lane, const Origin &o, Post &&post ) {
+    auto zn = zones_of( post );
+    const double vol = finish_warp( pb, k, fin, lane, o, zn );
+    if constexpr ( decltype( zn )::ON ) post( k, fin, o, vol, zn ); else post( k, fin, o, vol );
+}
+
 /// the tolerance of the re-solve, `( 1e3 eps_float L )^2`, `L` the farthest corner of the box from the seed
 __device__ __forceinline__ double resolve_tol2( const Origin &o ) {
     double L2 = 0;
@@ -1928,9 +1973,9 @@ constexpr int reg_shared_bytes() {
 }
 
 /// THE END OF A REGISTER CELL: its planes and ( re-solved ) vertices to the warp's shared memory `sh`, then `finish_warp`
-template<class Pb,int S,class Pr = NoProbe3>
+template<class Pb,int S,class Pr = NoProbe3,class Post = NoPost3>
 __device__ __forceinline__ void finish_regs( const Pb &pb, typename Pb::TR k, const RegCell<typename Pb::TK,typename Pb::TR,S> &cell, unsigned char *sh,
-                                             Pr &&pr = Pr{} ) {
+                                             Pr &&pr = Pr{}, Post &&post = Post{} ) {
     using TK = typename Pb::TK;
     using TR = typename Pb::TR;
     constexpr int V = 32 * S;
@@ -1997,7 +2042,8 @@ __device__ __forceinline__ void finish_regs( const Pb &pb, typename Pb::TR k, co
     __syncwarp();
     [[maybe_unused]] long long c1 = 0;
     if constexpr ( probe_on<Pr> ) c1 = probe_clock();
-    finish_warp( pb, k, Fin<TR,PackedTopo>{ vx, vy, vz, PackedTopo{ kk, nn }, pl, cid, nullptr, nullptr, nv, nc }, lane, o );
+    const Fin<TR,PackedTopo> fin{ vx, vy, vz, PackedTopo{ kk, nn }, pl, cid, nullptr, nullptr, nv, nc };
+    finish_post( pb, k, fin, lane, o, post );
     __syncwarp();                                        // ( the shared memory is the next cell's )
     if constexpr ( probe_on<Pr> ) {
         const long long c2 = probe_clock();
@@ -2007,8 +2053,8 @@ __device__ __forceinline__ void finish_regs( const Pb &pb, typename Pb::TR k, co
 }
 
 /// THE END OF A GLOBAL-MEMORY CELL, the same in its slot
-template<class Pb,class Pr = NoProbe3>
-__device__ __forceinline__ void finish_mem( const Pb &pb, typename Pb::TR k, MemCell<typename Pb::TK,typename Pb::TR> &cell, Pr &&pr = Pr{} ) {
+template<class Pb,class Pr = NoProbe3,class Post = NoPost3>
+__device__ __forceinline__ void finish_mem( const Pb &pb, typename Pb::TR k, MemCell<typename Pb::TK,typename Pb::TR> &cell, Pr &&pr = Pr{}, Post &&post = Post{} ) {
     using TK = typename Pb::TK;
     using TR = typename Pb::TR;
     const int lane = cell.lane;
@@ -2049,7 +2095,8 @@ __device__ __forceinline__ void finish_mem( const Pb &pb, typename Pb::TR k, Mem
         pr.add( P3_VERTS, unsigned( nv ) );
         c1 = probe_clock();
     }
-    finish_warp( pb, k, Fin<TR,WideTopo>{ cell.vx, cell.vy, cell.vz, WideTopo{ K, cell.N[ cell.cur ] }, cell.pl, cell.cid, cell.aux, cell.cnt, nv, nc }, lane, o );
+    const Fin<TR,WideTopo> fin{ cell.vx, cell.vy, cell.vz, WideTopo{ K, cell.N[ cell.cur ] }, cell.pl, cell.cid, cell.aux, cell.cnt, nv, nc };
+    finish_post( pb, k, fin, lane, o, post );
     __syncwarp();
     if constexpr ( probe_on<Pr> ) {
         const long long c2 = probe_clock();
@@ -2167,9 +2214,9 @@ __device__ __forceinline__ bool start_or_cut3( const Pb &pb, typename Pb::TR k, 
 
 /// a register pass: the cells `list[ i ]` ( or `i` without a list ), `i < count`, one per warp, the warps striding;
 /// a cell that overflows `32 S` vertices goes to `ovf`
-template<class Pb,int S>
+template<class Pb,int S,class Post = NoPost3>
 __device__ __forceinline__ void reg_cells( const Pb &pb, const typename Pb::TR *list, unsigned long long count, typename Pb::TR *ovf,
-                                           int ovf_counter, unsigned char *sh ) {
+                                           int ovf_counter, unsigned char *sh, Post &&post = Post{} ) {
     using TK = typename Pb::TK;
     using TR = typename Pb::TR;
     const int lane = threadIdx.x & 31;
@@ -2235,7 +2282,7 @@ __device__ __forceinline__ void reg_cells( const Pb &pb, const typename Pb::TR *
             }
             continue;
         }
-        finish_regs<Pb,S>( pb, k, cell, sh, pr );
+        finish_regs<Pb,S>( pb, k, cell, sh, pr, post );
         if constexpr ( probe_on<decltype( pr )> ) {
             pr.add( P3_CY_CELL, unsigned( probe_clock() - c0 ) );
             pr.flush( pb.probe, ovf_counter, gwarp );
@@ -2263,14 +2310,14 @@ __global__ void __launch_bounds__( BLOCK ) second_pass( Pb pb, const typename Pb
 /// THIRD PASS: the cells past `32 S2` vertices, a warp each in a slot of global memory ( `MemCell` ), the grid exactly the
 /// slots: each warp takes the cells `gwarp, gwarp + nb_warps, ...` one after the other -- batches, as many as the list
 /// needs. Past the slot ( the per-cell limit ), or a topology the walk cannot follow: a FAILURE.
-template<class Pb,class EB>
-__global__ void __launch_bounds__( BLOCK ) third_pass( Pb pb, const typename Pb::TR *list, unsigned char *slots, int capv, int capc, EB errors ) {
+template<class Pb,class EB,class Post = NoPost3>
+__device__ __forceinline__ void third_cells( const Pb &pb, const typename Pb::TR *list, unsigned long long m, unsigned char *slots, int capv, int capc,
+                                             EB errors, Post &&post = Post{} ) {
     using TK = typename Pb::TK;
     using TR = typename Pb::TR;
     const int lane = threadIdx.x & 31;
     const SI gwarp = ( SI( blockIdx.x ) * blockDim.x + threadIdx.x ) >> 5, nwarps = ( SI( gridDim.x ) * blockDim.x ) >> 5;
     unsigned char *mine = slots + gwarp * MemCell<TK,TR>::bytes_for( capv, capc );
-    const unsigned long long m = pb.counters->ovf[ 1 ];
     for ( unsigned long long i = gwarp; i < m; i += nwarps ) {
         const TR kl = list[ i ], k = kl < 0 ? redo3( kl ) : kl;   // ( `kl < 0`: a local box too small before, `redo3` )
         [[maybe_unused]] std::conditional_t<probed3<typename Pb::V>,OnProbe3,NoProbe3> pr;
@@ -2310,12 +2357,17 @@ __global__ void __launch_bounds__( BLOCK ) third_pass( Pb pb, const typename Pb:
             if constexpr ( probe_on<decltype( pr )> ) pr.flush( pb.probe, 2, ( unsigned long long ) gwarp );
             continue;
         }
-        finish_mem( pb, k, cell, pr );
+        finish_mem( pb, k, cell, pr, post );
         if constexpr ( probe_on<decltype( pr )> ) {
             pr.add( P3_CY_CELL, unsigned( probe_clock() - c0 ) );
             pr.flush( pb.probe, 2, ( unsigned long long ) gwarp );
         }
     }
+}
+
+template<class Pb,class EB>
+__global__ void __launch_bounds__( BLOCK ) third_pass( Pb pb, const typename Pb::TR *list, unsigned char *slots, int capv, int capc, EB errors ) {
+    third_cells( pb, list, pb.counters->ovf[ 1 ], slots, capv, capc, errors );
 }
 
 /// THE GROUP PASS ( `CardGroups.cuh`, `Cell2D.cuh::group_pass` ): the cells of the MEMBERS of the roots, a warp each in the third
@@ -2556,7 +2608,7 @@ struct Card {
         pb.ids     = strided( pd.tree.seed_indices );
         pb.n       = TR( n );
         pb.depth   = depth;
-        if constexpr ( requires { pd.periodic_shifts.data().raw; } ) {
+        if constexpr ( requires { pd.periodic_shifts.data().raw; } ) if ( present( pd.periodic_shifts ) ) {
             static_assert( ! requires { pd.periodic_linear.data().raw; }, "sdot::gpu3d: the card's cells take translations only ( `PowerDiagram_Bsp._card_takes` )" );
             pb.img  = strided( pd.periodic_shifts );
             pb.nimg = int( pd.periodic_shifts.shape( 0 ) );
@@ -2652,9 +2704,27 @@ struct Card {
             std::printf( "\n" );
             std::fflush( stdout );
         }
+        group_cells( queue, errors );
+
+        static const bool stats = std::getenv( "SDOT_CARD_STATS" ) && *std::getenv( "SDOT_CARD_STATS" ) != '0';
+        if ( stats ) {
+            Counters c;
+            read_back( queue, &c, counters, 1 );
+            std::printf( "[card cells 3d] n %lld, over %d vertices %llu ( %.3f %% ), over %d vertices %llu ( %.4f %% ), "
+                         "( third pass: %d slots of %d vertices ), failed %llu, facets %llu\n",
+                         ( long long ) n, 32 * S1, c.ovf[ 0 ], 100.0 * c.ovf[ 0 ] / n, 32 * S2, c.ovf[ 1 ], 100.0 * c.ovf[ 1 ] / n,
+                         slots.warps, slots.capv, c.nb_failed, c.nb_facets );
+        }
+    }
+
+    /// GROUPS: the members' cells alone ( the end of `run`; MIXED, `gpu/Newton2D.cuh`: the double kernel's members after the float
+    /// kernel's other cells, in the same slot -- the counters are not reset )
+    template<class EB>
+    void group_cells( const CudaQueue &queue, const EB &errors ) {
         // GROUPS: the members' cells, in the same bytes: small slots first, as many as the card holds warps, when that makes more of
         // them; the cells that do not fit ( in `list1`, free after the third pass ) in the full slots ( `group_pass3` )
-        if ( group_members && nb_group_members > 0 ) {
+        if ( group_members && nb_group_members > 0 && SI( pb.n ) > 0 ) {
+            TR *list1 = lists;
             constexpr int GCAPV = 512, GCAPC = GCAPV / 2 + 64;
             static const int grid_g = resident_grid( &group_pass3<Pb,EB>, BLOCK );
             const SI small_blocks = std::min<SI>( grid_g, slots.bytes / ( MemCell<TK,TR>::bytes_for( GCAPV, GCAPC ) * ( BLOCK / 32 ) ) );
@@ -2666,16 +2736,6 @@ struct Card {
             } else
                 launch_kernel( queue, &group_pass3<Pb,EB>, slots.warps * 32 / BLOCK, BLOCK, 0, pb, group_members, nb_group_members,
                                ( const unsigned long long * ) nullptr, ( TR * ) nullptr, slots.ptr, slots.capv, slots.capc, errors );
-        }
-
-        static const bool stats = std::getenv( "SDOT_CARD_STATS" ) && *std::getenv( "SDOT_CARD_STATS" ) != '0';
-        if ( stats ) {
-            Counters c;
-            read_back( queue, &c, counters, 1 );
-            std::printf( "[card cells 3d] n %lld, over %d vertices %llu ( %.3f %% ), over %d vertices %llu ( %.4f %% ), "
-                         "( third pass: %d slots of %d vertices ), failed %llu, facets %llu\n",
-                         ( long long ) n, 32 * S1, c.ovf[ 0 ], 100.0 * c.ovf[ 0 ] / n, 32 * S2, c.ovf[ 1 ], 100.0 * c.ovf[ 1 ] / n,
-                         slots.warps, slots.capv, c.nb_failed, c.nb_facets );
         }
     }
 

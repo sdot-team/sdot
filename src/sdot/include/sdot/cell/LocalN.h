@@ -1162,51 +1162,77 @@ struct __attribute__(( visibility( "default" ) )) LocalN {
         return true;
     }
 
+    /// the fan of the face of cut `c` ( `for_each_simplex` started ON the face: depth 1, apex one of its vertices ):
+    /// `func( ch, vol )` for each of its ( D - 1 )-simplices, `ch[ 1 .. D ]` its vertices, `vol` its measure ( Gram determinant ).
+    /// `apex` must be -1 everywhere ( it is again when this returns ).
+    template<class TF>
+    HD void facet_fan( int c, auto &&func ) const {
+        Vector<SI,D+1> chain;
+        Vector<SI,D> face_cuts;
+        int len = 0;
+        for ( int i = 0; i < nv; ++i )
+            if ( has_cut( i, c ) )
+                fvl[ 1 ][ len++ ] = i;
+        if ( len == 0 )
+            return;
+        TF fact = 1;
+        for ( int i = 2; i < D; ++i )
+            fact *= i;
+        const int a = fvl[ 1 ][ 0 ];
+        chain[ 0 ] = a;
+        chain[ 1 ] = a;
+        face_cuts[ 0 ] = c;
+        for_each_simplex_rec( chain, face_cuts, len, [&]( const auto &ch ) {
+            TF e[ D - 1 ][ D ];
+            for ( int k = 0; k < D - 1; ++k )
+                for ( int d = 0; d < D; ++d )
+                    e[ k ][ d ] = TF( v[ d ][ ch[ k + 2 ] ] ) - TF( v[ d ][ ch[ 1 ] ] );
+            const auto G = Matrix<TF,D-1>::with_func( [&]( auto r, auto s ) {
+                TF g = 0;
+                for ( int d = 0; d < D; ++d )
+                    g += e[ int( r ) ][ d ] * e[ int( s ) ][ d ];
+                return g;
+            } );
+            const TF det = G.determinant();
+            if ( det > 0 )
+                func( ch, sdot::sqrt( det ) / fact );
+        }, Ct<int,D-1>() );
+    }
+
+    /// `func( p, vol )` for each ( D - 1 )-simplex of a fan of the face of cut `c`: `p[ k ][ d ]` its `D` vertices, `vol` its
+    /// measure -- what integrates a non constant density on a facet in any dimension ( `sdotplan::density_facet_mass` )
+    template<class TF>
+    HD void for_each_facet_simplex( int c, auto &&func ) const {
+        if ( nv < D + 1 )
+            return;
+        for ( int d = 0; d < D; ++d )
+            for ( int k = 0; k < nc; ++k )
+                apex[ d ][ k ] = -1;
+        facet_fan<TF>( c, [&]( const auto &ch, TF vol ) {
+            TF p[ D ][ D ];
+            for ( int k = 0; k < D; ++k )
+                for ( int d = 0; d < D; ++d )
+                    p[ k ][ d ] = TF( v[ d ][ ch[ k + 1 ] ] );
+            func( p, vol );
+        } );
+    }
+
     /// `func( c, measure )` for each cut `c` that carries a face: its ( D - 1 )-measure. In 3D the accumulated cross products;
-    /// beyond, the fan of `for_each_simplex` started ON the face ( depth 1, apex one of its vertices ), each simplex measured
-    /// by its Gram determinant -- `nc` fans per cell, enough for the dimensions where cells are few.
+    /// beyond, the fan of `for_each_simplex` started ON the face ( `facet_fan` ), each simplex measured by its Gram determinant --
+    /// `nc` fans per cell, enough for the dimensions where cells are few.
     template<class TF>
     HD void for_each_facet( auto &&func ) const {
         if ( nv < D + 1 )
             return;
         if constexpr ( D != 3 ) {
-            TF fact = 1;
-            for ( int i = 2; i < D; ++i )
-                fact *= i;
-            Vector<SI,D+1> chain;
-            Vector<SI,D> face_cuts;
             for ( int d = 0; d < D; ++d )
                 for ( int c = 0; c < nc; ++c )
                     apex[ d ][ c ] = -1;
             for ( int c = 0; c < nc; ++c ) {
-                int len = 0;
-                for ( int i = 0; i < nv; ++i )
-                    if ( has_cut( i, c ) )
-                        fvl[ 1 ][ len++ ] = i;
-                if ( len == 0 )
-                    continue;
-                const int a = fvl[ 1 ][ 0 ];
-                chain[ 0 ] = a;
-                chain[ 1 ] = a;
-                face_cuts[ 0 ] = c;
                 TF sum = 0;
-                for_each_simplex_rec( chain, face_cuts, len, [&]( const auto &ch ) {
-                    TF e[ D - 1 ][ D ];
-                    for ( int k = 0; k < D - 1; ++k )
-                        for ( int d = 0; d < D; ++d )
-                            e[ k ][ d ] = TF( v[ d ][ ch[ k + 2 ] ] ) - TF( v[ d ][ ch[ 1 ] ] );
-                    const auto G = Matrix<TF,D-1>::with_func( [&]( auto r, auto s ) {
-                        TF g = 0;
-                        for ( int d = 0; d < D; ++d )
-                            g += e[ int( r ) ][ d ] * e[ int( s ) ][ d ];
-                        return g;
-                    } );
-                    const TF det = G.determinant();
-                    if ( det > 0 )
-                        sum += sdot::sqrt( det );
-                }, Ct<int,D-1>() );
+                facet_fan<TF>( c, [&]( const auto &, TF vol ) { sum += vol; } );
                 if ( sum > 0 )
-                    func( c, sum / fact );
+                    func( c, sum );
             }
         } else {
             accumulate_faces_3d();

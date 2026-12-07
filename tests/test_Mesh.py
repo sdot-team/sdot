@@ -272,6 +272,46 @@ if test( "the_transport_towards_a_tetrahedral_mesh_is_solved_on_the_card" ):
         assert abs( float( plan.cost ) - cost ) < 1e-8 * cost, ( float( plan.cost ), cost )
 
 
+def _card_degree_0( d ):
+    """a card solve toward a `Mesh( degree = 0 )` whose corner values differ wildly within each element ( so that the mean per
+    element and the affine interpolation are far apart ), checked by the generic kernels at the card's weights"""
+    import numpy
+    from scipy.spatial import Delaunay
+    from sdot.OtProblem import Iterative, OtProblem
+    from sdot.distributions.Mesh import Mesh
+    from sdot.PowerDiagram import PowerDiagram
+    from sdot.distributions.SumOfDiracs import SumOfDiracs
+    rng = numpy.random.default_rng( 40 + d )
+    corners = numpy.array( numpy.meshgrid( *( [ [ 0.0, 1.0 ] ] * d ), indexing = "ij" ) ).reshape( d, -1 ).T
+    nodes = numpy.concatenate( [ corners, rng.uniform( 0, 1, size = ( 600 if d == 3 else 400, d ) ) ] )
+    sx = Delaunay( nodes ).simplices
+    values = numpy.exp( rng.uniform( -2.5, 2.5, size = sx.shape ) )           # a factor ~150 between corners
+    n = 1500 if d == 3 else 2000
+    pos = rng.uniform( 0.05, 0.95, size = ( n, d ) )
+    meshes = { k: Mesh( nodes, sx, values = values, degree = k ) for k in ( 0, 1 ) }
+    plan = OtProblem( SumOfDiracs( pos ), meshes[ 0 ] ).solve( Iterative() )
+    assert plan.converged, plan.stats
+    m = numpy.asarray( plan.cell_masses ).reshape( -1 )
+    gen = { k: numpy.asarray( PowerDiagram( pos, plan.weights, distribution = meshes[ k ], kernel_dtype = "FP64" ).measures ).reshape( -1 )
+            for k in ( 0, 1 ) }
+    gen = { k: v / v.sum() for k, v in gen.items() }
+    err0, err1 = numpy.abs( gen[ 0 ] * n - 1 ).max(), numpy.abs( gen[ 1 ] * n - 1 ).max()
+    print( f"{ d }D degree 0 on the card: card masses { numpy.abs( m * n - 1 ).max() :.2e}, generic degree 0 { err0 :.2e}, "
+           f"generic degree 1 { err1 :.2e} ( the card's weights ), iterations { plan.stats[ 'nb_iter' ] }" )
+    assert numpy.abs( m * n - 1 ).max() < 1e-4
+    assert err0 < 1e-4, err0                      # the card integrated the constant per element ...
+    assert err1 > 1e-2, err1                      # ... not the affine one ( the test tells them apart )
+
+
+if test( "a_mesh_of_degree_0_is_integrated_as_a_constant_per_element_on_the_card" ):
+    import loom
+    if not getattr( loom.resolved_device(), "is_cuda_gpu", False ):
+        skip( "the card's solve only exists on a CUDA device" )
+    else:
+        _card_degree_0( 2 )
+        _card_degree_0( 3 )
+
+
 if test( "the_barycenters_and_the_cost_of_a_solve_are_the_moments_of_the_mesh" ):
     # the solver's barycenters and `W_2^2` ( on the card: `DensMesh`'s closed forms for the moments, cell by cell; on the CPU:
     # `MeshElementDensity`'s ) against the moments of the generic path at the fitted weights: `int x rho`, and

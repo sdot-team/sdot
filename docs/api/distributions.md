@@ -367,19 +367,24 @@ the same mesh ( geometry, hierarchy ) with other DG1 values `[ nb_elems, d + 1 ]
 ## `CodimMesh`
 
 ```python
-CodimMesh(nodes, simplices, values=None, width=None, target_mass=1.0, alpha=15.0, margin=0.25, quadrature=False, smoothed=False, **kwargs)
+CodimMesh(nodes, simplices, values=None, width=None, target_mass=1.0, alpha=15.0, margin=0.25, quadrature=False, smoothed=False, continuation='blend', **kwargs)
 ```
 
 A measure carried by a mesh M of LOWER dimension: segments in 2D or 3D, triangles in 3D ( `Mesh( nodes, simplices )` with
 fewer than `d + 1` nodes per simplex gives one ). `values` is `rho` at the nodes of M ( P1, ones by default ): the measure is
 `rho` times the length ( area ) on M, and its cells are integrated exactly ( `CodimMeasureDensity` ).
 
-THE WIDTH CONTINUATION of the solver goes through smoothed densities, `rho exp( -d^2 / s^2 )`, `d` the distance to M and `rho` its
-value at the closest point of M, integrated in closed form on the ENVELOPE of M ( `sdot.envelope`: the generalized Voronoi
-diagram of its elements, simplices where `d` and `rho` are affine, in the box of M widened by `margin` times its diagonal ), from
-wide down to `width`, and then the measure itself ( `sdotplan/convolved/CodimMesh.h` ). Default `width`: `DEFAULT_WIDTH` times
-the diagonal of M. `smoothed = True` gives the smoothed density at `width` instead of the measure ( a check, or a
-density of its own ).
+THE CONTINUATION of the solver ( when a start leaves cells without mass on M ) goes through smoothed densities,
+`rho exp( -d^2 / s^2 ) / ( sqrt( pi ) s )^k` ( `k` the codimension: every stage has the mass of the measure ), `d` the distance
+to M and `rho` its value at the closest point of M, integrated in closed form on the ENVELOPE of M ( `sdot.envelope`: the
+generalized Voronoi diagram of its elements, simplices where `d` and `rho` are affine, in the box of M widened by `margin`
+times its diagonal ), from wide down to `width`, and then the measure itself ( `sdotplan/convolved/CodimMesh.h` ).
+`continuation = "blend"` ( the default ) adds to each stage a constant background on the box of the envelope, `2 T0 s / diag`
+of the mass: the smoothed stages are optimal in LAYERS of cells along M down to widths of the order of `nu^2 / d` ( `nu` the
+length of M per seed, `d` their distance to M ), and the background keeps the cells of the outer layers alive while the
+widths go down there; `"smoothed"` has none. Default `width`: `DEFAULT_WIDTH` times the diagonal of M ( `1e-12` with the
+blend: the descent stops as soon as the measure takes the weights, `1e-5` without ). `smoothed = True` gives the smoothed
+density at `width` instead of the measure ( a check, or a density of its own ).
 
 `alpha`: the widest angle of the fans of the envelope, in degrees ( `d` is over-estimated by at most `1 / cos( alpha / 2 )`
 around the nodes, and the edges in 3D ). `quadrature = True` integrates the smoothed pieces by `PointwiseDensity` ( a check ).

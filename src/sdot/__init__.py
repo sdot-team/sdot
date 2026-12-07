@@ -46,6 +46,7 @@ from .OtProblem import Tuning as Tuning
 from .OtProblem import OtNotConverged as OtNotConverged
 from .OtProblem import ot_solve as ot_solve
 from .SdotPlan1d import SdotPlan1d as SdotPlan1d
+from .SdotPlan1dCells import SdotPlan1dCells as SdotPlan1dCells
 from .ContinuousOtPlan1d import ContinuousOtPlan1d as ContinuousOtPlan1d
 from .SdotPlanNd import SdotPlanNd as SdotPlanNd
 from .PowerDiagram import PowerDiagram as PowerDiagram
