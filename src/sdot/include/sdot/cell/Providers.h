@@ -230,6 +230,12 @@ struct ProviderBsp {
     }
     static constexpr bool with_linear_part = [] { if constexpr ( requires { PD::periodic_linear_part; } ) return bool( PD::periodic_linear_part ); else return false; }();
 
+    /// THE QUADRATIC MAJORANT ( `AaBsp.node_wc / node_wq`, `bsp_quad_majorant` ), when the tree carries one: the same box test with
+    /// a curvature per axis and a lower constant. AT COMPILE TIME ( `PD::has_quad`, the tensors bound or not: when it is active,
+    /// `AaBsp.quad_majorant_policy` ), so a walk on a tree without it pays nothing. Not through a linear part ( a rotation does
+    /// not keep it diagonal ): the affine majorant alone is still one
+    static constexpr bool QUAD = [] { if constexpr ( requires { PD::has_quad; } ) return WEIGHTED && bool( PD::has_quad ) && ! with_linear_part; else return false; }();
+
     /// the box of node `n` for image `t`: the box of the image of the node's box ( translated, or rotated then boxed again )
     HD void image_box( SI n, SI t, TF *lo, TF *hi ) const {
         if constexpr ( with_linear_part ) {
@@ -281,8 +287,25 @@ struct ProviderBsp {
                 B.a[ r ] = TK( ar );
                 b -= ar * shift( t, r );
             }
+            if constexpr ( QUAD ) {
+                b -= TF( pd.tree.node_wq( n ) );
+                for ( int d = 0; d < D; ++d ) {
+                    const TF c = TF( pd.tree.node_wc( n, d ) ), m = ( lo[ d ] + hi[ d ] ) / 2;
+                    B.c[ d ] = TK( c );
+                    B.m[ d ] = TK( m );
+                    B.cm[ d ] = TK( c * m );
+                    B.inv[ d ] = TK( 1 / ( 1 - c ) );
+                }
+            }
             B.b = TK( b );
         }
+        return B;
+    }
+
+    /// `B` with its affine majorant only ( `QUAD`: the constant raised back by `wq` ), for `can_cut_tol` which knows no curvature
+    HD Box<TK,D> affine_box( Box<TK,D> B, SI n ) const {
+        if constexpr ( QUAD )
+            B.b += TK( pd.tree.node_wq( n ) );
         return B;
     }
 
@@ -396,8 +419,17 @@ struct ProviderBsp {
 
             // the whole point of the tree: a subtree that can no longer reach the cell is
             // not descended. Tested at POP time, hence against the cell as it is now.
-            const Box<TK,D> B = box( n, l.img );
-            if ( ! can_cut<WEIGHTED,TK,D>( e, q0, v0, B ) && ! ( gwalk && can_cut_tol<WEIGHTED,TK,D>( e, q0, v0, B ) ) )
+            // ( the second chance of a large group's member apart: folded into the common test, it cost 25 % of a Voronoi
+            //   diagram in FP64 on node14, `gwalk` false, 2026-12-07 )
+            // ( `QUAD`, the quadratic majorant, is a compile-time choice too: no test of it per node )
+            if constexpr ( has_groups<PD>() ) {
+                if ( gwalk ) {
+                    const Box<TK,D> B = box( n, l.img );
+                    if ( ! can_cut<WEIGHTED,TK,D,QUAD>( e, q0, v0, B ) && ! can_cut_tol<WEIGHTED,TK,D>( e, q0, v0, affine_box( B, n ) ) )
+                        continue;
+                } else if ( ! can_cut<WEIGHTED,TK,D,QUAD>( e, q0, v0, box( n, l.img ) ) )
+                    continue;
+            } else if ( ! can_cut<WEIGHTED,TK,D,QUAD>( e, q0, v0, box( n, l.img ) ) )
                 continue;
 
             if ( h <= 1 ) {                              // a leaf: its ranks, as identifiers of the current image

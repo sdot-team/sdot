@@ -212,6 +212,11 @@ def env_kinds( proj, name ):
     return ( "cpu", "gpu" ) if tags.get( "cuda" ) and tags.get( "driver" ) in ( "jax", "torch", "cupy" ) else ( "cpu", )
 
 
+def job_fits( proj, env, job ):
+    """a `*_torch` job runs in an environment whose driver is torch only ( elsewhere `import torch` fails: no row for it )"""
+    return not job.endswith( "_torch" ) or ( proj[ "envs" ][ env ].get( "tags" ) or { } ).get( "driver" ) == "torch"
+
+
 def label( quick, stamp, job ):
     """the name of a job's runs in errand: which batch, which job ( what `collect` reads back )"""
     return f"{ 'sdot-page-quick' if quick else 'sdot-page' }:{ stamp }:{ job }"
@@ -244,7 +249,7 @@ def split_process_wide( flags ):
     return calls
 
 
-def run_jobs( root, env, kinds, jobs, stamp, args ):
+def run_jobs( root, proj, env, kinds, jobs, stamp, args ):
     rel = os.path.relpath( HERE, root )
     with_threads = lambda r: r.replace( "{T}", args.threads )
     common = [ "--env", env, "-x", *( [ "--time", args.time ] if args.time else [ ] ) ]
@@ -256,7 +261,7 @@ def run_jobs( root, env, kinds, jobs, stamp, args ):
             print( "   ( they could not be built: their jobs will fail )", flush = True )
     for job in jobs:
         jkind, bench, runs, _ = JOBS[ job ]
-        if jkind not in kinds:
+        if jkind not in kinds or not job_fits( proj, env, job ):
             continue
         on_cpu = [ "--kernels=compile", "--device=cpu" ] if jkind == "cpu" and bench not in BASELINES else [ ]
         flags = lambda r: [ *with_quick( r, bench, args.quick ), *on_cpu ]
@@ -293,9 +298,15 @@ def defaults( bench ):
 
 def records( root, proj, env ):
     """the records of the page's runs in the environment: ( stamp, job, quick, result.json ), the runs of every bench entry"""
-    base = root / ( proj[ "settings" ].get( "outputs_directory" ) or "errand-outputs" ) / "runs" / HERE.relative_to( root )
+    # the runs are in errand's store since its ADR 0050 ( `errand runs path` ); before, in the project's outputs directory: both read
+    bases = [ root / ( proj[ "settings" ].get( "outputs_directory" ) or "errand-outputs" ) / "runs" ]
+    store = subprocess.run( errand( "runs", "path" ), cwd = root, capture_output = True, text = True )
+    if store.returncode == 0 and store.stdout.strip():
+        bases.insert( 0, Path( store.stdout.strip() ) )
     # ( `bench_x.py::*` records a run per call under `bench_x.py/`, its entries inside; `bench_x.py::name`, under `bench_x.py/name/` )
-    for summary in sorted( [ *base.glob( "bench_*.py/summary.json" ), *base.glob( "bench_*.py/*/summary.json" ) ] ):
+    summaries = [ s for b in bases for s in ( *( b / HERE.relative_to( root ) ).glob( "bench_*.py/summary.json" ),
+                                              *( b / HERE.relative_to( root ) ).glob( "bench_*.py/*/summary.json" ) ) ]
+    for summary in sorted( summaries ):
         for run in json.loads( summary.read_text() ).get( "entries" ) or { }:
             if f"-{ env }@" not in run:                     # ( the place is in the name: `<when>-<env>@<host>[-<params>]` )
                 continue
@@ -326,7 +337,7 @@ def collect( root, proj, envs, name, quick ):
         rows = [ ]
         data[ "envs" ].pop( env, None )
         for s, job, rec in sorted( recs, key = lambda x: ( x[ 1 ], x[ 2 ].get( "started" ) or 0 ) ):
-            if s != latest[ job ] or rec.get( "again" ):     # ( an older batch; a run stopped to be run again, its rerun counts )
+            if s != latest[ job ] or rec.get( "again" ) or not job_fits( proj, env, job ):   # ( an older batch; a run stopped to be run again, its rerun counts )
                 continue
             kind, bench = JOBS[ job ][ :2 ]
             # a record holds the entries its call ran ( `::*` ), each with its results; a record of one entry, its own
@@ -387,7 +398,7 @@ def main():
             kinds = [ k for k in env_kinds( proj, env ) if k in todo ]
             todo = [ k for k in todo if k not in kinds ]
             if kinds:
-                failed += run_jobs( root, env, kinds, jobs, stamp, args )
+                failed += run_jobs( root, proj, env, kinds, jobs, stamp, args )
             else:
                 print( f"page.py: nothing left for { env } ( its kinds run in an environment listed before )", flush = True )
     collect( root, proj, args.envs, name, args.quick )

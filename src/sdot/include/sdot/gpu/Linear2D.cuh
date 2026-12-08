@@ -1496,12 +1496,15 @@ struct CardLinear {
         SI nnz = 0;
         read_back( queue, &nnz, static_cast<const SI *>( row + nr ), 1 );
         if ( nnz > cap ) {                               // the first build, or a matrix that grew: room from the pool
-            cap = nnz + nnz / 4 + 64;
+            const SI c = nnz + nnz / 4 + 64;
             ++generation;
-            col = static_cast<TC *>( take( allocator, SI( sizeof( TC ) ) * cap ) );
-            val = static_cast<T *>( take( allocator, SI( sizeof( T ) ) * cap ) );
-            if ( ! col || ! val )
+            col = static_cast<TC *>( take( allocator, SI( sizeof( TC ) ) * c ) );
+            val = static_cast<T *>( take( allocator, SI( sizeof( T ) ) * c ) );
+            if ( ! col || ! val ) {                      // ( no capacity kept: a later build must not write through a null `col` )
+                cap = 0; col = nullptr; val = nullptr;
                 return false;
+            }
+            cap = c;
         }
         return true;
     }
@@ -1630,8 +1633,11 @@ struct CardLinear {
         const SI nf = F.A.n, nc = C.A.n;
         if ( F.prow_cap < nf + 1 ) { F.prow_cap = nf + nf / 4 + 64; F.prow = static_cast<SI *>( take( allocator, SI( sizeof( SI ) ) * F.prow_cap ) ); ++generation; }
         if ( F.trow_cap < nc + 1 ) { F.trow_cap = nc + nc / 4 + 64; F.trow = static_cast<SI *>( take( allocator, SI( sizeof( SI ) ) * F.trow_cap ) ); ++generation; }
-        if ( ! F.prow || ! F.trow )
+        if ( ! F.prow || ! F.trow ) {                    // ( no capacity kept for a null block, see `csr_room` )
+            if ( ! F.prow ) F.prow_cap = 0;
+            if ( ! F.trow ) F.trow_cap = 0;
             return false;
+        }
         const AmgGraph<TC,TV> g{ F.A, amg_rmt, amg_st, amg_ci };
         launch_kernel( queue, &amg_p_rows<TC,TV,false>, blocks_for( nf ), BLOCK, 0, g, scan.cnt, ( const SI * ) nullptr, ( TC * ) nullptr, ( TV * ) nullptr );
         if ( ! csr_room( queue, allocator, nf, F.prow, F.p_cap, F.pcol, F.pval ) )

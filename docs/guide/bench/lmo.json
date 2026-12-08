@@ -8113,15 +8113,15 @@
    "results": {
     "backend": "jax",
     "batch": 256,
-    "clock_ghz": 3.553,
-    "error": 0,
+    "clock_ghz": 3.423,
+    "error": 3.985970063081561e-15,
     "m": null,
     "method": "sdot",
     "n": 1000,
     "pixels": 10000,
     "problem": "diracs",
-    "t_kernels": 0.030756352550582962,
-    "t_total_wall": 0.06736995300161652,
+    "t_kernels": 0.030730304134078325,
+    "t_total_wall": 0.06876601398107596,
     "threads": 8
    }
   },
@@ -8150,15 +8150,15 @@
    "results": {
     "backend": "jax",
     "batch": 256,
-    "clock_ghz": 1.963,
-    "error": 0,
+    "clock_ghz": 1.225,
+    "error": 3.773265676279975e-15,
     "m": null,
     "method": "sdot",
     "n": 10000,
     "pixels": 10000,
     "problem": "diracs",
-    "t_kernels": 0.037155808820854876,
-    "t_total_wall": 0.07203275797655806,
+    "t_kernels": 0.03842419240111485,
+    "t_total_wall": 0.07324197798152454,
     "threads": 8
    }
   },
@@ -8187,15 +8187,15 @@
    "results": {
     "backend": "jax",
     "batch": 256,
-    "clock_ghz": 2.936,
-    "error": 7.26940819953488e-16,
+    "clock_ghz": 2.392,
+    "error": 4.7588232700042446e-15,
     "m": null,
     "method": "sdot",
     "n": 100000,
     "pixels": 10000,
     "problem": "diracs",
-    "t_kernels": 0.059354911789763716,
-    "t_total_wall": 0.10536049600341357,
+    "t_kernels": 0.05303136015241034,
+    "t_total_wall": 0.09619079998810776,
     "threads": 8
    }
   },
@@ -8224,16 +8224,16 @@
    "results": {
     "backend": "jax",
     "batch": 256,
-    "clock_ghz": 2.554,
-    "error": 3.653676744923006e-15,
+    "clock_ghz": 3.99,
+    "error": 1.2285297373675038e-14,
     "m": null,
     "method": "sdot",
     "n": 1000000,
     "pixels": 10000,
     "problem": "diracs",
-    "sm_clock_ghz": 1.845,
-    "t_kernels": 0.32515804785816,
-    "t_total_wall": 0.4402467030158732,
+    "sm_clock_ghz": 1.905,
+    "t_kernels": 0.3214703684288543,
+    "t_total_wall": 0.43488474798505194,
     "threads": 8
    }
   },
@@ -8262,15 +8262,15 @@
    "results": {
     "backend": "jax",
     "batch": 256,
-    "clock_ghz": 1.23,
-    "error": 0,
+    "clock_ghz": 1.212,
+    "error": 9.324161480590338e-16,
     "m": null,
     "method": "sdot",
     "n": 1000,
     "pixels": 1000,
     "problem": "images",
-    "t_kernels": 0.02324380733864382,
-    "t_total_wall": 0.04813037801068276,
+    "t_kernels": 0.006140992139931768,
+    "t_total_wall": 0.022997266991296783,
     "threads": 8
    }
   },
@@ -8299,15 +8299,15 @@
    "results": {
     "backend": "jax",
     "batch": 256,
-    "clock_ghz": 1.543,
-    "error": 0,
+    "clock_ghz": 1.833,
+    "error": 2.512453156183062e-15,
     "m": null,
     "method": "sdot",
     "n": 10000,
     "pixels": 10000,
     "problem": "images",
-    "t_kernels": 0.09207555459695868,
-    "t_total_wall": 0.13105088600423187,
+    "t_kernels": 0.0188103998771403,
+    "t_total_wall": 0.03774438000982627,
     "threads": 8
    }
   },
@@ -8336,16 +8336,14 @@
    "results": {
     "backend": "jax",
     "batch": 256,
-    "clock_ghz": 1.955,
-    "error": 2.0689831938377995e-16,
+    "error": 8.241738504110054e-15,
     "m": null,
     "method": "sdot",
     "n": 100000,
     "pixels": 100000,
     "problem": "images",
-    "sm_clock_ghz": 1.86,
-    "t_kernels": 0.8506270931321196,
-    "t_total_wall": 0.8880501839739736,
+    "t_kernels": 0.1614912315492984,
+    "t_total_wall": 0.1909733270003926,
     "threads": 8
    }
   },
@@ -8354,7 +8352,7 @@
    "job": "gpu_one_d",
    "kind": "gpu",
    "bench": "one_d",
-   "status": "FAIL",
+   "status": "PASS",
    "params": {
     "problem": "images",
     "method": "sdot",
@@ -8371,7 +8369,20 @@
     "device": "default",
     "kernels": "catalogue"
    },
-   "results": {}
+   "results": {
+    "backend": "jax",
+    "batch": 256,
+    "error": 3.87930553869632e-14,
+    "m": null,
+    "method": "sdot",
+    "n": 1000000,
+    "pixels": 1000000,
+    "problem": "images",
+    "sm_clock_ghz": 1.875,
+    "t_kernels": 1.5679446415337734,
+    "t_total_wall": 1.6401736780244391,
+    "threads": 8
+   }
   },
   {
    "env": "lmo-jax",
@@ -8398,15 +8409,15 @@
    "results": {
     "backend": "jax",
     "batch": 256,
-    "clock_ghz": 3.588,
-    "error": 2.3783848324613136e-06,
+    "clock_ghz": 1.683,
+    "error": 2.378384831788403e-06,
     "m": 1000,
     "method": "pot",
     "n": 10000,
     "pixels": 10000,
     "problem": "images",
     "t_kernels": null,
-    "t_total_wall": 0.007409107987768948,
+    "t_total_wall": 0.008980073995189741,
     "threads": 8
    }
   },
@@ -8435,15 +8446,15 @@
    "results": {
     "backend": "jax",
     "batch": 256,
-    "clock_ghz": 3.267,
-    "error": 2.3818951699802253e-08,
+    "clock_ghz": 2.077,
+    "error": 2.3818949903015628e-08,
     "m": 10000,
     "method": "pot",
     "n": 10000,
     "pixels": 10000,
     "problem": "images",
     "t_kernels": null,
-    "t_total_wall": 0.04621847200905904,
+    "t_total_wall": 0.046522578020812944,
     "threads": 8
    }
   },
@@ -8472,16 +8483,16 @@
    "results": {
     "backend": "jax",
     "batch": 256,
-    "clock_ghz": 1.624,
-    "error": 2.3238743275513122e-10,
+    "clock_ghz": 1.3,
+    "error": 2.3238675984629087e-10,
     "m": 100000,
     "method": "pot",
     "n": 10000,
     "pixels": 10000,
     "problem": "images",
-    "sm_clock_ghz": 1.852,
+    "sm_clock_ghz": 1.853,
     "t_kernels": null,
-    "t_total_wall": 2.721793920994969,
+    "t_total_wall": 2.735610589006683,
     "threads": 8
    }
   },
@@ -8539,15 +8550,15 @@
    "results": {
     "backend": "jax",
     "batch": 256,
-    "clock_ghz": 2.249,
-    "error": 2.6218637550562914e-07,
+    "clock_ghz": 1.445,
+    "error": 2.621863731411586e-07,
     "m": 3000,
     "method": "pot",
     "n": 10000,
     "pixels": 10000,
     "problem": "images",
     "t_kernels": null,
-    "t_total_wall": 0.009929482010193169,
+    "t_total_wall": 0.009866826992947608,
     "threads": 8
    }
   },
@@ -8576,15 +8587,16 @@
    "results": {
     "backend": "jax",
     "batch": 256,
-    "clock_ghz": 2.185,
-    "error": 2.6225957918873094e-09,
+    "clock_ghz": 2.067,
+    "error": 2.6225951189784677e-09,
     "m": 30000,
     "method": "pot",
     "n": 10000,
     "pixels": 10000,
     "problem": "images",
+    "sm_clock_ghz": 1.86,
     "t_kernels": null,
-    "t_total_wall": 0.4003306060039904,
+    "t_total_wall": 0.39924359100405127,
     "threads": 8
    }
   },
@@ -8593,7 +8605,7 @@
    "job": "gpu_one_d",
    "kind": "gpu",
    "bench": "one_d",
-   "status": "FAIL",
+   "status": "PASS",
    "params": {
     "problem": "images",
     "method": "pot",
@@ -8610,7 +8622,12 @@
     "device": "default",
     "kernels": "catalogue"
    },
-   "results": {}
+   "results": {
+    "batch": 256,
+    "m": 300000,
+    "n": 10000,
+    "skipped": "memory"
+   }
   },
   {
    "env": "lmo-jax",
@@ -8687,9 +8704,9 @@
      }
     }
    },
-   "stamp": "2026-12-07_15h31m38",
+   "stamp": "2026-12-08_06h31m23",
    "stamps": {
-    "gpu_one_d": "2026-12-07_15h31m38",
+    "gpu_one_d": "2026-12-08_06h31m23",
     "gpu_diagram": "2026-12-07_15h31m38",
     "gpu_dual": "2026-12-07_15h31m38",
     "gpu_n_diagram": "2026-12-07_15h31m38",
@@ -8698,9 +8715,9 @@
     "gpu_grid_dedicated": "2026-12-07_15h31m38",
     "gpu_newton": "2026-12-07_15h31m38"
    },
-   "date": "2026-12-07",
-   "commit": "c1bfc12-dirty"
+   "date": "2026-12-08",
+   "commit": "b10d882-dirty"
   }
  },
- "updated": "2026-12-07"
+ "updated": "2026-12-08"
 }

@@ -16,24 +16,25 @@ vector costs their whole chain again. On the cards ( kernel time, double ), a di
 
 <BenchChart chart="diagram" />
 
-On the 128 cores and a uniform cloud of 1e6 diracs, a 2D diagram costs 154 ns per dirac from scratch and 29 ns prepared;
-a 3D one 307 ns and 108 ns. From scratch, the tree is two thirds of the 2D time on 128 cores: it gains 5× up to 32
-threads, then slows down once the threads span both sockets. An H100 brings a prepared diagram down to 6 ns in 2D and 90 ns in 3D, and one from scratch to 8 ns and
-92 ns: the card builds its tree in one call, for almost nothing. A 2080 Ti takes 57 ns and 590 ns prepared, 61 ns and
-600 ns from scratch: its double units are few ( 13 ns and 270 ns in float ).
+On the 128 cores and a uniform cloud of 1e6 diracs, a 2D diagram costs 112 ns per dirac from scratch and 26 ns prepared;
+a 3D one 319 ns and 112 ns. From scratch, the tree is about two thirds of the 2D time on 128 cores: it gains only 5× over
+one thread. An H100 brings a prepared diagram down to 7 ns in 2D and 97 ns in 3D, and one from scratch to 8 ns and
+99 ns: the card builds its tree in one call, for almost nothing. A 2080 Ti takes 57 ns and 600 ns prepared, 61 ns and
+610 ns from scratch: its double units are few ( 12 ns and 270 ns in float ).
 In float, the cell measures match the double kernel to a median relative error of about 1e-14 in 2D: the `mixed` mode
 then finishes the solve in double.
 
 ### Scaling with the threads
 
-A diagram is cut cell by cell, with no shared state. In 3D a prepared diagram gains 85× on 128 cores ( 105× in cycles ).
-In 2D the cells are cheap and the memory bandwidth limits the gain to 39× on 128 cores ( 53× in cycles ): the walk got
-faster on one thread, not on 128. On the
-clustered 2D clouds the cells are uneven and the gain is lower ( 12× to 25× ). CGAL's 2D triangulation is sequential. Its
-3D one runs in parallel ( TBB ) and gains 9× up to 64 threads, then slows down once the threads span both sockets: at
-128 threads it is twice as slow as on one thread. On the clustered 3D clouds it stops gaining past 16 threads and then
-does the same. geogram builds the cells in parallel, but its triangulation is sequential in 2D and gains about 3× in 3D,
-and it is most of the cost.
+A diagram is cut cell by cell, with no shared state. In 3D a prepared diagram gains 83× on 128 cores ( 100× in cycles ),
+the clustered 3D clouds 34× and 53×. In 2D the cells are cheap and the memory bandwidth limits the gain to 43× on 128 cores
+( 84× in cycles: the clock drops to 1.5 GHz ), and it stops gaining past 96 threads. On the clustered 2D clouds the cells are
+uneven and the gain is lower ( 12× to 24× ). CGAL's 2D triangulation is sequential. Its
+3D one runs in parallel ( TBB ) and gains 10× up to 32 threads, then slows down: 6× at 64 threads, and once the threads
+span both sockets it collapses: at 128 threads it is 1.6 times as slow as on one thread. On the clustered 3D clouds it stops
+gaining past 16 threads ( 5× ) and then does the same, 7 times as slow as on one thread at 128. geogram builds the cells in
+parallel, but its triangulation is sequential in 2D and gains about 2× in 3D, and it is most of the cost: in all, geogram
+gains at most 3.5× in 3D ( at 64 threads ) and 2× in 2D.
 
 ### Scaling with the number of diracs
 
@@ -43,8 +44,8 @@ in `n`.
 <BenchChart chart="n_diagram" />
 
 On a card, a diagram of less than about 1e5 diracs does not fill the SMs, and below 1e4 the launches set its cost. Up
-there, an H100 computes a prepared 2D diagram in 5 ns per dirac at 1e7 ( float ), and a 3D one in 72 ns; a 2080 Ti in
-16 ns and 310 ns. From scratch, the tree adds 1 to 4 ns per dirac.
+there, an H100 computes a prepared 2D diagram in 5 ns per dirac at 1e7 ( float ), and a 3D one in 79 ns; a 2080 Ti in
+15 ns and 310 ns. From scratch, the tree adds 1 to 8 ns per dirac.
 
 ## Diracs on a regular grid
 
@@ -64,23 +65,23 @@ largest weight. sdot, CGAL and geogram get the same seeds as a cloud.
 
 <BenchChart chart="grid_diagram" />
 
-On one thread, at 1024 x 1024, the dedicated geometry costs 125 ns per dirac with the Voronoi weights, 159 ns with the sines
-and 226 ns with the sharp ones, the areas and the weights of the hessian included: 6 to 19 times less than sdot on the cloud
-( 760, 1 460 and 4 230 ns ), 5 to 12 times less than CGAL ( 1 090 to 1 450 ns ). The former dedicated path is faster on the
-easy weights ( 76 ns, no zones to check ), but on the sharp ones its radius of security follows the largest weight: 16.6 µs
-per dirac at 1024 x 1024, and it grows with `N`. geogram's measures are wrong on these grids: its triangulation of the lifted
+On one thread, at 1024 x 1024, the dedicated geometry costs 27 ns per dirac with the Voronoi weights, 65 ns with the sines
+and 118 ns with the sharp ones, the areas and the weights of the hessian included: 23 to 36 times less than sdot on the cloud
+( 780, 1 500 and 4 270 ns ), 9 to 54 times less than CGAL ( 1 080 to 1 460 ns ). The former dedicated path is slower even on
+the easy weights ( 86 ns ), and on the sharp ones its radius of security follows the largest weight: 18 µs per dirac at
+1024 x 1024, and it grows with `N`. geogram's measures are wrong on these grids: its triangulation of the lifted
 seeds leaves cells empty where four seeds are cocircular, and the measures sum to between 0.12 and 0.86 of the box on most
 runs; its times are shown, not its results.
 
-On an H100 the dedicated geometry takes 0.2 to 0.8 ns per dirac on the easy weights and 25 ns on the sharp ones ( the
-former path: 390 ns ), the wall time of the call; sdot's cloud path, kernel time, 3 to 9 ns. On the 2080 Ti the cloud path
-takes 35 to 89 ns in double.
+On an H100 the dedicated geometry takes 0.28 to 0.5 ns per dirac on the easy weights and 1.4 ns on the sharp ones ( the
+former path: 390 ns ), the wall time of the call; sdot's cloud path, kernel time, 4 to 10 ns. On the 2080 Ti the cloud path
+takes 36 to 90 ns in double.
 
 <BenchChart chart="grid_diagram_threads" />
 
-The dedicated geometry gains 20× up to 32 threads with the Voronoi weights ( 6.4 ns per dirac ), 17× with the sines and 9×
-with the sharp ones ( 26 ns on 128 threads ): one pass over the cells, little memory traffic. sdot's walk on the cloud,
-prepared, gains 43 to 85× on the 128 cores and stays behind ( 18, 19 and 50 ns ). geogram gains at most 1.5×; CGAL's 2D
+The dedicated geometry gains 7× up to 32 threads with the Voronoi weights ( 3.8 ns per dirac ), 14× with the sines and 8×
+with the sharp ones ( 14 ns ), then slows down past 64 threads ( 6.5 to 22 ns on 128 ). sdot's walk on the cloud,
+prepared, gains 38 to 87× on the 128 cores and stays behind ( 20, 21 and 49 ns ). geogram gains at most 1.7×; CGAL's 2D
 triangulation is sequential.
 
 ## Exact connectivity
@@ -107,14 +108,14 @@ canonical cells take different diagonals ( the repair does not depend on such a 
 
 <BenchChart chart="dual" />
 
-A triangulation is what CGAL and geogram are made for, and on one thread they stay ahead, in 3D especially: the
-certification costs about a cell's worth on top of the cell itself. On the 128 cores sdot takes 166 ns per seed in 2D and
-448 ns in 3D. On a grid, where every cell is cut canonically, it is ten times slower.
+A triangulation is what CGAL and geogram are made for, and on one thread CGAL stays ahead, and geogram in 3D: the
+certification costs about a cell's worth on top of the cell itself. On the 128 cores sdot takes 154 ns per seed in 2D and
+538 ns in 3D. On a grid, where every cell is cut canonically, it is ten times slower.
 
 ### Scaling with the threads
 
-3D gains 44× on 128 cores ( 58× in cycles ), the clustered 3D clouds 26× and 45×. A uniform 2D cloud gains 9× and stops
-there from 32 threads on: a 2D cell is too little work for its memory traffic. The clustered 2D clouds gain 4× and 8×.
+3D gains 37× on 128 cores ( 46× in cycles ), the clustered 3D clouds 26× and 43×. A uniform 2D cloud gains 9× and stops
+there from 32 threads on: a 2D cell is too little work for its memory traffic. The clustered 2D clouds gain 4× and 9×.
 CGAL's 2D triangulation is sequential: its time on one thread is drawn flat ( dashed ) over the threads.
 
 ## The tables

@@ -163,9 +163,15 @@ SDOT_OT1D_HD Sums1d transport_1d_lin_const( SrcStream &&src, DstStream &&dst, On
             }
         }
 
+        // each turn ends one of the two pieces EXPLICITLY ( see the generic version )
         sd += take; dd += take; us = u1;
         if ( src_done )
             next_src();
+        else {
+            has_dst = dst.next( pd ); dd = 0;
+            if ( has_dst )
+                load_dst();
+        }
     }
     return S;
 }
@@ -248,9 +254,15 @@ SDOT_OT1D_HD auto transport_1d( SrcStream &&src, DstStream &&dst, OnEvent &&on_e
             S.cost += double( c_ ); S.P0 += double( p0_ ); S.P1 += double( p1_ ); S.P2 += double( p2_ ); S.phi += double( f_ );
         }
 
+        // each turn ends one of the two pieces EXPLICITLY, the source when it is used up, else the target ( `take` was all
+        // that remained of it ): left to `md - dd > 0`, a target piece whose mass is evaluated again with another rounding
+        // ( an FMA contracted differently ) keeps a residual below one ulp of `dd`, `dd += take` stops moving, and the loop
+        // spins in place -- measured on the card, thousands of turns per chunk in the tails of the images
         sd += take; dd += take;
         if ( src_done ) {
             has_src = src.next( ps ); sd = 0; fired = false;
+        } else {
+            has_dst = dst.next( pd ); dd = 0;
         }
     }
     return S;

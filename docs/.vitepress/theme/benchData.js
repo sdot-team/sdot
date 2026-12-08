@@ -11,7 +11,8 @@ export const kindOf = ( mach, run ) => run.kind ?? mach.envs?.[ run.env ]?.kind 
 // the kinds an environment ran, each with what it ran on
 const kindsOf = e => e.kinds ?? { [ e.kind ?? 'cpu' ]: { hw: e.hw } }
 // what `mach` ran its runs of `kind` on, and when
-export const envOf = ( mach, kind ) => Object.values( mach.envs ?? {} ).find( e => kindsOf( e )[ kind ] )
+export const envOf = ( mach, kind ) => Object.values( mach.envs ?? {} ).filter( e => kindsOf( e )[ kind ] )
+                                          .sort( ( a, b ) => ( b.stamp ?? '' ).localeCompare( a.stamp ?? '' ) )[ 0 ]   // the latest
 export const hwOf = ( mach, kind ) => kindsOf( envOf( mach, kind ) ?? {} )[ kind ]?.hw ?? {}
 
 // the names on the page: the processor or the card, without the vendor's marks
@@ -44,5 +45,11 @@ export function findAll( mach, kind, row, m ) {
   if ( over === null || !mach ) return []
   const all = { ...row.m, ...( over ?? {} ), ...m }
   return mach.rows.filter( r => r.status === 'PASS' && kindOf( mach, r ) === kind && matches( mach, r, all ) )
+                  .map( ( r, i ) => [ r, stampOf( mach, r ), i ] )
+                  .sort( ( a, b ) => a[ 1 ] < b[ 1 ] ? 1 : a[ 1 ] > b[ 1 ] ? -1 : a[ 2 ] - b[ 2 ] )
+                  .map( a => a[ 0 ] )
 }
+// when a run was made: the batch that last ran its job in its environment ( `page.py`'s stamps ). Several environments of a
+// machine may have run the same row ( `n14-numpy` then `n14-jax` ): the most recent comes first
+const stampOf = ( mach, run ) => { const e = mach.envs?.[ run.env ] ?? {}; return e.stamps?.[ run.job ] ?? e.stamp ?? '' }
 export const find = ( mach, kind, row, m ) => findAll( mach, kind, row, m )[ 0 ]

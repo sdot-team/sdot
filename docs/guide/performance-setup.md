@@ -4,27 +4,26 @@ In short, on a 128-core CPU node and on two GPUs ( a GeForce RTX 2080 Ti and an 
 
 | | CPU | H100 | 2080 Ti |
 |---|---|---|---|
-| OT solve, 1e5 diracs, 2D | 0.54 s | 67 ms | 0.11 s |
-| OT solve, 1e5 diracs, 3D | 0.77 s | 0.11 s | 0.36 s |
-| OT solve, 1e7 diracs, 2D | 205 s | 2.4 s | does not fit |
-| OT solve, 1e7 diracs, 3D | 97 s | 16 s | does not fit |
-| OT solve, 2048 × 2048 diracs on a grid, to an image | 1.6 s | 0.084 s | 0.35 s |
-| one power diagram, 1e6 diracs, 2D / 3D, per dirac | 29 / 108 ns | 6 / 90 ns | 57 / 590 ns |
-| one power diagram, 1024 × 1024 diracs on a grid ( sines weights ), per dirac | 10 ns | 0.8 ns | 39 ns ( as a cloud ) |
+| OT solve, 1e5 diracs, 2D | 0.34 s | 60 ms | 95 ms |
+| OT solve, 1e5 diracs, 3D | 0.74 s | 0.13 s | 0.39 s |
+| OT solve, 1e7 diracs, 2D | 60 s | 2.4 s | does not fit |
+| OT solve, 1e7 diracs, 3D | 39 s | 16 s | does not fit |
+| OT solve, 2048 × 2048 diracs on a grid, to an image | 1.6 s | 0.10 s | 0.45 s |
+| one power diagram, 1e6 diracs, 2D / 3D, per dirac | 26 / 112 ns | 7 / 97 ns | 57 / 600 ns |
+| one power diagram, 1024 × 1024 diracs on a grid ( sines weights ), per dirac | 8.2 ns | 0.5 ns | 3.6 ns |
 
-Solves start cold and stop at `max |mass - target| / target <= 1e-6`. The CPU column takes its best thread count ( 64
-for the 1e5 solves, 128 otherwise ). The diagrams are prepared ones, in double ( see [Power Diagrams](./performance-diagram) ).
+Solves start cold and stop at `max |mass - target| / target <= 1e-6`. The CPU column is on all 128 cores. The diagrams are prepared ones, in double ( see [Power Diagrams](./performance-diagram) ).
 
-* **Against geogram** ( the same Newton problem, the same cores ): 1e7 diracs in 3D take 1674 s with geogram, 97 s with
+* **Against geogram** ( the same Newton problem, the same cores ): 1e7 diracs in 3D take 1674 s with geogram, 39 s with
   sdot. On clustered clouds geogram stalls before the tolerance; sdot does not.
-* **Against CGAL**: its 2D triangulation is sequential, and its 3D one stops gaining past 64 threads. A 3D sdot diagram
-  gains 85× on 128 cores.
+* **Against CGAL**: its 2D triangulation is sequential, and its 3D one stops gaining past 32 threads. A 3D sdot diagram
+  gains 83× on 128 cores.
 * **Linear in `n`**: the number of Newton iterations barely depends on `n`, each one costs a diagram and a linear solve,
   both close to linear.
 * **Up to 6D**: the solver does not mind the dimension, the cells do. 4D is comfortable up to a few 10⁵ diracs, 6D up to
   about 10⁴.
-* **Special structures**: diracs on a regular grid have a solver of their own, a fixed stencil instead of a tree, 9 to 14
-  times faster than the same diracs as a cloud on the CPU, 12 to 26 times on an H100 ( [Semi-discrete OT](./performance#diracs-on-a-regular-grid) ); 1D plans
+* **Special structures**: diracs on a regular grid have a solver of their own, a fixed stencil instead of a tree, 2.5 to 5.5
+  times faster than the same diracs as a cloud on the CPU, 7 to 12 times on an H100 ( [Semi-discrete OT](./performance#diracs-on-a-regular-grid) ); 1D plans
   need no Newton loop at all ( [1D Transport](./performance-1d) ).
 
 The benchmarks are on three pages:

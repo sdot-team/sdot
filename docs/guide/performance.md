@@ -22,9 +22,8 @@ Here it gets the same clouds, the same box, the same stopping criterion and the 
 
 <BenchChart chart="ot_geogram" />
 
-On all the cores, sdot solves 1e5 uniform diracs in 0.85 s in 2D and 0.98 s in 3D; its best times are on one socket, 64
-threads: 0.54 s and 0.77 s ( see below ). On the clustered 2D cloud, geogram does not reach the tolerance ( see below ). An H100 solves the 2D case in 67 ms, a
-2080 Ti in 0.11 s; the 3D case in 0.11 s and 0.36 s. The image and gaussian targets of the [tables](#newton) include a width continuation ( 16 to 22
+On all the cores, sdot solves 1e5 uniform diracs in 0.34 s in 2D and 0.74 s in 3D. On the clustered 2D cloud, geogram does not reach the tolerance ( see below ). An H100 solves the 2D case in 60 ms, a
+2080 Ti in 95 ms; the 3D case in 0.13 s and 0.39 s. The image and gaussian targets of the [tables](#newton) include a width continuation ( 16 to 22
 smoothing stages ), which explains why they cost more than the Lebesgue cases.
 
 How geogram was run:
@@ -36,8 +35,8 @@ How geogram was run:
   iterations. It reaches the cap at every step: in 2D the linear solves take most of the time, in 3D the diagrams do.
   A tighter tolerance does not change the time or the number of steps.
 * The box is integrated as a mesh of simplices. Its cells match sdot's to 1e-10.
-* On the 2D clustered cloud, geogram's step control stalls: it reaches the tolerance in 2 runs of 9 ( one per thread
-  count ), and after 100 steps the residual of the others is between 4e-6 and 5e-3.
+* On the 2D clustered cloud, geogram's step control stalls: it reaches the tolerance in none of 9 runs ( one per thread
+  count ): after 100 steps the residual is between 8e-6 and 1e-3.
   Lévy's multilevel scheme, run with a Newton solver, stops after the first level: interpolating the weights to the next
   level leaves cells empty, and exploragram's Newton stops on an empty cell. The `equal` clouds have coincident seeds,
   which geogram does not merge.
@@ -45,24 +44,25 @@ How geogram was run:
 ## Scaling with the threads
 
 A Newton solve alternates diagrams and linear solves. In 3D the diagrams take most of the time on one thread, and the
-solve gains 15× on 64 threads ( 25× on the clustered cloud ); what is left is in the linear solves and the tree. In 2D the
+solve gains 11× on 128 threads ( 16× on the clustered cloud ); it is fastest on 64 threads ( 14× and 18× ), and slows down
+past 64, across the two sockets. What is left is in the linear solves and the tree. In 2D the
 cells are cheap and the linear solves take a larger share: on several threads they go through a multigrid, which is
-limited by the memory bandwidth, and the solve gains about 6× ( on one thread, a sparse Cholesky is used instead ). Past
-64 threads the second socket adds memory traffic between the sockets and the solve gets slower again; on this node the
-time of the linear solves also varies by about 2× from one run to the next, whatever the number of threads. geogram gains
-about 2.4× in 3D and nothing in 2D.
+limited by the memory bandwidth, and the solve gains about 5× ( 5.6× at 32 and 64 threads, 4.8× on 128; 9× at 64 threads
+on the clustered cloud ); on one thread, a sparse Cholesky is used instead. On
+this node the time of the linear solves also varies by about 2× from one run to the next, whatever the number of threads.
+geogram gains at most 2.5× in 3D, at 64 threads ( 1.6× to 1.7× on 128 ), and nothing in 2D.
 
 ## Scaling with the number of diracs
 
 <BenchChart chart="n_newton" />
 
 The number of Newton iterations barely depends on `n`. The total cost therefore follows the cost of one diagram plus one
-linear solve, which are both close to linear in `n`. On the CPU, 1e7 diracs take 205 s in 2D and 97 s in 3D on 128 cores;
-in 2D the linear solves are two thirds of it ( a uniform cloud of 1e7 seeds has close pairs, solved as groups,
+linear solve, which are both close to linear in `n`. On the CPU, 1e7 diracs take 60 s in 2D and 39 s in 3D on 128 cores;
+in 2D the diagrams and the linear solves are only 8 s of it ( a uniform cloud of 1e7 seeds has close pairs, solved as groups,
 `Iterative( duplicates = "split" )` ). A solve of 1e7 diracs takes 2.4 s in 2D and 16 s in 3D on an H100 ( an eager
 call, timed by its kernels: its wall time also counts python's loop ). It does not fit on a 2080 Ti ( 11 GB ).
 
-geogram solves 1e7 diracs in 3D in 1674 s ( 6 steps ). In 2D its number of steps grows with `n` ( 7 at 1e5, 26 at 1e6 ),
+geogram solves 1e7 diracs in 3D in 1674 s ( 6 steps ). In 2D its number of steps grows with `n` ( 6 at 1e5, 24 at 1e6 ),
 as its conjugate gradient stops at the cap before solving the system; the 1e7 solve was stopped after 5 hours without
 having converged, so the chart has no point there.
 
@@ -77,8 +77,8 @@ about 900 bytes per dirac in 2D and 1300 in 3D at 1e6. A solve that does not fit
 Newton is not affected by the dimension: the iteration count and the cost of the linear solves stay the same up to 6D
 ( the [table](#dimension) ). The whole cost is in the cells. A Laguerre cell of a uniform cloud has a number of vertices
 that grows very fast with `d` ( about 6 in 2D, 25 in 3D, 120 in 4D, 670 in 5D, 3300 in 6D ), and the cell is cut, measured
-and triangulated vertex by vertex. At 1e4 diracs, a diagram costs about 6 times more in 3D than in 2D, then each added
-dimension multiplies it by 12 ( 4D ), 25 ( 5D ) and 45 ( 6D ).
+and triangulated vertex by vertex. At 1e4 diracs, a diagram costs about 3 times more in 3D than in 2D, then each added
+dimension multiplies it by 14 ( 4D ), 22 ( 5D ) and 45 ( 6D ).
 
 In practice, 4D is comfortable up to a few 10⁵ diracs and 5D up to about 10⁵. 6D is limited to about 10⁴ diracs.
 Beyond that, the cost comes from the geometry of the cells, not from the solver.
@@ -96,17 +96,17 @@ One problem, at every size: `N x N` diracs of equal masses on the unit square, a
 
 <BenchChart chart="grid" />
 
-The gap grows with `N`. On the CPU: 4× at 512 x 512, 9× at 1024 x 1024, 14× at 4096 x 4096 ( 4.0 s against 55 s on the
-128 cores ). On the H100: 6× at 512 x 512, 26× at 2048 x 2048 ( 0.084 s against 2.1 s ); on the 2080 Ti ( measured with the
-former certificates ), 12× at 2048 x 2048 ( 0.35 s against 4.0 s ). Past a million diracs, a dirac costs the dedicated solver
-240 to 510 ns on the CPU and 20 to 40 ns on the H100; the generic one more than 4 µs on the CPU, 0.5 to 1 µs on the cards.
-Below 256 x 256, fixed costs dominate ( 0.03 to 0.1 s ). The dedicated solver's diagrams are those of
+The gap grows with `N`. On the CPU: 2.3× at 512 x 512, 2.5× at 1024 x 1024, 5.5× at 4096 x 4096 ( 3.7 s against 20 s on the
+128 cores ). On the H100: 4× at 512 x 512, 12× at 2048 x 2048 ( 0.10 s against 1.2 s ); on the 2080 Ti, 7× at 2048 x 2048
+( 0.45 s against 3.0 s ). Past a million diracs, a dirac costs the dedicated solver
+220 to 550 ns on the CPU and 24 to 40 ns on the H100; the generic one 1.2 to 1.4 µs on the CPU, 0.3 to 0.7 µs on the cards.
+Below 256 x 256, fixed costs dominate ( 0.02 to 0.06 s ). The dedicated solver's diagrams are those of
 [Power Diagrams](./performance-diagram#diracs-on-a-regular-grid): exact whatever the weights, by zones.
 
 <BenchChart chart="grid_threads" />
 
-At 1024 x 1024, the dedicated solver gains 16× up to 32 threads ( 7.7 s to 0.49 s ), then stays near 0.5 s; the generic
-one gains 8× ( 27 s to 3.3 s ). The H100 solves it in 0.042 s. On this node the times past 64 threads vary by up to 2× from
+At 1024 x 1024, the dedicated solver gains 14× up to 32 threads ( 7.8 s to 0.55 s ), then stays near 0.6 s; the generic
+one gains 14× ( 19 s to 1.4 s ). The H100 solves it in 0.042 s. On this node the times past 64 threads vary by up to 2× from
 one run to the next ( the linear solves, see above ).
 
 The dedicated solver computes in doubles, on the CPU and on the card. The generic one computes in doubles on the CPU, and

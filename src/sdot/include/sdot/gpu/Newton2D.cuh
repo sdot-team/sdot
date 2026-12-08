@@ -1554,11 +1554,14 @@ void solve( const CudaQueue &queue, const auto &pd, const auto &nu_in, const aut
     auto upload_clusters = [&]() -> bool {
         const SI nc = agg.nb_clusters(), nm = agg.nb_aggregated();
         if ( std::max( nc + 1, nm ) > cl_cap ) {
-            cl_cap = 2 * std::max( nc + 1, nm ) + 64;
-            cl_beg_dev = static_cast<SI *>( take( allocator, SI( sizeof( SI ) ) * cl_cap ) );
-            cl_mem_dev = static_cast<SI *>( take( allocator, SI( sizeof( SI ) ) * cl_cap ) );
-            if ( ! cl_beg_dev || ! cl_mem_dev )
+            const SI cap = 2 * std::max( nc + 1, nm ) + 64;
+            cl_beg_dev = static_cast<SI *>( take( allocator, SI( sizeof( SI ) ) * cap ) );
+            cl_mem_dev = static_cast<SI *>( take( allocator, SI( sizeof( SI ) ) * cap ) );
+            if ( ! cl_beg_dev || ! cl_mem_dev ) {        // ( no capacity kept for a null block: a later upload must not copy to it )
+                cl_cap = 0;
                 return false;
+            }
+            cl_cap = cap;
         }
         cuda_check( cudaMemcpyAsync( cl_beg_dev, agg.cl_begin.data(), sizeof( SI ) * ( nc + 1 ), cudaMemcpyHostToDevice, queue.stream ), "copy of the clusters" );
         cuda_check( cudaMemcpyAsync( cl_mem_dev, agg.cl_members.data(), sizeof( SI ) * nm, cudaMemcpyHostToDevice, queue.stream ), "copy of the clusters" );
@@ -2481,6 +2484,11 @@ void solve( const CudaQueue &queue, const auto &pd, const auto &nu_in, const aut
             lin.row_scale = linf.row_scale = scaled ? row_sc : nullptr;
             bool solved = lin_solve( b, d );
             lin.row_scale = linf.row_scale = nullptr;
+            if ( ! solved && pool_refused( allocator ) ) {   // ( the pool said no: the call fails, no fallback to run for nothing )
+                stop_all = failed = true;
+                st_status = sp::S_FAILURE;
+                break;
+            }
             if ( ! solved && lin_kind != LIN_HOST ) {
                 // THE FALLBACK: the card's solver has limits that a pathological laplacian can pass ( a row of thousands of
                 // entries: a seed facing a long line of seeds ). The CPU solver of `Linear.cpp` takes it, on a copy of the

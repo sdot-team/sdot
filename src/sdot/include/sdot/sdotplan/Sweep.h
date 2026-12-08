@@ -449,8 +449,14 @@ struct Sweep {
             queue.run_threads( nt, [&]( int t ) {
                 SI b, e;
                 thread_range( nb_nodes, t, nt, b, e );
-                for ( SI m = b; m < e; ++m )
-                    bsp_refresh_majorant( pd.sorted_cloud(), pd.tree.node_begin( m ), pd.tree.node_end( m ), pd.tree.node_wa( m ), pd.tree.node_wb( m ) );
+                for ( SI m = b; m < e; ++m ) {
+                    // ( and the quadratic majorant, `AaBsp.node_wc`, when the tree came with one: `AaBsp.quad_majorant_policy` )
+                    if constexpr ( requires { PD::has_quad; } && PD::has_quad )
+                        bsp_refresh_majorant_quad( pd.sorted_cloud(), pd.tree.node_begin( m ), pd.tree.node_end( m ), pd.tree.node_box( m ),
+                                                   pd.tree.node_wa( m ), pd.tree.node_wb( m ), pd.tree.node_wc( m ), pd.tree.node_wq( m ) );
+                    else
+                        bsp_refresh_majorant( pd.sorted_cloud(), pd.tree.node_begin( m ), pd.tree.node_end( m ), pd.tree.node_wa( m ), pd.tree.node_wb( m ) );
+                }
             } );
         } else if constexpr ( requires { pd.node_majorant( SI( 0 ), pd.node_wa( SI( 0 ) ), pd.node_wb( SI( 0 ) ) ); } ) {
             const SI nb_nodes = pd.nb_nodes();

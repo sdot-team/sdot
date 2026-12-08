@@ -174,6 +174,8 @@ if p := bench( "newton",
         OtProblem( SumOfDiracs( pos[ :m ] ), target() ).solve( settings( m, 3 ) )
     except OtNotConverged:
         pass  # three iterations are not meant to converge: only the compilation matters
+    from sdot import AaBsp
+    benchlib.block_until_ready( getattr( AaBsp( pos[ :m ] ).seed_indices, "raw", None ) )   # the solve may not build this tree: its first call loads it
 
     import loom
     on_card = bool( getattr( loom.resolved_device(), "is_cuda_gpu", False ) )

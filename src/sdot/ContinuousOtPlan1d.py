@@ -68,8 +68,11 @@ class ContinuousOtPlan1d( Aggregate ):
         self._image_source = hasattr( src_dist, "cell_cum_mass" )     # an `Image` ( or its public view )
         if self._image_source and ( with_barycenters or with_potentials or with_gradient or method != "exact" ):
             raise NotImplementedError( "ContinuousOtPlan1d between two images: the cost only ( `sdot::image_ot_1d` )" )
-        src_dist = src_dist.normalized_version( nb_dims = 1 )
-        dst_dist = dst_dist.normalized_version( nb_dims = 1 )
+        if not self._image_source:
+            # ( two images: `image_ot_1d` divides by their masses itself; the scaled copy would cost a whole image each,
+            #   2 GB for 256 views of 1e6 pixels on a card )
+            src_dist = src_dist.normalized_version( nb_dims = 1 )
+            dst_dist = dst_dist.normalized_version( nb_dims = 1 )
         self.__base_init__(
             nb_diracs = src_dist.nb_pieces if self._image_source else src_dist.nb_diracs.value,
             nb_dims = 1,

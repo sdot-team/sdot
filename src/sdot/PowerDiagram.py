@@ -229,9 +229,11 @@ class PowerDiagram( Aggregate, Displayable ):
         at the last `measures` and proposes them first to the next one ( `ProviderBsp`, `MEMO` ) --
         which spares the transient cuts, a quarter to a third of the diagram in 3D, and remains
         exact whatever weights have moved in the meantime. `memory` is the capacity per
-        seed ( 0 by default in 2D and 3D: with the rings certificate it saves 1 to 10 % of the 3D diagrams for ~6 % more peak RAM,
-        not worth it; 32 in dimension 4 and above ); a seed that has more neighbors than that simply has
-        no memory. `0` to turn it off.
+        seed: 0 by default in 2D ( it yields nothing measurable there ), 32 in 3D and above. In 3D it costs 4 x 32 + 4 = 132 bytes
+        per seed ( 132 MB at 1e6 ) and makes the next `measures` 40 % faster ( 1e6 uniform seeds, one thread: 15.5 -> 9.3 µs per
+        seed ); the first call does not gain. The `SdotPlanNd` solver passes 0 in 2D and 3D unless `Tuning( memory = ... )` says
+        otherwise: with the rings certificate it saves 1 to 10 % of its 3D diagrams for ~6 % more peak RAM. A seed that has more
+        neighbors than that simply has no memory. `0` to turn it off.
 
         `groups`: seeds that SHARE ONE CELL and split it among themselves ( `groups.py` ) -- what makes exact duplicates, and
         seeds closer than the doubles can separate, well posed. A TREE OF AGGREGATES: a `Groups`, nested index lists ( `[ [ 0, 1 ],
@@ -636,7 +638,7 @@ class PowerDiagram( Aggregate, Displayable ):
 
     def _default_memory( self, d ):
         """the neighbour memories per seed when `memory` is not given ( see `__init__` )"""
-        return 0 if d <= 3 else 32     # 3D: 0 since 2026-12-01 ( rings on: -250 MB at 1e6, at most +6 % of a solve; Hugo )
+        return 0 if d <= 2 else 32     # ( the solver passes its own: 0 in 3D, `SdotPlanNd`; Hugo, 2026-12-01 and 2026-12-08 )
 
     @property
     def dim_count( self ):
@@ -671,9 +673,14 @@ class PowerDiagram( Aggregate, Displayable ):
                 return not getattr( ca, "runtime_strides", False ) and ca.layout.is_identity
             tree = m[ "tree" ].attributes
             contig = all( dense( c ) for c in ( positions, m.get( "sorted_weights" ), tree[ "node_begin" ], tree[ "node_end" ],
-                                                tree[ "node_box" ], tree.get( "node_wa" ), tree.get( "node_wb" ) ) )
+                                                tree[ "node_box" ], tree.get( "node_wa" ), tree.get( "node_wb" ), tree.get( "node_wc" ), tree.get( "node_wq" ) ) )
+            # the quadratic majorant ( `AaBsp.node_wc / node_wq`, `AaBsp.quad_majorant_policy` ): `PowerDiagram_Bsp::has_quad`, the same test
+            def tbound( name ):
+                ca = tree.get( name )
+                return ca is not None and getattr( ca, "io_category", None ) is not None and ca.io_category.is_bound
+            quad = int( weights and tbound( "node_wc" ) and tbound( "node_wq" ) )
             seeds = ( f"BspSeeds<{ tr },{ ti },{ self.dim_count },bool( { weights } ),bool( { int( bound( 'memo_counts' ) ) } ),"
-                      f"bool( { int( contig ) } )>" )
+                      f"bool( { int( contig ) } ),bool( { quad } )>" )
         else:
             seeds = f"PlainSeeds<{ tr },{ self.dim_count },bool( { weights } )>"
         return [ _engine_unit( self.dim_count, seeds ) ]

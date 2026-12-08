@@ -13,7 +13,9 @@ THE MEASURES. An image is affine pixels ( `Image( degree = 1 )` ) sampling a sum
 The inputs are in `--dtype` ( float64 by default ), placed where the computation runs before the clock
 starts ( the arrays of the framework, on the card with `--device=default` ); what is timed ends with the costs on the
 host. After a warm-up ( the compilation ), the smallest wall time of `reps`. `error`: the median over the items of the
-relative difference of the W2 with sdot's in double ( computed apart, not timed ).
+relative difference of the W2 with a reference computed apart, in numpy and in double, by an independent code: the
+quantile functions of both sides, merged, integrated by 8 Gauss-Legendre points per merged piece ( `reference_w2`, kept by
+`errand.memo`: computed once per problem, on any machine ).
 
 `--method`:
   sdot  `SdotPlan1d` ( diracs: `SumOfDiracs` batched ) or `ContinuousOtPlan1d` ( images ): W2^2, exact up to the rounding
@@ -24,6 +26,7 @@ relative difference of the W2 with sdot's in double ( computed apart, not timed 
 """
 
 import numpy
+import errand
 from errand import Param, bench, require
 
 import benchlib
@@ -57,6 +60,57 @@ def discretized( c, lo, hi, m ):
     w = numpy.maximum( numpy.diff( cum[ :, j ] + u * ( a + s * u / 2 ), axis = 1 ), 0 )
     return ( e[ :-1 ] + e[ 1: ] ) / 2, ( w / w.sum( axis = 1, keepdims = True ) ).T
 
+def source_diracs( V, n, seed ):
+    return numpy.random.default_rng( seed ).uniform( -1, 1, ( V, n, 1 ) )
+
+
+def quantile_pieces( c, lo, hi ):
+    """the quantile function of the affine images `c` ( `[ batch, pixels, 2 ]` on [ lo, hi ] ), normalized: the cumulated
+    masses at the pixel edges `[ batch, pixels + 1 ]` and `q( v, j, t )`, the point of pixel j of item v at mass t"""
+    V, P, _ = c.shape
+    h = ( hi - lo ) / P
+    cum = numpy.concatenate( [ numpy.zeros( ( V, 1 ) ), numpy.cumsum( h * c.sum( axis = 2 ) / 2, axis = 1 ) ], axis = 1 )
+    tot = cum[ :, -1: ].copy()
+    cum /= tot
+    def q( v, j, t ):
+        a, s = c[ v, j, 0 ] / tot[ v, 0 ], ( c[ v, j, 1 ] - c[ v, j, 0 ] ) / ( h * tot[ v, 0 ] )
+        r = numpy.maximum( t - cum[ v, j ], 0 )
+        u = 2 * r / ( a + numpy.sqrt( numpy.maximum( a * a + 2 * s * r, 0 ) ) )      # a u + s u^2 / 2 = r, without cancellation
+        return lo + h * j + numpy.clip( u, 0, h )
+    return cum, q
+
+
+@errand.memo( version = 1 )
+def reference_w2( problem, n, batch, pixels, seed ):
+    """W2^2 of each item, in numpy and in double, by a code independent of sdot's: both quantile functions on the merge of
+    their breakpoints in mass, 8 Gauss-Legendre points per merged piece. `[ batch ]`"""
+    V = batch
+    shifts = 0.3 * numpy.cos( numpy.arange( V ) )
+    P = n if problem == "images" else pixels
+    tcum, tq = quantile_pieces( coeffs( S_MIN, S_MAX, P, -shifts, -0.3, 0.4 ), S_MIN, S_MAX )
+    if problem == "images":
+        scum, sq = quantile_pieces( coeffs( A_MIN, A_MAX, n, shifts, -0.4, 0.3 ), A_MIN, A_MAX )
+    else:
+        xs = numpy.sort( source_diracs( V, n, seed )[ :, :, 0 ], axis = 1 )
+        scum = numpy.broadcast_to( numpy.arange( n + 1 ) / n, ( V, n + 1 ) )
+        sq = lambda v, j, t: xs[ v, j ]
+    g, w = numpy.polynomial.legendre.leggauss( 8 )
+    out = numpy.empty( V )
+    for v in range( V ):
+        b = numpy.unique( numpy.concatenate( [ scum[ v ], tcum[ v ] ] ) )
+        b = b[ ( b >= 0 ) & ( b <= 1 ) ]
+        lo, dt = b[ :-1 ], numpy.diff( b )
+        mid = lo + dt / 2
+        js = numpy.clip( numpy.searchsorted( scum[ v ], mid, side = "right" ) - 1, 0, scum.shape[ 1 ] - 2 )
+        jt = numpy.clip( numpy.searchsorted( tcum[ v ], mid, side = "right" ) - 1, 0, tcum.shape[ 1 ] - 2 )
+        acc = numpy.zeros( lo.shape )
+        for gk, wk in zip( g, w ):
+            t = mid + dt / 2 * gk
+            acc += wk * ( sq( v, js, t ) - tq( v, jt, t ) ) ** 2
+        out[ v ] = numpy.sum( acc * dt / 2 )
+    return out
+
+
 
 if p := bench( "one_d",
                problem = Param( "diracs", choices = [ "diracs", "images" ], help = "the problem ( see above )" ),
@@ -88,9 +142,8 @@ if p := bench( "one_d",
     P = n if p.problem == "images" else p.pixels                                 # the pixels of the targets
     shifts = 0.3 * numpy.cos( numpy.arange( V ) )
     tgt = coeffs( S_MIN, S_MAX, P, -shifts, -0.3, 0.4 )                          # [ batch, P, 2 ]
-    rng = numpy.random.default_rng( p.seed )
     if p.problem == "diracs":
-        xs = rng.uniform( -1, 1, ( V, n, 1 ) )
+        xs = source_diracs( V, n, p.seed )
     else:
         src = coeffs( A_MIN, A_MAX, n, shifts, -0.4, 0.3 )
     print( "  " + benchlib.env_report() + "; " + benchlib.driver_line() )
@@ -108,7 +161,7 @@ if p := bench( "one_d",
         sync = lambda: torch.cuda.synchronize() if dev == "cuda" else None
     elif fw == "jax" or p.method == "pot" and backend == "jax":
         import jax
-        place = lambda a: jax.device_put( jax.numpy.asarray( a ) )
+        place = lambda a: jax.device_put( numpy.ascontiguousarray( a ) )     # ( straight from the host: `jnp.asarray` first put a second copy on the card )
         sync = lambda: None
     else:
         place, sync = numpy.ascontiguousarray, lambda: None
@@ -151,7 +204,7 @@ if p := bench( "one_d",
         except Exception:
             return 20e9
     budget = 0.8 * card_bytes() if p.device == "default" else os.sysconf( "SC_PAGE_SIZE" ) * os.sysconf( "SC_PHYS_PAGES" ) / 2
-    need = p.m * V * 8 * 8 if p.method == "pot" else 0
+    need = p.m * V * 8 * 16 if p.method == "pot" else 0      # ( 8 arrays was short: m = 3e5 x 256 ran out of an 11 GB card, 2026-12-07 )
     if need > budget:
         p.results.update( benchlib.hardware() )
         p.results.update( n = n, batch = V, m = p.m, skipped = "memory" )
@@ -171,7 +224,8 @@ if p := bench( "one_d",
             if best is None or wall < best[ 0 ]:
                 best = ( wall, c, k[ "ms" ] / 1e3 if k else None )
         wall, c, t_kernels = best
-        ref = sdot_runner( numpy.float64 )()                               # on W2, not W2^2, against double
+        del run                                                            # ( its inputs: on a card, a second copy would not fit )
+        ref = reference_w2( p.problem, n, V, p.pixels, p.seed )                    # on W2, not W2^2
         err = float( numpy.median( numpy.abs( numpy.sqrt( c ) - numpy.sqrt( ref ) ) / numpy.sqrt( ref ) ) )
         p.results.update( benchlib.hardware() )
         p.results.update( n = n, batch = V, pixels = P, problem = p.problem, method = p.method, m = p.m if p.method == "pot" else None, dtype = p.dtype,

@@ -1070,6 +1070,8 @@ class SdotPlanNd( Displayable ):
                           if getattr( x, "is_defined", True ) )
             self._card_mg_recycle = self._check_card_memory( int( src_dist.nb_diracs.value ), settings, jitted = traced, dim = d )
 
+        # ( the neighbour memory: 0 in 2D and 3D in the solver, where the rings certificate makes it worth ~6 % of peak RAM for 1 to
+        #   10 % of the 3D diagrams; a lone `PowerDiagram` keeps 32 in 3D, `PowerDiagram._default_memory` )
         accelerator = src_dist.grid if grid is not None else tun.accelerator
         pos_raw = None if grid is not None else getattr( src_dist.positions, "raw", src_dist.positions )
         import numpy as np
@@ -1108,7 +1110,7 @@ class SdotPlanNd( Displayable ):
         with loom.concrete_eval():
             self._pd = PowerDiagram( None if grid is not None else src_dist.positions, w_start,
                                      accelerator = accelerator, kernel_dtype = settings.kernel_dtype,
-                                     distribution = dst_dist, memory = tun.memory,
+                                     distribution = dst_dist, memory = tun.memory if tun.memory is not None else ( 0 if d <= 3 else None ),
                                      scratch_capacity = tun.scratch_capacity, periodicity = periodicity, sink_weight = self._sink, radial_func = self._radial,
                                      groups = self._solver_groups )
         pd = self._pd
@@ -1153,7 +1155,7 @@ class SdotPlanNd( Displayable ):
 
         dom = pd._domain_cell()
         dist_expr, _, dist_kwargs = pd._dist_for()
-        pd_expr, pd_kwargs, pd_produced = pd._solver_weights_call()
+        pd_expr, pd_kwargs, pd_produced = pd._solver_weights_call( quad = True )   # ( the CPU sweep redoes the quadratic majorant too )
         # MIXED ( `precision = "mixed"` ): the float kernel, then the double one from where `NewtonRules.h::MixedRule` says
         # ( `sdotplan/Solve.h::solve_mixed`, the card's rules ): the domain in both floats
         mixed = settings.precision == "mixed"
@@ -1566,7 +1568,10 @@ class SdotPlanNd( Displayable ):
                      smoothed = 1 if getattr( tun, "mg_smoothed", None ) is None else int( tun.mg_smoothed ),
                      stop = min( max( int( tun.mg_stop or 64 ), 16 ), 2048 ),
                      overflow_bytes = overflow_bytes, max_iter = int( settings.max_iter ),
-                     keep_weights = bool( settings.keep_weights ), dim = dim )
+                     keep_weights = bool( settings.keep_weights ), dim = dim,
+                     classical = bool( getattr( tun, "mg_classical", None ) ) and not ( isinstance( tun.mg_classical, ( int, float ) ) and tun.mg_classical < 0 ),
+                     watch = not ( getattr( tun, "mg_watch", None ) is False or ( isinstance( getattr( tun, "mg_watch", None ), ( int, float ) )
+                                                                                 and tun.mg_watch < 0 ) ) )
 
     def _card_image3_blur( self, dens, settings, pd ):
         """whether the card's solve of a 3D image of degree 0 may continue ( `DensityHost3D.cuh`: two blurred images of doubles ):

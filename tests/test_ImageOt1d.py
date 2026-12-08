@@ -47,3 +47,19 @@ if test( "a batch of pairs is the pairs one by one" ):
     batched = _cost( Image( values = ca, degree = 1, batch_axes = [ ax ] ), Image( values = cb, degree = 1, origin = [ 0.1 ], batch_axes = [ ax ] ) ).ravel()
     one = [ float( _cost( Image( values = ca[ v ], degree = 1 ), Image( values = cb[ v ], degree = 1, origin = [ 0.1 ] ) ) ) for v in range( V ) ]
     assert numpy.allclose( batched, one, rtol = 1e-13 ), ( batched, one )
+
+if test( "a batch larger than the card's scratch block is the pairs one by one" ):
+    # 40 views of 1e6 pixels: about 40 MB of scratch per view on a card, more than its 1 GB block ( `ImageOt1d.h` ): two blocks
+    import numpy
+    from loom.tensor import Axis, ShapeVar
+    from sdot.distributions.Image import Image
+    rng = numpy.random.default_rng( 1 )
+    V, B = 40, 1_000_000
+    x = numpy.linspace( 0, 1, B )
+    ca = 1.2 + numpy.sin( numpy.outer( rng.uniform( 2, 9, V ), x ) )
+    cb = 1.2 + numpy.cos( numpy.outer( rng.uniform( 2, 9, V ), x ) )
+    ax = Axis( ShapeVar( V ), name = "num_angle" )
+    batched = _cost( Image( values = ca, batch_axes = [ ax ] ), Image( values = cb, origin = [ 0.1 ], batch_axes = [ ax ] ) ).ravel()
+    for v in ( 0, 25, 26, V - 1 ):
+        one = float( _cost( Image( values = ca[ v ] ), Image( values = cb[ v ], origin = [ 0.1 ] ) ) )
+        assert abs( batched[ v ] - one ) <= 1e-10 * abs( one ), ( v, batched[ v ], one )

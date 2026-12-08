@@ -2008,6 +2008,28 @@ __global__ void report_count( SV sv, const unsigned long long *count, unsigned l
 /// `nb_bytes` of the call's pool, 16-byte aligned ( `nullptr` if the pool said no: the handler reports it )
 inline void *take( auto &allocator, SI nb_bytes ) {
     static const bool log = std::getenv( "SDOT_CARD_TAKES" ) && *std::getenv( "SDOT_CARD_TAKES" ) != '0';
+    // `SDOT_CARD_REFUSE_AT=k` ( a test aid, read at each take so that a process can arm it for one call ): the `k`-th take of a
+    // call ( from 0 ) is refused as the pool would refuse it -- `failed` set, so every later take is refused too -- to check
+    // that a refusal at any point of a solve ends in an error, never in a write through a null pointer
+    if constexpr ( requires { allocator.failed; allocator.taken; allocator.refused; } ) {
+        static thread_local long long nb_takes = 0;
+        if ( allocator.taken == 0 && ! allocator.failed )    // ( the first take of a call )
+            nb_takes = 0;
+        // ( `SDOT_CARD_THROW_AT=k`: the `k`-th take throws instead, as `cuda_check` does when the card itself has no memory left --
+        //   what loom's generated body turns into the call's error )
+        const long long take_index = nb_takes++;
+        const char *thr = std::getenv( "SDOT_CARD_THROW_AT" );
+        if ( thr && *thr && take_index == std::atoll( thr ) && ! allocator.failed )
+            throw std::runtime_error( "CUDA: launch (custom kernel): out of memory ( SDOT_CARD_THROW_AT )" );
+        const char *at = std::getenv( "SDOT_CARD_REFUSE_AT" );
+        if ( at && *at && take_index == std::atoll( at ) && ! allocator.failed ) {
+            allocator.failed = true;
+            allocator.refused = nb_bytes;
+            if ( log )
+                std::printf( "TAKE %lld REFUSED ( SDOT_CARD_REFUSE_AT )\n", ( long long ) nb_bytes ), std::fflush( stdout );
+            return nullptr;
+        }
+    }
     const auto t0 = std::chrono::steady_clock::now();
     auto v = allocator.template view<std::int32_t>( ( nb_bytes + 16 + 3 ) / 4 );
     auto p = reinterpret_cast<std::uintptr_t>( v.data().raw );
@@ -2024,6 +2046,15 @@ inline void *take( auto &allocator, SI nb_bytes ) {
         cuda_check( cudaDeviceSynchronize(), "poison ( sync )" );
     }
     return reinterpret_cast<void *>( ( p + 15 ) & ~std::uintptr_t( 15 ) );
+}
+
+/// whether the call's pool has refused a `take` ( loom's `Scratch::failed` ): a refusal is final for the call ( every later `take`
+/// returns `nullptr` ), so a solve that sees it stops at once rather than going on without the buffers it asked for
+inline bool pool_refused( const auto &allocator ) {
+    if constexpr ( requires { allocator.failed; } )
+        return bool( allocator.failed );
+    else
+        return false;
 }
 
 inline int blocks_for( SI n ) { return int( ( n + BLOCK - 1 ) / BLOCK ); }

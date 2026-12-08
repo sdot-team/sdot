@@ -605,6 +605,56 @@ if test( "the_plain_storage_gives_the_same_plan" ):
     assert numpy.allclose( _host( a.weights ), _host( b.weights ), atol = 1e-10 )
 
 
+if test( "the_quad_majorant_is_kept_on_grids_and_changes_nothing" ):
+    import numpy
+    from loom.testing import need
+    from sdot.AaBsp import AaBsp
+    from sdot.distributions.Image import Image
+    from sdot.OtProblem import Iterative, OtProblem
+    from sdot.PowerDiagram import PowerDiagram, box_half_spaces
+    from sdot.distributions.SumOfDiracs import SumOfDiracs
+    need( "cpu" )
+    # `AaBsp.quad_majorant_policy`: on a grid of seeds whose weights CURVE ( a transport potential ), the tree keeps its
+    # quadratic majorant; on noisy weights it may drop it. Either way the diagram is the same as with the affine one alone
+    rng = numpy.random.default_rng( 5 )
+    g = ( numpy.arange( 64 ) + 0.5 ) / 64
+    grid = numpy.stack( numpy.meshgrid( g, g, indexing = "ij" ), axis = -1 ).reshape( -1, 2 )
+    grid = grid + 1e-3 * rng.uniform( -1, 1, size = grid.shape )
+    cloud = rng.uniform( 0.0, 1.0, size = grid.shape )
+    bnd = box_half_spaces( numpy.zeros( 2 ), numpy.ones( 2 ) )
+    def measures( pos, w, quad ):
+        old = AaBsp.use_quad_majorants
+        AaBsp.use_quad_majorants = quad
+        try:
+            pd = PowerDiagram( pos, weights = w, boundaries = bnd )
+            return pd, _host( pd.measures.value ).reshape( -1 )
+        finally:
+            AaBsp.use_quad_majorants = old
+    curving = 0.4 * ( ( grid - 0.3 ) ** 2 ).sum( axis = 1 ) + 0.02 * numpy.sin( 7 * grid[ :, 0 ] )
+    pd, a = measures( grid, curving, True )
+    assert pd.tree.node_wc.is_defined, "a grid of curving weights must keep its quadratic majorant"
+    pd_off, b = measures( grid, curving, False )
+    assert not pd_off.tree.node_wc.is_defined, "use_quad_majorants = False must keep the affine majorant alone"
+    assert numpy.allclose( a, b, atol = 1e-13 ), abs( a - b ).max()
+    noisy = 1e-3 * rng.standard_normal( len( cloud ) )
+    _, a = measures( cloud, noisy, True )
+    _, b = measures( cloud, noisy, False )
+    assert numpy.allclose( a, b, atol = 1e-13 ), abs( a - b ).max()
+
+    # a solve on the grid ( the CPU sweep refits it at each set of weights, `Sweep.h::ensure_majorants` ): the same plan
+    img = Image( values = 1 + 0.5 * rng.random( ( 16, 16 ) ), origin = [ 0.0, 0.0 ], pixel_frame = [ [ 1 / 16, 0 ], [ 0, 1 / 16 ] ] )
+    plans = []
+    for quad in ( True, False ):
+        old = AaBsp.use_quad_majorants
+        AaBsp.use_quad_majorants = quad
+        try:
+            plans.append( OtProblem( SumOfDiracs( grid ), img ).solve( Iterative( max_iter = 60, tol = 1e-10 / len( grid ), weights0 = curving ) ) )
+        finally:
+            AaBsp.use_quad_majorants = old
+    assert all( p.converged for p in plans ), [ p.stats for p in plans ]
+    assert numpy.allclose( _host( plans[ 0 ].weights ), _host( plans[ 1 ].weights ), atol = 1e-10 )
+
+
 # -- the moments, and what a transport cost draws from them ---------------------------------
 
 if test( "moments_are_the_closed_forms" ):
@@ -1495,7 +1545,7 @@ if test( "the_card_density_solves_run_under_jit" ):
 def _card_scratch_model( n, it ):
     from sdot.CardMemory import card_solve_bytes
     from sdot.SdotPlanNd import SdotPlanNd
-    parts = card_solve_bytes( n, **SdotPlanNd._card_memory_kw( n, it ) )
+    parts = card_solve_bytes( n, **SdotPlanNd._card_memory_kw( n, it ), scaled_rows = False )   # ( a uniform cloud: no best iterate )
     return sum( v for k, v in parts.items() if k not in ( "tree", "outputs" ) )
 
 
@@ -1519,7 +1569,8 @@ if test( "the_card_memory_model_follows_the_solve" ):
     for name, it in ( ( "mixed", Iterative( tol = 1e-10 / n, max_iter = 30 ) ),
                       ( "fp32", Iterative( tol = 1e-10 / n, max_iter = 30, precision = "fp32" ) ),
                       ( "fp64, double levels", Iterative( tol = 1e-10 / n, max_iter = 30, precision = "fp64", tuning = Tuning( mg_precision = "double" ) ) ),
-                      ( "fp64, cg", Iterative( tol = 1e-10 / n, max_iter = 30, precision = "fp64", tuning = Tuning( linear_solver = "cg", linear_tol = 1e-8 ) ) ) ):
+                      ( "fp64, cg", Iterative( tol = 1e-10 / n, max_iter = 30, precision = "fp64", tuning = Tuning( linear_solver = "cg", linear_tol = 1e-8 ) ) ),
+                      ( "classical", Iterative( tol = 1e-10 / n, max_iter = 30, tuning = Tuning( mg_classical = True ) ) ) ):
         plan = OtProblem( SumOfDiracs( pos ), _box_target() ).solve( it )
         assert plan.converged, ( name, plan.stats )
         took, model = plan.stats[ "scratch_bytes" ], _card_scratch_model( n, it )
@@ -2544,10 +2595,11 @@ if test( "the_card_3d_memory_model_follows_the_solve" ):
     for name, it in ( ( "mixed", Iterative( tol = 1e-8 / n, max_iter = 30 ) ),
                       ( "fp64, double levels", Iterative( tol = 1e-8 / n, max_iter = 30, precision = "fp64", tuning = Tuning( mg_precision = "double" ) ) ),
                       ( "fp32", Iterative( tol = 1e-7 / n, max_iter = 30, precision = "fp32" ) ),   # ( the float kernel alone floors at 3e-8 here )
-                      ( "fp64, cg", Iterative( tol = 1e-8 / n, max_iter = 30, precision = "fp64", tuning = Tuning( linear_solver = "cg", linear_tol = 1e-8 ) ) ) ):
+                      ( "fp64, cg", Iterative( tol = 1e-8 / n, max_iter = 30, precision = "fp64", tuning = Tuning( linear_solver = "cg", linear_tol = 1e-8 ) ) ),
+                      ( "classical", Iterative( tol = 1e-8 / n, max_iter = 30, tuning = Tuning( mg_classical = True ) ) ) ):
         plan = OtProblem( SumOfDiracs( pos ), _box_target_3d() ).solve( it )
         assert plan.converged, ( name, plan.stats )
-        parts = card_solve_bytes( n, **SdotPlanNd._card_memory_kw( n, it, 3 ) )
+        parts = card_solve_bytes( n, **SdotPlanNd._card_memory_kw( n, it, 3 ), scaled_rows = False )   # ( a uniform cloud: no best iterate )
         took, model = plan.stats[ "scratch_bytes" ], sum( v for k, v in parts.items() if k not in ( "tree", "outputs" ) )
         print( f"  { name }: took { took / n :.1f} bytes per seed, model { model / n :.1f}" )
         assert abs( model - took ) < 0.08 * took, ( name, took, model )
@@ -2573,6 +2625,66 @@ if test( "the_card_refuses_a_3d_solve_that_does_not_fit_at_once" ):
         print( f"  { mode }: { kind } after { t :.2f} s: { msg[ :200 ] }..." )
         assert kind == "MemoryError" and t < 5, ( mode, kind, t, msg )
         assert f"solve of { n } seeds needs about" in msg and "LOOM_DEVICE=cpu" in msg, msg
+
+
+_OOM_SURVIVES = """
+import os, sys, numpy
+from sdot.distributions.Image import Image
+from sdot.OtProblem import Iterative, OtProblem
+from sdot.distributions.SumOfDiracs import SumOfDiracs
+def problem( n, dim ):
+    m = 16                                       # ( bumps: cells over a decade of masses, so the multigrid's best iterate is taken too )
+    h = ( numpy.arange( m ) + 0.5 ) / m
+    X = numpy.meshgrid( *( [ h ] * dim ), indexing = "ij" )
+    v = 1 + 20 * numpy.exp( -sum( ( x - 0.4 ) ** 2 for x in X ) / ( 2 * 0.08 ** 2 ) )
+    img = Image( values = v, origin = [ 0.0 ] * dim, pixel_frame = numpy.eye( dim ) / m, degree = 0 )
+    pos = numpy.random.default_rng( 0 ).uniform( 0.001, 0.999, size = ( n, dim ) )
+    return OtProblem( SumOfDiracs( pos ), img )
+def solve( n, dim, **env ):
+    os.environ.update( env )
+    try:
+        plan = problem( n, dim ).solve( Iterative( tol = 1e-6 / n, max_iter = 40 ) )
+        return "none", bool( plan.converged )
+    except Exception as e:
+        return type( e ).__name__, str( e ).replace( chr( 10 ), " " )[ :400 ]
+    finally:
+        for k in env: del os.environ[ k ]
+for dim in ( 2, 3 ):
+    assert ( r := solve( 3000, dim ) ) == ( "none", True ), ( dim, r )
+    k = 0
+    while True:                                  # every take of every call refused in turn, until a solve passes
+        kind, msg = solve( 3000, dim, SDOT_CARD_REFUSE_AT = str( k ) )
+        assert solve( 1000, dim ) == ( "none", True ), ( "after", dim, k )
+        if kind == "none":
+            break
+        assert "RESOURCE_EXHAUSTED" in msg and "the scratch pool refused" in msg, ( dim, k, kind, msg )
+        k += 1
+    print( "REFUSED", dim, k, flush = True )
+    for t in ( 0, k // 2, k - 1 ):               # a CUDA error ( what `cuda_check` throws ): the call's error, not a dead process
+        kind, msg = solve( 3000, dim, SDOT_CARD_THROW_AT = str( t ) )
+        assert kind != "none" and "RESOURCE_EXHAUSTED" in msg and "out of memory on the device" in msg, ( dim, t, kind, msg )
+        assert solve( 1000, dim ) == ( "none", True ), ( "after a throw", dim, t )
+    print( "THROWN", dim, flush = True )
+"""
+
+
+if test( "the_card_survives_a_refusal_at_every_take" ):
+    # the pool may say no at any take of a card call ( the first buffers, the cells, the linear solver's levels, its best iterate ),
+    # and a CUDA call may fail ( the card itself out of memory: `cuda_check` throws ). Each must end the call with an error, never
+    # kill the process -- a body that used a refused buffer wrote through a null pointer ( SIGSEGV, or an illegal address on the
+    # card ), an exception that left the call died in XLA's unwinder ( SIGSEGV, caught since in the body loom generates ) -- and the process must then
+    # solve again. `SDOT_CARD_REFUSE_AT` / `SDOT_CARD_THROW_AT` ( `gpu/Cell2D.cuh::take` ) make the k-th take of each call fail
+    from errand import skip
+    from loom.testing import need
+    if not _card():
+        skip( "the card's solver needs a CUDA device" )
+    need( "jax" )
+    import os, subprocess, sys
+    r = subprocess.run( [ sys.executable, "-c", _OOM_SURVIVES ], capture_output = True, text = True, timeout = 3600,   # ( a pool of its
+                        env = dict( os.environ, XLA_PYTHON_CLIENT_MEM_FRACTION = _small_pool_fraction( 1e9 ) ) )    # own: this process holds one )
+    print( "  " + " / ".join( l for l in r.stdout.splitlines() if l.startswith( ( "REFUSED", "THROWN" ) ) ) )
+    assert r.returncode == 0, ( r.returncode, r.stdout[ -3000: ], r.stderr[ -3000: ] )
+    assert r.stdout.count( "THROWN" ) == 2, r.stdout[ -3000: ]
 
 
 if test( "the_card_aggregates_in_3d_as_the_cpu" ):
