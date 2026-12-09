@@ -2915,6 +2915,7 @@ if test( "moments_chosen_at_run_time_are_the_static_ones" ):
     from sdot.distributions.SumOfGaussians import SumOfGaussians
     from loom.testing import need
     need( "cpu" )
+    need( "jax" )       # `jnp` and `jax.grad` on the call: the Jax driver's ( elsewhere Jax computes in float32 )
     # `moments_of` with the moment chosen at run time ( `diagram::moment_dist_rt`: one sweep and one adjoint instantiated for all
     # the moments, what a card does ) gives what the static moments give, forward and backward, in 2D and 3D
     rng = numpy.random.default_rng( 4 )
