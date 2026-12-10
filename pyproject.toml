@@ -29,6 +29,7 @@ checks     = ["docs/snippets/hello_numpy.py", "docs/snippets/hello_jax.py", "doc
               "docs/snippets/ot_problem.py", "docs/snippets/distributions.py", "docs/snippets/distributions_1d.py",
               "docs/snippets/duplicates_plan.py",
               "scripts/check_examples.py"]   # the gallery and pysdot examples, for a bounded time each
+split      = [["cuda", "kernel-catalogue/cuda-"]]   # the card kernels in `sdot-cuda` ( pip install sdot[cuda] ): one wheel would pass the 100 MB of PyPI
 levels     = ["x86-64-v3", "x86-64"]   # decided by the timings of the Linux build ( lmo, 2026-12-09: v3 gains 30-40 % on cells, v4 nothing over v3 ); not timed again under an emulator
 check_with = ["jax", "matplotlib", "scipy", "pillow", "tabulate", "scikit-fmm", "numdifftools", "icecream"]   # + what the examples import
 # the wheels: `make wheels_all` builds them in loom's environments ( loom-<platform>, see loom/release/envs.py ), the
