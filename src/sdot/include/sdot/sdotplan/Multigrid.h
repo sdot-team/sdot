@@ -95,7 +95,9 @@
 #include <utility>
 #include <cstdio>
 #include <cstdlib>
-#include <sys/resource.h>
+#ifndef _WIN32
+    #include <sys/resource.h>
+#endif
 
 namespace sdot {
 namespace sdotplan {
@@ -120,7 +122,11 @@ struct MgProf {
     static inline long serial = 0;                   ///< loops run by the caller alone
     static void count( int T ) { if ( on() ) ++( T > 1 ? launches : serial ); }
     /// the system time of the process ( all its threads ) and its minor page faults: what the kernel spends on first touches
+    #ifdef _WIN32
+    static void usage( double &sys, double &flt ) { sys = 0; flt = 0; }          // ( no getrusage: a diagnostic only )
+    #else
     static void usage( double &sys, double &flt ) { rusage u; getrusage( RUSAGE_SELF, &u ); sys = double( u.ru_stime.tv_sec ) + 1e-6 * double( u.ru_stime.tv_usec ); flt = double( u.ru_minflt ); }
+    #endif
 };
 
 /// `body( i, t )` for `i` in `[ 0, n )`, `t` being the worker ( `< mg_nb_threads()` ) that runs it

@@ -21,9 +21,12 @@ each cell at the last `measures`, which the provider proposes first to the next 
 ( `cell/Providers.h`, `MEMO` ). Written by the `measures` kernel into two fresh tensors,
 taken back here after the call ( the inputs and outputs of a call are disjoint ) -- except under a
 trace, where what comes out is a tracer: the previous memory stays, it is always valid. Erased
-with the tree, when the positions change. `memory = 0` does not name it: `NoneTensor` on the C++ side, and the
+with the tree, when the positions change, and unbound until the first `measures`. `memory = 0` does not name it: `NoneTensor` on the C++ side, and the
 ordinary path at compile time.
 """
+
+import math
+import os
 
 import numpy as np
 
@@ -34,6 +37,7 @@ from loom.tensor import Axis, IntTensor, RealTensor, ShapeVar
 from loom.util import Aggregate
 
 from .AaBsp import AaBsp, take_rows
+from .CellScratch import fp_size
 from .PowerDiagram import PowerDiagram
 
 
@@ -75,16 +79,20 @@ class PowerDiagram_Bsp( PowerDiagram ):
             # is redone on THESE ( built here, it already has them; so has a tree built on these very weights )
             if tree is accelerator and getattr( tree, "_majorant_weights", None ) is not weights:
                 tree.refresh_weight_majorants( res[ "sorted_positions" ], res[ "sorted_weights" ] )
-        # the memory starts empty ( no memories: the ordinary path, until the first `measures` )
-        K = int( getattr( self, "_memory", 0 ) )
-        res[ "nb_memo" ] = K
-        if K > 0:
-            res[ "memo_nbrs" ] = np.zeros( ( n, K ), dtype = np.int32 )
-            res[ "memo_counts" ] = np.zeros( n, dtype = np.int32 )
+        # the memory starts unbound: the first `measures` takes the ordinary path ( nothing to read ) and writes it.
+        # No zeroed `[ n, K ]` input for that call: its copy alone cost the first call ~40 ms at 1e6 seeds in 3D
+        res[ "nb_memo" ] = int( getattr( self, "_memory", 0 ) )
+        res[ "memo_nbrs" ] = None
+        res[ "memo_counts" ] = None
+        self._ring_graph = None                          # ( the graph of the last sweep: `_measures_by_sweep` )
+        self._measured_once = False                      # ( the first `measures` goes to the per-cell kernel: see there )
+        self._maj_adopted = None                         # ( the majorants this diagram adopted from its last sweep, `_maj_acc` their loosening )
+        self._maj_acc = None
+        self._majorants_stale = False                    # ( the tree's majorants are those of these weights: see above )
         return res
 
     def _memo_for_call( self ):
-        if not self.memo_counts.is_defined:
+        if not self._has_memory():
             return "0, 0", {}, None
         nbrs = IntTensor[ self.num_point, self.num_memo, dict( size = 32 ) ]()
         counts = IntTensor[ self.num_point, dict( size = 32 ) ]()
@@ -92,6 +100,10 @@ class PowerDiagram_Bsp( PowerDiagram ):
         # those of the call any more: they are arguments like the others, marked.
         return "outputs.memo_nbrs_out, outputs.memo_counts_out", dict(
             memo_nbrs_out = loom.out( nbrs ), memo_counts_out = loom.out( counts ) ), ( nbrs, counts )
+
+    def _has_memory( self ):
+        """whether this diagram keeps a neighbour memory ( `memory > 0` ), written or not yet"""
+        return int( getattr( self, "_memory", 0 ) ) > 0
 
     def _memo_after_call( self, produced ):
         if produced is None:
@@ -194,7 +206,7 @@ class PowerDiagram_Bsp( PowerDiagram ):
         generic path ( their adjoint is not written for the card's cells )"""
         if not card_cells_enabled( self.use_card_cells ):
             return False
-        if self.dim_count not in ( 2, 3 ) or self.memo_counts.is_defined:
+        if self.dim_count not in ( 2, 3 ) or self._has_memory():
             return False
         if self.group_rep.is_defined and not solver:
             return False
@@ -636,12 +648,26 @@ class PowerDiagram_Bsp( PowerDiagram ):
 
     @weights.setter
     def weights( self, weights ):
-        """new weights: the seeds do not move, nor does the tree -- only the affine majorant
-        of the weights of each node is redone, in one kernel over the nodes"""
+        """new weights: the seeds do not move, nor does the tree -- only the affine majorant of the weights of each node
+        becomes stale. It is redone, in one call over the nodes, before the next call that reads this diagram
+        ( `ffi_before_call` ), unless that call is the rings' ( `_measures_by_sweep` ): they need the majorants only for the
+        cells that walk, and redo them themselves if any does"""
         if self.group_rep.is_defined:
             raise NotImplementedError( "weights of a diagram with groups: build a new `PowerDiagram` ( the outer and virtual weights come from them )" )
         self.sorted_weights = self._gather( weights )
-        self.tree.refresh_weight_majorants( self.sorted_positions, self.sorted_weights )
+        self._majorants_stale = True
+
+    def ffi_before_call( self ):
+        """loom's hook, before a call reads this diagram: the majorants of the tree brought up to date if a weights setter left
+        them stale -- not for the rings' call, which does without them"""
+        if getattr( self, "_majorants_stale", False ) and not getattr( self, "_units_for_sweep", False ):
+            self._fresh_majorants()
+
+    def _fresh_majorants( self ):
+        """the tree's majorants at the current weights ( `AaBsp.refresh_weight_majorants` ), if a weights setter left them stale"""
+        if getattr( self, "_majorants_stale", False ):
+            self.tree.refresh_weight_majorants( self.sorted_positions, self.sorted_weights )
+            self._majorants_stale = False
 
     def _ranks_of_items( self ):
         return self._rank_of
@@ -672,7 +698,7 @@ class PowerDiagram_Bsp( PowerDiagram ):
 
     # ---- what the `SdotPlanNd` solver writes -------------------------------------------------------------
 
-    def _solver_weights_call( self, quad = False ):
+    def _solver_weights_call( self ):
         """`( C++ expression of the diagram with WRITABLE weights, kwargs of the call, what has to be
         taken back afterwards )`: the sorted weights and the tree majorants are OUTPUTS of the call
         ( `PowerDiagram_Bsp.h::with_weights` ), which `_solver_weights_after` adopts"""
@@ -682,12 +708,6 @@ class PowerDiagram_Bsp( PowerDiagram ):
         args = dict( sorted_weights_out = sw, node_wa_out = wa, node_wb_out = wb )
         expr = ( "inputs.power_diagram.with_weights( outputs.sorted_weights_out, outputs.node_wa_out, "
                  "outputs.node_wb_out" )
-        # `quad`: the quadratic majorant written too ( `with_weights_quad`, the CPU solver: `sdotplan/Sweep.h::set_weights` ),
-        # only if the tree holds one at the current weights ( `AaBsp.quad_majorant_policy` )
-        if quad and AaBsp.use_quad_majorants and self.tree.node_wc.is_defined:
-            args.update( node_wc_out = RealTensor[ self.tree.num_bsp_node, self.tree.dim ](), node_wq_out = RealTensor[ self.tree.num_bsp_node ]() )
-            expr = ( "inputs.power_diagram.with_weights_quad( outputs.sorted_weights_out, outputs.node_wa_out, "
-                     "outputs.node_wb_out, outputs.node_wc_out, outputs.node_wq_out" )
         # the memory too ( `memory > 0` ): the solver redoes it at each sweep, in two fresh
         # outputs that it initializes from the previous memories
         if self.memo_counts.is_defined:
@@ -698,17 +718,188 @@ class PowerDiagram_Bsp( PowerDiagram ):
         # the markers carry the role: there is no side list of paths any more.
         return ( expr + " )", { n: loom.out( t ) for n, t in args.items() }, args )
 
+    #: `measures` by the solver's sweep where it can ( `_measures_by_sweep` ); `False`: always the per-cell kernel
+    use_sweep = True
+
+    def _sweep_takes( self ):
+        """whether a `measures` of this diagram goes through `_measures_by_sweep`: the CPU, 2D or 3D in double, no periodicity
+        ( the rings name images otherwise ), no groups, sink nor radial integrand, and nothing to differentiate ( no tracer, no
+        torch tensor that requires its gradient: the sweep has no adjoint, the per-cell kernel has one )"""
+        if not self.use_sweep or self.dim_count not in ( 2, 3 ) or os.environ.get( "SDOT_SWEEP" ) == "0":
+            return False
+        if not loom.resolved_device().is_cpu or self._periodic is not None or fp_size( self.kernel_dtype ) != 64:
+            return False
+        if self.group_rep.is_defined or self.sink_weight.is_defined or self.radial_eps.is_defined:
+            return False
+        vals = [ self.sorted_positions.raw, self.sorted_weights.raw if self.sorted_weights.is_defined else None ]
+        for name in ( "bnd_directions", "bnd_offsets", "box_min", "box_max", "start_vertices" ):     # ( the domain too )
+            t = getattr( self, name, None )
+            if t is not None and getattr( t, "is_defined", True ):
+                vals.append( getattr( t, "raw", t ) )
+        if self.distribution is not None:
+            vals += [ getattr( v, "raw", None ) for v in vars( self.distribution ).values() ]
+        return not any( v is not None and ( loom.is_traced( v ) or getattr( v, "requires_grad", False ) ) for v in vals )
+
+    def _measures_by_sweep( self ):
+        """THE MEASURES BY THE SOLVER'S SWEEP ( `sdotplan/Sweep.h` ), the graph of the previous call as its guess: the cells by the
+        rings ( `Rings2D.h`, `Rings3D.h` ), proved by the zones, the walk in the tree for those the rings cannot make. The graph
+        goes from one call to the next in `_ring_graph` ( `sdotplan/GraphGuess.h` ): its CSR, what the next sweep may skip, and
+        the weights it was made at -- 2D ~45 bytes per seed, 3D ~80 ( the neighbour memory, `[ n, 32 ]`, was 128 ). On the first
+        call there is none, and every cell walks. The same measures as the per-cell kernel, to the rounding of the cuts' order.
+        `None` when this diagram is not one for it ( `_sweep_takes` )."""
+        if not self._sweep_takes():
+            return None
+        n = int( self.nb_points.value )
+        prev = getattr( self, "_ring_graph", None )
+        # THE FIRST CALL, no graph yet, by the per-cell kernel: faster than a sweep that would walk every cell ( 2D 140 against
+        # 180 ns per seed, Mac, 2e5, 14 threads ), and it writes the neighbour memory when there is one ( 3D by default ), which
+        # the next call takes as its graph. With no memory, the second call walks inside the sweep, which keeps the graph
+        memo = None
+        if prev is None:
+            if not getattr( self, "_measured_once", False ):
+                self._measured_once = True
+                return None
+            if self.memo_counts.is_defined:
+                memo = ( self.memo_nbrs.raw, self.memo_counts.raw )
+        # the capacity of the neighbours: the last one while what the last call needed fits, else that need and a margin ( at
+        # first a uniform cloud's mean, 2D 6, 3D 15.5 ), rounded up on a grid of ratio 2^(1/8): a shape that changed at every
+        # call would make every call a new one for the framework. Past it, the graph saved is cut: the cells beyond walk next
+        # time, nothing else is lost
+        need = prev[ "need" ] if prev is not None else { 2: 7, 3: 17 }[ self.dim_count ] * n
+        if prev is not None and need <= prev[ "cap" ]:
+            cap = prev[ "cap" ]
+        else:
+            cap = int( math.ceil( 2 ** ( math.ceil( 8 * math.log2( max( need * 1.05, 64 ) ) ) / 8 ) ) )
+        num_nb = Axis( ShapeVar( cap ), name = "num_ring_nb" )
+        num_off = Axis( ShapeVar( n + 1 ), name = "num_ring_off" )
+        out = dict( g_off = IntTensor[ num_off, dict( size = 32 ) ](), g_nb = IntTensor[ num_nb, dict( size = 32 ) ](),
+                    g_lvl = IntTensor[ self.num_point, dict( size = 32 ) ](), g_slack = RealTensor[ self.num_point, dict( size = 32 ) ](),
+                    g_wprev = RealTensor[ self.num_point, dict( size = 64 ) ](), g_need = IntTensor[ Axis( ShapeVar( 1 ), name = "num_one" ), dict( size = 32 ) ]() )
+        res = RealTensor[ self.num_point ]()
+        weighted = self.sorted_weights.is_defined
+        dist_expr, _, dist_kwargs = self._dist_for()
+        # ( the walk's memory, if a walk wrote one, is not read: the graph is a better guess, and the sweep's diagram reads it
+        # read-only -- it goes )
+        self.memo_nbrs = None
+        self.memo_counts = None
+        self._units_for_sweep = True                     # ( the engine's variant: with weights, whatever this diagram holds )
+        # the majorants: those of the tree hold for the weights of the previous call if this diagram adopted them then ( and nothing
+        # redid them since ): shifted by how much the weights moved ( `Sweep::shift_majorants` ), else redone in the call
+        shift = weighted and prev is not None and self._maj_adopted is not None and self.tree.node_wb is self._maj_adopted
+        maj = dict( wa = RealTensor[ self.tree.num_bsp_node, self.tree.dim ](), wb = RealTensor[ self.tree.num_bsp_node ](),
+                    acc_in = self._maj_acc if shift else RealTensor[ Axis( ShapeVar( 1 ), name = "num_one" ) ]( np.full( 1, -1.0 ) ),
+                    acc = RealTensor[ Axis( ShapeVar( 1 ), name = "num_one" ) ]() )
+        try:
+            self._sweep_call( res, out, prev, memo, weighted, dist_expr, dist_kwargs, maj )
+        finally:
+            self._units_for_sweep = False
+        if weighted:                                     # ( they hold for these weights, loosened by `acc` )
+            self.tree.node_wa = maj[ "wa" ].raw
+            self.tree.node_wb = maj[ "wb" ].raw
+            self.tree._majorant_weights = None
+            self._majorants_stale = False
+            self._maj_adopted = self.tree.node_wb
+            self._maj_acc = maj[ "acc" ]
+        from loom.tensor.host import to_host
+        self._ring_graph = { k: v.raw for k, v in out.items() if k != "g_need" }
+        self._ring_graph[ "need" ] = int( np.asarray( to_host( out[ "g_need" ].raw ) ).reshape( -1 )[ 0 ] )
+        self._ring_graph[ "cap" ] = cap
+        return res
+
+    def _sweep_call( self, res, out, prev, memo, weighted, dist_expr, dist_kwargs, maj ):
+        nt = "std::max( queue.nb_workers(), 1 )"
+        loom.ffi_call(
+            "power_diagram_measures_sweep",
+            FfiCode.inline( includes = [ "sdot/sdotplan/Sweep.h" ], code = "\n".join( [
+                "auto &inputs = args.inputs; auto &outputs = args.outputs;",
+                "auto pd_sw = inputs.power_diagram.with_weights( outputs.sorted_weights_out, outputs.node_wa_out, outputs.node_wb_out );",
+                f"const auto &dist_sw = { dist_expr };",
+                "sdotplan::Sweep<DECAYED_TYPE_OF( pd_sw ),DECAYED_TYPE_OF( inputs.dom_cell ),DECAYED_TYPE_OF( dist_sw ),double> "
+                f"sw( queue, pd_sw, inputs.power_diagram, inputs.dom_cell, dist_sw, SI( { int( self._scratch_capacity ) } ) );",
+                "constexpr SI off = DECAYED_TYPE_OF( sw )::off;",
+                "const SI n = pd_sw.nb_seeds();",
+                "std::vector<double> w( n + off, 0.0 ), a;",
+                ( f"queue.run_threads( { nt }, [&]( int t ) {{ const int nt = { nt }; "
+                  "for ( SI k = SI( ( long long ) n * t / nt ); k < SI( ( long long ) n * ( t + 1 ) / nt ); ++k ) "
+                  "w[ off + pd_sw.user_id( k ) ] = double( inputs.power_diagram.sorted_weights( k ) ); } );"
+                  if weighted else "" ),
+                ( "sw.load_graph( inputs.p_off, inputs.p_nb, inputs.p_lvl, inputs.p_slack, inputs.p_wprev );" if prev is not None else
+                  "sw.load_graph_memo( inputs.m_nbrs, inputs.m_counts );" if memo is not None else "" ),
+                "sw.set_weights( w );",
+                "sw.shift_majorants( inputs.power_diagram, double( inputs.maj_acc_in( 0 ) ) );" if weighted else "",
+                "sw.measures( a );",
+                "sw.save_graph( outputs.g_off, outputs.g_nb, outputs.g_lvl, outputs.g_slack, outputs.g_wprev, outputs.g_need );",
+                "outputs.maj_acc( 0 ) = sw.maj_shift;" if weighted else "",
+                f"queue.run_threads( { nt }, [&]( int t ) {{ const int nt = { nt }; "
+                "for ( SI i = SI( ( long long ) n * t / nt ); i < SI( ( long long ) n * ( t + 1 ) / nt ); ++i ) outputs.res( i ) = a[ off + i ]; } );",
+            ] ) ),
+            power_diagram = self,
+            dom_cell = self._domain_cell(),
+            res = loom.out( res ),
+            sorted_weights_out = loom.out( RealTensor[ self.num_point ]() ),
+            node_wa_out = loom.out( maj[ "wa" ] ),
+            node_wb_out = loom.out( maj[ "wb" ] ),
+            **( dict( maj_acc_in = maj[ "acc_in" ], maj_acc = loom.out( maj[ "acc" ] ) ) if weighted else {} ),
+            **{ k: loom.out( v ) for k, v in out.items() },
+            **( { "p_" + k[ 2: ]: v for k, v in prev.items() if k.startswith( "g_" ) } if prev is not None else {} ),
+            **( { "m_nbrs": memo[ 0 ], "m_counts": memo[ 1 ] } if memo is not None else {} ),
+            has_dynamic_capacity = False,
+            **dist_kwargs,
+        )
+
+    def _measures_sequence( self, weights ):
+        """`K` diagrams on these seeds, one per row of `weights` ( `[ K, n ]`, user order ), in ONE call, the way the solver
+        makes them ( `sdotplan/Sweep.h`: the first by the walk, the next ones by the rings from the previous graph, `Rings2D.h`,
+        `Rings3D.h` ). Returns `( masses [ K, n ], seconds [ K ] )`: the mass of each cell, and the time of each diagram
+        ( weights set, majorants redone when a walk needs them, the cells ). The diagram's own weights are not changed.
+        For the benchmarks: the cost of a diagram when the previous one is known."""
+        W = np.ascontiguousarray( np.asarray( getattr( weights, "raw", weights ), dtype = np.float64 ) )
+        if W.ndim != 2 or W.shape[ 1 ] != int( self.nb_points.value ):
+            raise ValueError( f"weights: [ K, { int( self.nb_points.value ) } ] expected, got { list( W.shape ) }" )
+        seq = Axis( ShapeVar( W.shape[ 0 ] ), name = "num_seq" )
+        masses = RealTensor[ seq, self.num_point ]()
+        seconds = RealTensor[ seq ]()
+        dist_expr, _, dist_kwargs = self._dist_for()
+        pd_expr, pd_kwargs, _ = self._solver_weights_call()
+        loom.ffi_call(
+            "power_diagram_sequence",
+            # host code, like the solver's ( `SdotPlanNd._build` ): it drives its own threads through `Sweep`
+            FfiCode.inline( includes = [ "sdot/sdotplan/Sweep.h" ], code = "\n".join( [
+                "auto &inputs = args.inputs; auto &outputs = args.outputs;",
+                f"auto pd_seq = { pd_expr };",
+                f"const auto &dist_seq = { dist_expr };",
+                "sdotplan::Sweep<DECAYED_TYPE_OF( pd_seq ),DECAYED_TYPE_OF( inputs.dom_cell ),DECAYED_TYPE_OF( dist_seq ),double> "
+                f"sw( queue, pd_seq, inputs.power_diagram, inputs.dom_cell, dist_seq, SI( { int( self._scratch_capacity ) } ) );",
+                "constexpr SI off = DECAYED_TYPE_OF( sw )::off;",
+                "const SI n = pd_seq.nb_seeds(), K = SI( inputs.seq_weights.shape( 0 ) );",
+                "std::vector<double> w( n + off, 0.0 ), a;",
+                "for ( SI q = 0; q < K; ++q ) {",
+                "    for ( SI i = 0; i < n; ++i ) w[ off + i ] = double( inputs.seq_weights( q, i ) );",
+                "    const double t0 = sdotplan::now();",
+                "    sw.set_weights( w );",
+                "    sw.measures( a );",
+                "    outputs.seq_seconds( q ) = sdotplan::now() - t0;",
+                "    for ( SI i = 0; i < n; ++i ) outputs.seq_masses( q, i ) = a[ off + i ];",
+                "}",
+            ] ) ),
+            power_diagram = self,
+            dom_cell = self._domain_cell(),
+            seq_weights = RealTensor[ seq, self.num_point ]( W ),
+            seq_masses = loom.out( masses ),
+            seq_seconds = loom.out( seconds ),
+            has_dynamic_capacity = False,
+            **pd_kwargs,
+            **dist_kwargs,
+        )
+        return masses, seconds
+
     def _solver_weights_after( self, produced ):
         # the TENSORS, whose storage is adopted as it is ( a buffer would go through `loom.array`, which brings a concrete
         # device array back to the host )
         self.sorted_weights = produced[ "sorted_weights_out" ]
         self.tree.node_wa = produced[ "node_wa_out" ]
         self.tree.node_wb = produced[ "node_wb_out" ]
-        if "node_wc_out" in produced:                   # ( `with_weights_quad` )
-            self.tree.node_wc = produced[ "node_wc_out" ]
-            self.tree.node_wq = produced[ "node_wq_out" ]
-        else:
-            self.tree.drop_quad_majorants()              # ( the kernel wrote the affine pair only, see `PowerDiagram_Bsp::with_weights` )
+        self._majorants_stale = False                    # ( the solver's are those of its weights )
         if "memo_counts_out" in produced:
             self.memo_nbrs = produced[ "memo_nbrs_out" ].raw
             self.memo_counts = produced[ "memo_counts_out" ].raw

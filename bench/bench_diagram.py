@@ -115,6 +115,10 @@ if p := bench( "diagram",
     t = time.perf_counter()
     pd = PowerDiagram( pos, weights = w_arg, boundaries = box_half_spaces( [ 0 ] * d, [ 1 ] * d ), accelerator = bsp,
                        kernel_dtype = kernel, memory = memory )
+    # ONE diagram, from the tree alone: the same weights at every timed call, so the rings would start from the graph of the very
+    # diagram they make ( every cell right at once ), which no step of a solve ever sees. Rings from a previous diagram at other
+    # weights: `bench_sequence.py` ( Hugo, 2026-12-08 )
+    pd.use_sweep = False
     t_ctor = time.perf_counter() - t
     print( f"  positions as { benchlib.dtype_of( pd.sorted_positions ) } ( TF ), kernel { kernel }" )
 
@@ -156,6 +160,7 @@ if p := bench( "diagram",
         t0 = time.perf_counter()
         if not unweighted and p.output != "vjp":
             pd.weights = w
+            getattr( pd, "_fresh_majorants", lambda: None )()   # ( the setter is lazy: the majorants are the weights' time, as documented above )
         t1 = time.perf_counter()
         if timing:
             timing.reset()                            # waits for what is in flight ( the weights ) and zeroes

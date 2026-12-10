@@ -1,16 +1,16 @@
 {
  "cpu": "Apple M4 Pro",
- "date": "2026-11-14",
+ "date": "2026-12-10",
  "experiments": [
   {
    "seconds": {
-    "armv8-a": 0.218257
+    "armv8-a": 0.211661
    },
    "weight": 1.0
   }
  ],
  "loom": null,
- "machine": "hugos-macbook-pro23.home",
+ "machine": "hugos-macbook-pro28.home",
  "os": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
  "scores": {
   "armv8-a": 1.0

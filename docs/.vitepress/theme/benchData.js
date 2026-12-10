@@ -4,7 +4,8 @@ import { data as files } from '../../guide/bench.data.js'
 import { SOURCES } from './benchTables.js'
 
 const byName = Object.fromEntries( files.map( m => [ m.name, m ] ) )
-export const sources = kind => SOURCES[ kind ].map( n => byName[ n ] ).filter( Boolean )
+// the machines of a tab: `x86`, `arm` ( the CPU ones, the first is the page's ), `cuda` ( the cards )
+export const sources = tab => ( SOURCES[ tab ] ?? [] ).map( n => byName[ n ] ).filter( Boolean )
 
 // a run's kind: its own ( an environment with a card runs both ), else its environment's ( the files before that )
 export const kindOf = ( mach, run ) => run.kind ?? mach.envs?.[ run.env ]?.kind ?? 'cpu'

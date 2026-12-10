@@ -10,9 +10,9 @@
 // ONE COLUMN PER PROGRAM AND KIND: the thread counts of a program ( `merge: 'threads'` ) share a column, `a / b / c`, headed
 // `1 / 32 / 128 threads`, and so do the cards of a `gpu` column ( `2080 Ti / H100` ); the shading marks the value, not the cell.
 
-// the machines ( the `name` of their file ) each kind of column comes from. The CPU: a node of 2 x 64 cores, the furthest the
-// threads go. The GPU: a consumer card and a cluster one, side by side.
-export const SOURCES = { cpu: [ 'n14' ], gpu: [ 'lmo', 'jz-h100' ] }
+// the machines ( the `name` of their file ) each tab of the page comes from ( `perfTab.js` ). x86: a node of 2 x 64 cores, the
+// furthest the threads go. arm: a laptop. cuda: a consumer card and a cluster one, side by side ( a table, not a curve ).
+export const SOURCES = { x86: [ 'n14' ], arm: [ 'mac' ], cuda: [ 'lmo', 'jz-h100' ] }
 
 const ns   = x => x == null || x < 0 ? null : x >= 100 ? Math.round( x ).toLocaleString( 'en' ).replace( /,/g, ' ' ) : x.toPrecision( 2 )
 const sec  = x => x == null ? null : x >= 100 ? `${ Math.round( x ) } s` : `${ x.toPrecision( 3 ) } s`
@@ -22,7 +22,6 @@ const thr  = r => r?.results?.threads
 
 const CLOUDS = [
   { label: '2D uniform, Voronoi',      m: { case: 'uniform', dim: 2, wscale: 0 } },
-  { label: '2D uniform, Laguerre',     m: { case: 'uniform', dim: 2, wscale: 0.3 } },
   { label: '2D lines, Voronoi',        m: { case: 'lines_voronoi' } },
   { label: '2D lines, equal areas',    m: { case: 'lines_equal' } },
   { label: '3D uniform, Voronoi',      m: { case: 'uniform', dim: 3, wscale: 0 } },
@@ -70,18 +69,21 @@ const GRID_CASES = [
   { label: 'sharp ( a ring of mass over 1e-3 )', m: { case: 'grid_sharp' } },
 ]
 const GRID_N = 1048576
+// the cloud path at the sines / sharp weights is a lone diagram at fixed weights, the ring guess absent: not the cost of a
+// step, which the dedicated geometry gives ( Hugo, 2026-12-08 ). Voronoi only.
+const voronoiOnly = v => r => r?.params?.case === 'grid_voronoi' ? v( r ) : null
 
 export const TABLES = {
   grid_diagram: {
-    note: 'ns per dirac, 1024 x 1024 diracs at fixed weights: the area of every cell, double ( the dedicated geometry also gives the weights of the hessian; on the card, wall time of the call ). dedicated: the grid\'s own geometry, zones = the zone certificate ( exact for any weights ), former = the local certificates and the exact clipping with the radius of security of max psi. sdot: the same seeds as a cloud ( the tree ). CGAL: its 2D regular triangulation ( sequential ), then the cells rebuilt and clipped. geogram: triangulation of the lifted seeds, then the cells restricted to a mesh of the box. Shaded: the fastest on the CPU, and on the GPU.',
+    note: 'ns per dirac, 1024 x 1024 diracs at fixed weights: the area of every cell, double ( the dedicated geometry also gives the weights of the hessian; on the card, wall time of the call ). dedicated: the grid\'s own geometry, zones = the zone certificate ( exact for any weights ), former = the local certificates and the exact clipping with the radius of security of max psi. sdot: the same seeds as a cloud ( the tree ), Voronoi only: at other weights a lone diagram is not the cost of a step. CGAL: its 2D regular triangulation ( sequential ), then the cells rebuilt and clipped. geogram: triangulation of the lifted seeds, then the cells restricted to a mesh of the box. Shaded: the fastest on the CPU, and on the GPU.',
     rows: GRID_CASES.map( r => ( { ...r, m: { ...r.m, n: GRID_N } } ) ),
     cols: [
       ...threadCols( 'dedicated, zones', { job: 'grid_dedicated', method: 'zones' }, nsSeed, ns ),
       { group: 'dedicated, zones', kind: 'gpu', m: { job: 'gpu_grid_dedicated', method: 'zones' }, v: nsSeed, f: ns, best: true },
       { group: 'dedicated, former', label: '1', kind: 'cpu', m: { job: 'grid_dedicated', method: 'cert', threads: 1 }, v: nsSeed, f: ns, best: true },
       { group: 'dedicated, former', kind: 'gpu', m: { job: 'gpu_grid_dedicated', method: 'cert' }, v: nsSeed, f: ns, best: true },
-      ...threadCols( 'sdot, as a cloud', { job: 'grid_sdot' }, nsSeed, ns ),
-      { group: 'sdot, as a cloud', kind: 'gpu', m: { job: 'gpu_grid_diagram', kernel: 'double' }, v: nsKernel, f: ns, best: true },
+      ...threadCols( 'sdot, as a cloud', { job: 'grid_sdot' }, voronoiOnly( nsSeed ), ns ),
+      { group: 'sdot, as a cloud', kind: 'gpu', m: { job: 'gpu_grid_diagram', kernel: 'double' }, v: voronoiOnly( nsKernel ), f: ns, best: true },
       { group: 'CGAL', label: '1', kind: 'cpu', m: { job: 'grid_cgal', output: 'measures', threads: 1 }, v: nsSeed, f: ns, best: true },
       ...threadCols( 'geogram', { job: 'grid_geogram' }, nsSeed, ns ),
     ],
@@ -108,14 +110,17 @@ export const TABLES = {
     ],
   },
   sequence: {
-    note: 'ns per dirac. 10 diagrams on the same positions, the weights going from 0 to a Laguerre diagram: the preparation ( tree, structures ) once, then each diagram reuses it.',
+    note: 'ns per dirac and per diagram, the weights of a real solve ( the iterates of Newton from 0 to the transport onto the uniform density: the weights move at every step ), the preparation ( tree ) apart, the first diagram ( walk ) left out. rings, one call: the diagrams one after the other in the same call, each from the graph of the previous one ( what the solver does ). rings, a call each: `PowerDiagram.weights = w` then `measures`, the graph kept in the diagram between two calls. walk: every cell by the tree, no graph. Shaded: the fastest.',
     rows: [
-      { label: '2D uniform, 1e6', m: { dim: 2 } },
-      { label: '3D uniform, 1e6', m: { dim: 3 } },
+      { label: '2D uniform, 1e6', m: { case: 'uniform', dim: 2 } },
+      { label: '3D uniform, 1e6', m: { case: 'uniform', dim: 3 } },
+      { label: '2D lines ( equal masses ), 1e5', m: { case: 'lines_voronoi' } },
+      { label: '3D planes ( equal masses ), 1e5', m: { case: 'planes_voronoi' } },
     ],
     cols: [
-      ...threadCols( 'preparation', { job: 'sequence' }, r => r.results.t_prepare / r.results.n * 1e9, ns, false ),
-      ...threadCols( 'next diagram', { job: 'sequence' }, r => r.results.ns_per_seed_next, ns, false ),
+      ...threadCols( 'rings, one call', { job: 'sequence', method: 'rings' }, r => r.results.ns_per_seed_next, ns ),
+      ...threadCols( 'rings, a call each', { job: 'sequence', method: 'calls' }, r => r.results.ns_per_seed_next, ns ),
+      ...threadCols( 'walk', { job: 'sequence', method: 'walk' }, r => r.results.ns_per_seed_next, ns ),
     ],
   },
   newton: {
@@ -361,6 +366,7 @@ export const CHARTS = {
   // POT against sdot: the time over the relative error on W2 ( `x: 'error'` ), in double; sdot, exact, is a level ( `exact` ),
   // one per thread count and one on the card
   one_d_pot: {
+    cuda: 'one_d_pot',
     x: 'error', xLabel: 'relative error on W2', cores: false, unit: '256 pairs of images of 1e4 pixels, in double',
     rows: [ { label: '{cpu}', m: IMAGES }, { label: '{card}', m: IMAGES, on: 'gpu' } ],
     series: [

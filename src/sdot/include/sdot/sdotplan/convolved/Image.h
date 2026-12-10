@@ -397,7 +397,10 @@ struct Convolved<Image<T...>> {
         kshape.set( 1, width );
         using C = DECAYED_TYPE_OF( dist.coeffs );
         using K = DECAYED_TYPE_OF( dist.knots );
-        auto cview = tensor_view<typename C::MemorySpace>( out.data(), cshape, typename C::AxisNames{} );
+        // ( the strides in the type of the image's own: a framework that knows the width of the last axis at compile time gives its
+        // other strides a different type than the contiguous ones of a new shape )
+        auto cview = tensor_view<typename C::MemorySpace>( out.data(), cshape, typename C::AxisNames{},
+                                                           typename C::Strides( contiguous_strides<typename C::TF>( cshape ) ) );
         auto kview = tensor_view<typename K::MemorySpace>( knots_out.data(), kshape, typename K::AxisNames{} );
         current.emplace( Dist{ dist.target_mass, dist.nb_dims, dist.shape, dist.values, dist.origin, dist.frame, kview,
                                dist.current_mass, dist.nb_cells_cum, dist.cell_cum_mass, dist.nb_coeffs, cview } );

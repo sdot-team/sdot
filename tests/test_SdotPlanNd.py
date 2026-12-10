@@ -605,58 +605,6 @@ if test( "the_plain_storage_gives_the_same_plan" ):
     assert numpy.allclose( _host( a.weights ), _host( b.weights ), atol = 1e-10 )
 
 
-if test( "the_quad_majorant_is_kept_on_grids_and_changes_nothing" ):
-    import numpy
-    from loom.testing import need
-    from sdot.AaBsp import AaBsp
-    from sdot.distributions.Image import Image
-    from sdot.OtProblem import Iterative, OtProblem
-    from sdot.PowerDiagram import PowerDiagram, box_half_spaces
-    from sdot.distributions.SumOfDiracs import SumOfDiracs
-    need( "cpu" )
-    # `AaBsp.quad_majorant_policy`: on a grid of seeds whose weights CURVE ( a transport potential ), the tree keeps its
-    # quadratic majorant; on noisy weights it may drop it. Either way the diagram is the same as with the affine one alone
-    rng = numpy.random.default_rng( 5 )
-    g = ( numpy.arange( 64 ) + 0.5 ) / 64
-    grid = numpy.stack( numpy.meshgrid( g, g, indexing = "ij" ), axis = -1 ).reshape( -1, 2 )
-    grid = grid + 1e-3 * rng.uniform( -1, 1, size = grid.shape )
-    cloud = rng.uniform( 0.0, 1.0, size = grid.shape )
-    bnd = box_half_spaces( numpy.zeros( 2 ), numpy.ones( 2 ) )
-    def measures( pos, w, quad ):
-        old = AaBsp.use_quad_majorants
-        AaBsp.use_quad_majorants = quad
-        try:
-            pd = PowerDiagram( pos, weights = w, boundaries = bnd )
-            return pd, _host( pd.measures.value ).reshape( -1 )
-        finally:
-            AaBsp.use_quad_majorants = old
-    curving = 0.4 * ( ( grid - 0.3 ) ** 2 ).sum( axis = 1 ) + 0.02 * numpy.sin( 7 * grid[ :, 0 ] )
-    pd, a = measures( grid, curving, True )
-    assert pd.tree.node_wc.is_defined, "a grid of curving weights must keep its quadratic majorant"
-    pd_off, b = measures( grid, curving, False )
-    assert not pd_off.tree.node_wc.is_defined, "use_quad_majorants = False must keep the affine majorant alone"
-    assert numpy.allclose( a, b, atol = 1e-13 ), abs( a - b ).max()
-    noisy = 1e-3 * rng.standard_normal( len( cloud ) )
-    _, a = measures( cloud, noisy, True )
-    _, b = measures( cloud, noisy, False )
-    assert numpy.allclose( a, b, atol = 1e-13 ), abs( a - b ).max()
-
-    # a solve on the grid ( the CPU sweep refits it at each set of weights, `Sweep.h::ensure_majorants` ): the same plan
-    img = Image( values = 1 + 0.5 * rng.random( ( 16, 16 ) ), origin = [ 0.0, 0.0 ], pixel_frame = [ [ 1 / 16, 0 ], [ 0, 1 / 16 ] ] )
-    plans = []
-    for quad in ( True, False ):
-        old = AaBsp.use_quad_majorants
-        AaBsp.use_quad_majorants = quad
-        try:
-            plans.append( OtProblem( SumOfDiracs( grid ), img ).solve( Iterative( max_iter = 60, tol = 1e-10 / len( grid ), weights0 = curving ) ) )
-        finally:
-            AaBsp.use_quad_majorants = old
-    assert all( p.converged for p in plans ), [ p.stats for p in plans ]
-    assert numpy.allclose( _host( plans[ 0 ].weights ), _host( plans[ 1 ].weights ), atol = 1e-10 )
-
-
-# -- the moments, and what a transport cost draws from them ---------------------------------
-
 if test( "moments_are_the_closed_forms" ):
     # ONE dirac in the unit square: its cell is the square, whose moments are known --
     # mass 1, barycenter ( 1/2, 1/2 ), `int |x|^2 = 2/3`. And on an image with ONE pixel lit, the

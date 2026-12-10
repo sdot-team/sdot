@@ -663,6 +663,7 @@ class PowerDiagram( Aggregate, Displayable ):
         positions = m[ "sorted_positions" if bsp else "seed_positions" ]
         tr = "double" if positions.itemsize == 8 else "float"
         weights = int( bound( "sorted_weights" if bsp else "weights" ) )
+        sweep = getattr( self, "_units_for_sweep", False )     # ( `PowerDiagram_Bsp._measures_by_sweep`: weights always, no memory )
         if bsp:
             ti = "SI" if m[ "tree" ].attributes[ "node_begin" ].itemsize == 8 else "int"
             # the arrays the walk reads, all laid out contiguously ( `engine::dense_view`, the same test on the C++ side ): the variant
@@ -673,14 +674,9 @@ class PowerDiagram( Aggregate, Displayable ):
                 return not getattr( ca, "runtime_strides", False ) and ca.layout.is_identity
             tree = m[ "tree" ].attributes
             contig = all( dense( c ) for c in ( positions, m.get( "sorted_weights" ), tree[ "node_begin" ], tree[ "node_end" ],
-                                                tree[ "node_box" ], tree.get( "node_wa" ), tree.get( "node_wb" ), tree.get( "node_wc" ), tree.get( "node_wq" ) ) )
-            # the quadratic majorant ( `AaBsp.node_wc / node_wq`, `AaBsp.quad_majorant_policy` ): `PowerDiagram_Bsp::has_quad`, the same test
-            def tbound( name ):
-                ca = tree.get( name )
-                return ca is not None and getattr( ca, "io_category", None ) is not None and ca.io_category.is_bound
-            quad = int( weights and tbound( "node_wc" ) and tbound( "node_wq" ) )
-            seeds = ( f"BspSeeds<{ tr },{ ti },{ self.dim_count },bool( { weights } ),bool( { int( bound( 'memo_counts' ) ) } ),"
-                      f"bool( { int( contig ) } ),bool( { quad } )>" )
+                                                tree[ "node_box" ], tree.get( "node_wa" ), tree.get( "node_wb" ) ) )
+            seeds = ( f"BspSeeds<{ tr },{ ti },{ self.dim_count },bool( { int( weights or sweep ) } ),bool( { int( bound( 'memo_counts' ) and not sweep ) } ),"
+                      f"bool( { int( contig ) } )>" )
         else:
             seeds = f"PlainSeeds<{ tr },{ self.dim_count },bool( { weights } )>"
         return [ _engine_unit( self.dim_count, seeds ) ]
@@ -765,6 +761,10 @@ class PowerDiagram( Aggregate, Displayable ):
 
     def _memo_after_call( self, produced ):
         pass
+
+    def _measures_by_sweep( self ):
+        """`measures` by the solver's sweep, from the graph of the previous call ( `PowerDiagram_Bsp` ); `None`: the usual kernel"""
+        return None
 
     # ---- a dedicated kernel for the card ( `PowerDiagram_Bsp` only ) ---------------------------------
 
@@ -872,6 +872,8 @@ class PowerDiagram( Aggregate, Displayable ):
         """`measures` ( `moment = None` ) and `moment`: one sweep, the cell integrated against the density or against a moment of it"""
         if moment is None:
             res = self._measures_on_card()
+            if res is None:
+                res = self._measures_by_sweep()
             if res is not None:
                 return res
         return self._integrals( [ moment ] )[ 0 ]
@@ -1098,6 +1100,34 @@ class PowerDiagram( Aggregate, Displayable ):
             first = RealTensor[ self.num_point, self.dim ]( f2 )
             second = RealTensor[ self.num_point ]( q2 )
         return mass, first, second
+
+    @property
+    def barycenters( self ) -> Tensor:
+        """The barycenter of each cell, `[ n, d ]` -- `int x rho / int rho` over the cell, with `rho = 1` when there is no `distribution`. A cell of zero mass keeps its seed. Differentiable like `moment`.
+
+        = Internals
+
+        All the barycenters in ONE call ( `moments_of( [ 0 .. d - 1, d + 1 ] )`: the first moments and the mass, by the SAME quadrature, so
+        that the quotient is exact on a constant density ), indexed like `positions`. With or without density: `distribution = None` is the
+        unit density, and the cells are those of the domain. Any density that `moment` takes ( constant pieces, an `Image`, a `Mesh`,
+        gaussians, a `PointwiseDensity` ); with a sink ( partial transport ) the part of the cell inside the balls.
+
+        DIFFERENTIABLE with respect to the seeds and to the parameters of the density, the quotient being taken on the outputs of the
+        adjoint of `moment` ( no kernel of its own ). An EMPTY cell ( mass zero: a seed far behind its neighbours' weights ) has no
+        barycenter: it keeps its seed, as `SdotPlanNd.barycenters` does, and the quotient is guarded so that no NaN reaches the gradient.
+
+        With a periodicity the cells are those around the FOLDED seeds: the barycenters are taken back to the frame of the positions as they
+        were given ( `unfold` ), next to their seeds."""
+        d = self.dim_count
+        mom = self.moments_of( [ *range( d ), d + 1 ] )
+        mass = mom[ d ].raw
+        ops = loom.ops( mass )                        # ( the framework of the moments, not the default one )
+        full = ops.where( mass > 0, mass, 1.0 )       # ( an empty cell divides by one: the guard of the gradient )
+        b = ops.stack( [ m.raw / full for m in mom[ :d ] ], axis = 1 )
+        b = self.unfold( b )
+        seeds = self.positions.raw
+        keep = ops.stack( [ mass > 0 ] * d, axis = 1 )
+        return RealTensor[ self.num_point, self.dim ]( ops.where( keep, b, seeds ) )
 
     def hessian_rows( self, items = None, host = True ):
         """The derivatives of the measures with respect to the weights, row by row: `( nb_nbrs, ids, vals )`, the neighbors of each cell and the coefficients ( host arrays ).

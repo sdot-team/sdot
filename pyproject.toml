@@ -4,12 +4,12 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sdot"
-version = "2026.11.3.1"
+version = "2026.12.9.1"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     "errand-lib",
-    "loom-ffi>=2026.11.03.1",
+    "loom-ffi>=2026.12.9.1",
     "numpy",
     "scipy",
 ]
@@ -27,11 +27,23 @@ smoke      = "scripts/smoke.py"
 checks     = ["docs/snippets/hello_numpy.py", "docs/snippets/hello_jax.py", "docs/snippets/hello_torch.py",
               "docs/snippets/hello_cupy.py", "docs/snippets/plan.py", "docs/snippets/ot_solve.py",
               "docs/snippets/ot_problem.py", "docs/snippets/distributions.py", "docs/snippets/distributions_1d.py",
-              "docs/snippets/duplicates_plan.py"]
-check_with = ["jax"]
+              "docs/snippets/duplicates_plan.py",
+              "scripts/check_examples.py"]   # the gallery and pysdot examples, for a bounded time each
+levels     = ["x86-64-v3", "x86-64"]   # decided by the timings of the Linux build ( lmo, 2026-12-09: v3 gains 30-40 % on cells, v4 nothing over v3 ); not timed again under an emulator
+check_with = ["jax", "matplotlib", "scipy", "pillow", "tabulate", "scikit-fmm", "numdifftools", "icecream"]   # + what the examples import
 # the wheels: `make wheels_all` builds them in loom's environments ( loom-<platform>, see loom/release/envs.py ), the
 # machines that build them said in loom-builders.py ( untracked, written by loom when absent )
 platforms  = ["macos-arm64", "linux-x86_64", "windows-x86_64"]
+
+# what the examples import, in each build environment ( the examples run while the kernels are collected )
+[tool.loom.release.macos-arm64]
+pip = ["matplotlib", "scipy", "pillow", "tabulate", "scikit-fmm", "numdifftools", "icecream"]
+
+[tool.loom.release.linux-x86_64]
+pip = ["matplotlib", "scipy", "pillow", "tabulate", "scikit-fmm", "numdifftools", "icecream"]
+
+[tool.loom.release.windows-x86_64]
+pip = ["matplotlib", "scipy", "pillow", "tabulate", "scikit-fmm", "numdifftools", "icecream"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/sdot"]

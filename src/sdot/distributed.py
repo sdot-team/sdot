@@ -63,6 +63,7 @@ def split_seeds( positions, nb_boxes ):
 
 def box_row( pd ):
     """what the other boxes know of box `pd`: the box of its seeds and the affine majorant of their weights, `[ lo, hi, a, b ]`"""
+    getattr( pd, "_fresh_majorants", lambda: None )()     # ( a weights setter leaves them stale: `PowerDiagram_Bsp.ffi_before_call` )
     t = pd.tree
     host = lambda x: np.asarray( loom.to_numpy( x.value ) )
     box = host( t.node_box )[ 0 ]

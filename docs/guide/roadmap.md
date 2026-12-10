@@ -19,6 +19,17 @@ What we are working on. Nothing on this page is available yet: names and interfa
 - **Aggregates with a periodicity**: [duplicates and close seeds](./duplicates) in a periodic domain.
 - **The frame of a target** through a periodicity or in partial transport, and the nodes of a mesh.
 
+## Solver
+
+- **Clouds spread evenly over many decades of scale**, with no gap between the scales ( so the aggregates of
+  [duplicates and close seeds](./duplicates) do not take them ): 1e6 seeds at radii $0.4 \cdot 10^{-6u}$ ( $u$ uniform ) for a
+  uniform target stagnate in 2D, while 1e5 converge. The cause is the start: from the Voronoi diagram, 65 % of the cells
+  begin 3 to 19 decades under their mass, and the damped Newton cannot leave it ( even the exact Newton direction empties
+  286 000 cells at a step of 1e-8 ). Neither the precision of the weights nor the linear solver is the limit. What is
+  missing: a start that keeps every cell non-empty, e.g. coarse to fine over nested subsamples ( giving each new seed the
+  weight of its coarse neighbour, or the coarse lower envelope at its position, still empties cells ). Measured
+  2026-12-08.
+
 ## Distributions
 
 - **`PolynomialCells`**: piecewise polynomial densities on a polyhedral cell decomposition, the most general target.

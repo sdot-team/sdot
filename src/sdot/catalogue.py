@@ -79,7 +79,7 @@ def provoke():
                         SumOfGaussians( positions = rng.uniform( 0.3, 0.7, size = ( 2, d ) ), sigmas = [ 0.1 ] * 2, weights = [ 1.0 ] * 2,
                                         support_box = ( [ 0 ] * d, [ 1 ] * d ) ) ]
             if d == 2:
-                targets.append( Image( values = rng.uniform( 0.5, 1.5, size = ( 8, 8 ) ), origin = [ 0.0, 0.0 ], pixel_frame = frame, degree = 1 ) )
+                targets.append( Image( values = rng.uniform( 0.5, 1.5, size = ( 8, 8, 4 ) ), origin = [ 0.0, 0.0 ], pixel_frame = frame, degree = 1 ) )   # 4 = ( degree + 1 )^2 Bernstein coefficients per pixel
             for tgt in targets:
                 for precision in ( "fp64", "fp32", "auto" ):
                     OtProblem( SumOfDiracs( pos ), tgt ).solve( Iterative( max_iter = 20, on_failure = "ignore", precision = precision ) )
@@ -90,7 +90,9 @@ def provoke():
         c.cut( [ 1.0 ] * d, 1.0 )
         wait( c.measure.value )
 
+    drawn()
     documented()
+    examples()
     timed()
 
 
@@ -134,9 +136,112 @@ def documented():
             os.chdir( here )
 
 
+# THE EXAMPLES: the scripts of the gallery ( docs/examples ) and those of pysdot ( docs/examples/pysdot, run through `sdot.pysdot`
+# like a user's pysdot code ) trigger the kernels a user reaches next. Each runs in this process for a bounded time, in a copy of the
+# tree in a scratch directory ( they write pages ): what it has asked of loom by then is in the catalogue, the rest of a long run asks
+# for the same again. `scripts/check_examples.py` runs them on the installed wheel with `LOOM_KERNELS=catalogue`, for a shorter time.
+EXAMPLES_BUILD_SECONDS = 60         # compiling included
+EXAMPLES_CHECK_SECONDS = 30         # nothing to compile
+EXAMPLES_SKIP = { "__init__.py", "test_dask.py", "image_correlation_pyxel.py", "FluidSystem.py", "fast_marching.py" }
+
+
+class ExampleTimeUp( BaseException ):
+    """raised in the main thread when an example has had its time ( not an Exception: an example's `except Exception` lets it through )"""
+
+
+def example_files( root = ROOT ):
+    """`[ ( path, kind ) ]`, kind `docs` or `pysdot`"""
+    base = Path( root ) / "docs" / "examples"
+    return [ ( p, "pysdot" if "pysdot" in p.relative_to( base ).parts else "docs" ) for p in sorted( base.rglob( "*.py" ) )
+             if p.name not in EXAMPLES_SKIP and "util" not in p.relative_to( base ).parts ]
+
+
+def run_example( path, kind, seconds, root = ROOT, strict = False ):
+    """Runs one example for at most `seconds`. Returns "done", "time up", or why it did not run ( a missing module, an error of the
+    script itself: said, not raised ). With `strict`, a kernel missing from the catalogue is raised ( `LOOM_KERNELS=catalogue` )."""
+    import ctypes, os, runpy, shutil, sys, tempfile, threading
+    os.environ.setdefault( "MPLBACKEND", "Agg" )
+    here, main = os.getcwd(), threading.get_ident()
+    with tempfile.TemporaryDirectory() as scratch:
+        scratch = Path( scratch )
+        shutil.copytree( Path( root ) / "docs" / "examples", scratch / "docs" / "examples", ignore = shutil.ignore_patterns( "__pycache__" ) )
+        ( scratch / "docs" / "public" / "examples" / "img" ).mkdir( parents = True )
+        for asset in ( "potato.png", ):                           # an input of the gallery, among the pictures it writes
+            if ( Path( root ) / "docs" / "public" / "examples" / "img" / asset ).is_file():
+                shutil.copy2( Path( root ) / "docs" / "public" / "examples" / "img" / asset, scratch / "docs" / "public" / "examples" / "img" / asset )
+        script = scratch / "docs" / "examples" / Path( path ).relative_to( Path( root ) / "docs" / "examples" )
+        finished = threading.Event()
+        def watch():
+            if not finished.wait( seconds ):
+                ctypes.pythonapi.PyThreadState_SetAsyncExc( ctypes.c_ulong( main ), ctypes.py_object( ExampleTimeUp ) )
+        threading.Thread( target = watch, daemon = True ).start()
+        path_before, argv_before = list( sys.path ), list( sys.argv )
+        os.chdir( scratch )
+        try:
+            if kind == "pysdot":
+                import sdot.pysdot
+                sdot.pysdot.install()
+            sys.path.insert( 0, str( script.parent ) )
+            sys.argv = [ str( script ) ]
+            import contextlib, io
+            with contextlib.redirect_stdout( io.StringIO() ):
+                runpy.run_path( str( script ), run_name = "__main__" )
+            return "done"
+        except ExampleTimeUp:
+            return "time up"
+        except SystemExit:
+            return "done"
+        except Exception as e:                       # the script's own trouble ( a module it needs ): not the catalogue's
+            if strict and "LOOM_KERNELS=catalogue" in str( e ):
+                raise
+            return f"not run ( { type( e ).__name__ }: { str( e )[ :120 ] } )"
+        finally:
+            finished.set()
+            os.chdir( here )
+            sys.path[ : ] = path_before
+            sys.argv[ : ] = argv_before
+
+
+def examples( root = ROOT, seconds = EXAMPLES_BUILD_SECONDS, strict = False ):
+    """Runs `example_files` ( `run_example` ), saying how each went. The numpy driver on a card is skipped, as in `documented`."""
+    import loom
+    from loom.drivers.Framework import UnsupportedDevice
+    if not loom.resolved_device().is_cpu:
+        print( "   examples: not run on a card ( the numpy API of the gallery runs on the CPU kernels; a card is for the snippets above )", flush = True )
+        return
+    for path, kind in example_files( root ):
+        name = f"{ kind }/{ path.name }"
+        try:
+            outcome = run_example( path, kind, seconds, root = root, strict = strict )
+        except UnsupportedDevice as e:
+            outcome = f"skipped ( { e } )"
+        print( f"   example { name }: { outcome }", flush = True )
+        # an example stopped by the clock leaves its frames ( and their arrays ) in the traceback of the exception: freed before the next
+        # one, else the sixteen of them pile up and the 3D timing that follows runs out of memory ( Windows, 16 GB: fast-fail 0xC0000409 )
+        import gc
+        gc.collect()
+
+
+def drawn():
+    """What a page of the visualizer asks of the kernels besides the diagram itself: the outline of the domain ( an unbounded cell cut by
+    the domain ), in 2D and 3D. The gallery draws it after its first frames, which a slow machine never reaches within the time given to an example."""
+    from sdot import Visualizer, PowerDiagram
+    from sdot.PowerDiagram import box_half_spaces
+    rng = np.random.default_rng( 0 )
+    for d in ( 2, 3 ):
+        pd = PowerDiagram( _own_arrays()( rng.uniform( 0.1, 0.9, size = ( 20, d ) ) ), boundaries = box_half_spaces( [ 0 ] * d, [ 1 ] * d ), accelerator = None )
+        pd.add_to_viz( Visualizer( title = "outline" ), seeds = False, domain = True, domain_color = "#888888" )
+
+
 def timed():
     """The kernels whose architecture is a CHOICE: run at a size where they dominate, timed on every architecture the
     machine can behave as (`loom.bench_loop`; a plain loop that runs once when nothing is being built)."""
+    # what the usage above left on a card ( Torch keeps what it freed in a cache ) must not stand in the way of the 5 GB scratch of the
+    # moments of 2e5 points in 3D ( `RESOURCE_EXHAUSTED` on an 11 GB card, torch pass of 2026-12-09 )
+    import gc, sys
+    gc.collect()
+    if "torch" in sys.modules and sys.modules[ "torch" ].cuda.is_available():
+        sys.modules[ "torch" ].cuda.empty_cache()
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.Image import Image
     from sdot.SdotPlan1d import SdotPlan1d
@@ -144,7 +249,7 @@ def timed():
     import loom
     from loom.benchmark import synchronise as wait
     rng = np.random.default_rng( 0 )
-    n = 200000
+    n = 200000 if loom.resolved_device().is_cpu else 20000      # on a card the timing decides nothing ( levels are CPU ); the 3D moments of 2e5 points ask 5 GB of scratch
     own = _own_arrays()
     pos = own( rng.uniform( 0.05, 0.95, size = ( n, 3 ) ) )
     box = box_half_spaces( [ 0 ] * 3, [ 1 ] * 3 )

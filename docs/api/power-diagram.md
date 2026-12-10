@@ -41,6 +41,7 @@ would have removed nothing, so the cells are the SAME, up to rounding errors.
 
 | Attribute | |
 |---|---|
+| `barycenters` | The barycenter of each cell, `[ n, d ]` -- `int x rho / int rho` over the cell, with `rho = 1` when there is no `distribution`. A cell of zero mass keeps its seed. Differentiable like `moment`. |
 | `cells` | All the cells, as one `Cell` batched over the seeds ( in the order of `positions` ) -- to draw or inspect them. With a periodicity, each cell is the whole cell of its seed, around the seed as it was given: it can lie outside the domain, and away from the others ( `add_to_viz` shows its copies by the group too ). |
 | `groups` | The `Groups` of this diagram ( `groups.py` ), in the user's order -- `None` without groups. |
 | `measures` | The measure of each cell, `[ n ]` -- its integral against `distribution` when there is one. Differentiable with respect to the positions, the weights and the parameters of the distribution. |

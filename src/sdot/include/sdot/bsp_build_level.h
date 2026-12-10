@@ -3,6 +3,7 @@
 #include <loom/support/math.h>
 #include <loom/support/common_macros.h>
 #include <loom/support/containers/Vector.h>
+#include "BspSerialReduce.h"
 
 namespace sdot {
 
@@ -80,52 +81,87 @@ HD void bsp_select( auto &&perm, const auto &pos, SI b, SI e, SI t, int ax ) {
 // `( a, b )` such that `w_k <= a . y_k + b` for every seed of the slice -- see
 // `AaBsp.py::_weight_majorant` for WHY the majorant is affine and how the candidate is
 // retained. Same rule, same threshold; only the fit differs (see below).
+//
+// Four sweeps of the slice, each one a REDUCTION: `reduce( acc, step, merge )` runs `step( acc, k )` over `[ b, e )` and gives
+// the result. `BspSerialReduce` is one sweep in order ( the result does not depend on how the nodes are dealt ); a node too
+// large for one worker takes `BspWideReduce` ( `bsp_refresh_majorants.h` ), chunks merged in their order: the same rule, the
+// sums rounded in another order -- the bound stays a bound, `b` being raised over the seeds themselves.
 template<int ct_dim>
-HD void bsp_weight_majorant( const auto &pos, const auto &w, SI b, SI e, auto &&wa_out, auto &&wb_out ) {
+HD void bsp_weight_majorant_with( const auto &pos, const auto &w, SI b, SI e, auto &&wa_out, auto &&wb_out, const auto &reduce ) {
     using TF = typename DECAYED_TYPE_OF( pos )::TF;
+    using V = Vector<TF,ct_dim>;
 
     const SI m = e - b;
 
-    TF wmin = TF( w( b ) ), wmax = wmin, wsum = 0;
-    auto psum = Vector<TF,ct_dim>::zeros();
-    auto plo = Vector<TF,ct_dim>::with_func( [&]( PI d ) { return TF( pos( b, d ) ); } ), phi = plo;
-    for ( SI k = b; k < e; ++k ) {
+    // ---- the weights' range and sum, the positions' sum and box
+    struct Range { bool any; TF wmin, wmax, wsum; V psum, plo, phi; };
+    const Range rg = reduce( Range{ false, 0, 0, 0, V::zeros(), V::zeros(), V::zeros() }, [&]( Range &r, SI k ) {
         const TF v = TF( w( k ) );
-        wmin = v < wmin ? v : wmin;
-        wmax = v > wmax ? v : wmax;
-        wsum += v;
+        if ( ! r.any ) {
+            r.any = true;
+            r.wmin = v;
+            r.wmax = v;
+            for ( int d = 0; d < ct_dim; ++d ) {
+                r.plo[ d ] = TF( pos( k, d ) );
+                r.phi[ d ] = r.plo[ d ];
+            }
+        }
+        r.wmin = v < r.wmin ? v : r.wmin;
+        r.wmax = v > r.wmax ? v : r.wmax;
+        r.wsum += v;
         for ( int d = 0; d < ct_dim; ++d ) {
             const TF y = TF( pos( k, d ) );
-            psum[ d ] += y;
-            plo[ d ] = y < plo[ d ] ? y : plo[ d ];
-            phi[ d ] = y > phi[ d ] ? y : phi[ d ];
+            r.psum[ d ] += y;
+            r.plo[ d ] = y < r.plo[ d ] ? y : r.plo[ d ];
+            r.phi[ d ] = y > r.phi[ d ] ? y : r.phi[ d ];
         }
-    }
-    const TF spread = wmax - wmin;
+    }, []( Range &r, const Range &o ) {
+        if ( ! o.any )
+            return;
+        if ( ! r.any ) {
+            r = o;
+            return;
+        }
+        r.wmin = o.wmin < r.wmin ? o.wmin : r.wmin;
+        r.wmax = o.wmax > r.wmax ? o.wmax : r.wmax;
+        r.wsum += o.wsum;
+        for ( int d = 0; d < ct_dim; ++d ) {
+            r.psum[ d ] += o.psum[ d ];
+            r.plo[ d ] = o.plo[ d ] < r.plo[ d ] ? o.plo[ d ] : r.plo[ d ];
+            r.phi[ d ] = o.phi[ d ] > r.phi[ d ] ? o.phi[ d ] : r.phi[ d ];
+        }
+    } );
+    const TF wmax = rg.wmax, spread = rg.wmax - rg.wmin;
 
-    auto a = Vector<TF,ct_dim>::zeros();
+    auto a = V::zeros();
     if ( m >= 2 * ( ct_dim + 1 ) && spread > 0 ) {
         const TF inv = TF( 1 ) / TF( m );
-        const auto pm = Vector<TF,ct_dim>::with_func( [&]( PI d ) { return psum[ d ] * inv; } );
-        const TF wm = wsum * inv;
+        const auto pm = V::with_func( [&]( PI d ) { return rg.psum[ d ] * inv; } );
+        const TF wm = rg.wsum * inv;
 
         // the NORMAL EQUATIONS of the centered least squares, `[ q^T q | q^T dw ]`, solved by Gauss
         // with partial pivoting. The host goes through an SVD (`lstsq`) instead, better conditioned -- and that
         // need not be the case here: whatever `a` comes out, the `b` computed below is RAISED
         // until it majorizes, so a mediocre fit can only prune less, never lie.
-        TF A[ ct_dim ][ ct_dim + 1 ];
+        struct Normal { TF A[ ct_dim ][ ct_dim + 1 ]; };
+        Normal n0;
         for ( int i = 0; i < ct_dim; ++i )
             for ( int j = 0; j <= ct_dim; ++j )
-                A[ i ][ j ] = 0;
-        for ( SI k = b; k < e; ++k ) {
+                n0.A[ i ][ j ] = 0;
+        Normal ne = reduce( n0, [&]( Normal &s, SI k ) {
             const TF dw = TF( w( k ) ) - wm;
             for ( int i = 0; i < ct_dim; ++i ) {
                 const TF qi = TF( pos( k, i ) ) - pm[ i ];
                 for ( int j = 0; j < ct_dim; ++j )
-                    A[ i ][ j ] += qi * ( TF( pos( k, j ) ) - pm[ j ] );
-                A[ i ][ ct_dim ] += qi * dw;
+                    s.A[ i ][ j ] += qi * ( TF( pos( k, j ) ) - pm[ j ] );
+                s.A[ i ][ ct_dim ] += qi * dw;
             }
-        }
+        }, []( Normal &s, const Normal &o ) {
+            for ( int i = 0; i < ct_dim; ++i )
+                for ( int j = 0; j <= ct_dim; ++j )
+                    s.A[ i ][ j ] += o.A[ i ][ j ];
+        } );
+        auto &A = ne.A;
 
         bool ok = true;
         for ( int c = 0; c < ct_dim && ok; ++c ) {
@@ -149,7 +185,7 @@ HD void bsp_weight_majorant( const auto &pos, const auto &w, SI b, SI e, auto &&
         }
 
         if ( ok ) {
-            auto fit = Vector<TF,ct_dim>::zeros();
+            auto fit = V::zeros();
             for ( int i = ct_dim - 1; i >= 0; --i ) {
                 TF s = A[ i ][ ct_dim ];
                 for ( int j = i + 1; j < ct_dim; ++j )
@@ -157,16 +193,27 @@ HD void bsp_weight_majorant( const auto &pos, const auto &w, SI b, SI e, auto &&
                 fit[ i ] = s / A[ i ][ i ];
             }
 
-            TF rmin = 0, rmax = 0, ramax = 0;
-            for ( SI k = b; k < e; ++k ) {
+            struct Residual { bool any; TF rmin, rmax, ramax; };
+            const Residual rs = reduce( Residual{ false, 0, 0, 0 }, [&]( Residual &r, SI k ) {
                 TF ay = 0;
                 for ( int d = 0; d < ct_dim; ++d )
                     ay += fit[ d ] * TF( pos( k, d ) );
-                const TF r = TF( w( k ) ) - ay;
-                if ( k == b ) { rmin = r; rmax = r; }
-                else { rmin = r < rmin ? r : rmin; rmax = r > rmax ? r : rmax; }
-                ramax = sdot::fabs( ay ) > ramax ? sdot::fabs( ay ) : ramax;
-            }
+                const TF v = TF( w( k ) ) - ay;
+                if ( ! r.any ) { r.any = true; r.rmin = v; r.rmax = v; }
+                else { r.rmin = v < r.rmin ? v : r.rmin; r.rmax = v > r.rmax ? v : r.rmax; }
+                r.ramax = sdot::fabs( ay ) > r.ramax ? sdot::fabs( ay ) : r.ramax;
+            }, []( Residual &r, const Residual &o ) {
+                if ( ! o.any )
+                    return;
+                if ( ! r.any ) {
+                    r = o;
+                    return;
+                }
+                r.rmin = o.rmin < r.rmin ? o.rmin : r.rmin;
+                r.rmax = o.rmax > r.rmax ? o.rmax : r.rmax;
+                r.ramax = o.ramax > r.ramax ? o.ramax : r.ramax;
+            } );
+            const TF rmin = rs.rmin, rmax = rs.rmax, ramax = rs.ramax;
 
             // the tightening that CHANCE already gives to `d + 1` parameters on `m` points: without
             // this correction a node of purely random weights would retain the affine fit one time
@@ -179,7 +226,7 @@ HD void bsp_weight_majorant( const auto &pos, const auto &w, SI b, SI e, auto &&
             // `AaBsp.py::_weight_majorant`.
             bool well_behaved = true;
             for ( int d = 0; d < ct_dim; ++d )
-                if ( sdot::fabs( fit[ d ] ) * ( phi[ d ] - plo[ d ] ) > 8 * spread )
+                if ( sdot::fabs( fit[ d ] ) * ( rg.phi[ d ] - rg.plo[ d ] ) > 8 * spread )
                     well_behaved = false;
             // the SLACK of each candidate, the rounding margin included: the margin grows with `|a . y|`, i.e. with the
             // distance of the node to the origin, and the slope is worth it only while it stays below the constant's
@@ -190,15 +237,24 @@ HD void bsp_weight_majorant( const auto &pos, const auto &w, SI b, SI e, auto &&
         }
     }
 
-    TF bb = 0, amax = 0;
-    for ( SI k = b; k < e; ++k ) {
+    struct Raise { bool any; TF bb, amax; };
+    const Raise rs = reduce( Raise{ false, 0, 0 }, [&]( Raise &r, SI k ) {
         TF ay = 0;
         for ( int d = 0; d < ct_dim; ++d )
             ay += a[ d ] * TF( pos( k, d ) );
         const TF v = TF( w( k ) ) - ay;
-        if ( k == b ) bb = v; else bb = v > bb ? v : bb;
-        amax = sdot::fabs( ay ) > amax ? sdot::fabs( ay ) : amax;
-    }
+        if ( ! r.any ) { r.any = true; r.bb = v; } else r.bb = v > r.bb ? v : r.bb;
+        r.amax = sdot::fabs( ay ) > r.amax ? sdot::fabs( ay ) : r.amax;
+    }, []( Raise &r, const Raise &o ) {
+        if ( ! o.any )
+            return;
+        if ( ! r.any ) {
+            r = o;
+            return;
+        }
+        r.bb = o.bb > r.bb ? o.bb : r.bb;
+        r.amax = o.amax > r.amax ? o.amax : r.amax;
+    } );
 
     for ( int d = 0; d < ct_dim; ++d )
         wa_out( d ) = a[ d ];
@@ -206,7 +262,13 @@ HD void bsp_weight_majorant( const auto &pos, const auto &w, SI b, SI e, auto &&
     // a rounding MARGIN on the constant, and on it alone -- see `_weight_majorant`: `b` is
     // the only term that the host and the kernel would compute differently, and a `b` rounded
     // down would cease to majorize.
-    wb_out = bb + TF( 1e-6 ) * ( sdot::fabs( bb ) + spread + amax );
+    wb_out = rs.bb + TF( 1e-6 ) * ( sdot::fabs( rs.bb ) + spread + rs.amax );
+}
+
+/// the majorant of the slice `[ b, e )`, one sweep in order ( see `bsp_weight_majorant_with` )
+template<int ct_dim>
+HD void bsp_weight_majorant( const auto &pos, const auto &w, SI b, SI e, auto &&wa_out, auto &&wb_out ) {
+    bsp_weight_majorant_with<ct_dim>( pos, w, b, e, wa_out, wb_out, BspSerialReduce{ b, e } );
 }
 
 /// the majorant of ONE node, redone on fresh weights ( `AaBsp.refresh_weight_majorants` ): the
@@ -223,97 +285,6 @@ HD void bsp_refresh_majorant( const auto &src, const auto &beg, const auto &end,
     }
     bsp_weight_majorant<ct_dim>( src.positions, src.weights, b, e, wa_out, wb_out );
 }
-
-/// the affine majorant of ONE node and its quadratic one in the same work-item ( `AaBsp.refresh_weight_majorants` ): one call
-HD void bsp_refresh_majorant_quad( const auto &src, const auto &beg, const auto &end, const auto &box, auto &&wa_out, auto &&wb_out,
-                                   auto &&wc_out, auto &&wq_out );
-
-/// THE QUADRATIC MAJORANT of ONE node, on top of its affine one ( `AaBsp.refresh_quad_majorants` ):
-///
-///     w( y ) <= wa . y + wb - wq + sum_d wc_d ( y_d - m_d )^2,      m the centre of the node's box
-///
-/// The residual of the affine majorant `r = w - wa . y` is fitted by least squares on `( 1, u_d^2 )`, `u = y - m`, its
-/// curvatures capped at `0.9` -- the pruning test minimizes `|x - y|^2 - wa . y - wc . u^2` over the box, which stays
-/// convex, hence a clamp per axis --, then the constant LOWERED as much as the seeds allow ( `wq >= 0` ): the affine
-/// majorant alone stays a majorant, for whoever does not read the quadratic one. A potential of optimal transport curves
-/// ( `|y|^2 - w` is convex ), and the curvature is what makes the affine majorant of a large node loose: measured on
-/// grids of Diracs, the mean slack of a 16 x 16 block drops from 74 to 42, and the boxes the walk opens by a half.
-/// `wc = 0, wq = 0` -- the affine majorant -- when the fit does not tighten ( criterion 2 of `AaBsp.quad_majorant_policy` ).
-HD void bsp_quad_majorant( const auto &src, const auto &beg, const auto &end, const auto &box, const auto &wa, const auto &wb,
-                           auto &&wc_out, auto &&wq_out ) {
-    constexpr int ct_dim = CT_VALUE( src.nb_dims );
-    using TF = typename DECAYED_TYPE_OF( src.positions )::TF;
-    const SI b = SI( beg ), e = SI( end ), m = e - b;
-    for ( int d = 0; d < ct_dim; ++d )
-        wc_out( d ) = 0;
-    wq_out = 0;
-    if ( m < 2 * ( ct_dim + 1 ) )
-        return;
-
-    TF mid[ ct_dim ], a[ ct_dim ];
-    for ( int d = 0; d < ct_dim; ++d ) {
-        mid[ d ] = ( TF( box( 0, d ) ) + TF( box( 1, d ) ) ) / 2;
-        a[ d ] = TF( wa( d ) );
-    }
-    auto residual = [&]( SI k ) { TF r = TF( src.weights( k ) ); for ( int d = 0; d < ct_dim; ++d ) r -= a[ d ] * TF( src.positions( k, d ) ); return r; };
-
-    // the normal equations on ( 1, u_0^2, ..., u_{D-1}^2 ), the residuals SHIFTED by the first one ( conditioning, without a pass )
-    constexpr int P = ct_dim + 1;
-    const TF rm = residual( b );
-    TF A[ P ][ P + 1 ];
-    for ( int i = 0; i < P; ++i ) for ( int j = 0; j <= P; ++j ) A[ i ][ j ] = 0;
-    for ( SI k = b; k < e; ++k ) {
-        TF f[ P ];
-        f[ 0 ] = 1;
-        for ( int d = 0; d < ct_dim; ++d ) { const TF u = TF( src.positions( k, d ) ) - mid[ d ]; f[ d + 1 ] = u * u; }
-        const TF r = residual( k ) - rm;
-        for ( int i = 0; i < P; ++i ) { for ( int j = 0; j < P; ++j ) A[ i ][ j ] += f[ i ] * f[ j ]; A[ i ][ P ] += f[ i ] * r; }
-    }
-    for ( int i = 0; i < P; ++i ) A[ i ][ i ] += TF( 1e-12 ) * ( A[ i ][ i ] + TF( 1e-300 ) );   // ( an axis with one coordinate only: no curvature )
-    for ( int c = 0; c < P; ++c ) {
-        int p = c;
-        for ( int i = c + 1; i < P; ++i ) if ( sdot::fabs( A[ i ][ c ] ) > sdot::fabs( A[ p ][ c ] ) ) p = i;
-        if ( ! ( sdot::fabs( A[ p ][ c ] ) > 0 ) ) return;
-        if ( p != c ) for ( int j = c; j <= P; ++j ) { const TF t = A[ c ][ j ]; A[ c ][ j ] = A[ p ][ j ]; A[ p ][ j ] = t; }
-        for ( int i = c + 1; i < P; ++i ) { const TF f = A[ i ][ c ] / A[ c ][ c ]; for ( int j = c; j <= P; ++j ) A[ i ][ j ] -= f * A[ c ][ j ]; }
-    }
-    TF x[ P ];
-    for ( int i = P - 1; i >= 0; --i ) { TF s = A[ i ][ P ]; for ( int j = i + 1; j < P; ++j ) s -= A[ i ][ j ] * x[ j ]; x[ i ] = s / A[ i ][ i ]; }
-    TF c[ ct_dim ];
-    for ( int d = 0; d < ct_dim; ++d ) {
-        c[ d ] = x[ d + 1 ];
-        if ( ! ( c[ d ] == c[ d ] ) || sdot::fabs( c[ d ] ) > TF( 1e30 ) ) return;   // ( a NaN or a blow-up: the affine one )
-        c[ d ] = c[ d ] < TF( 0.9 ) ? c[ d ] : TF( 0.9 );
-    }
-
-    // the constant of the quadratic majorant, and the margin of `bsp_weight_majorant` on it
-    TF bq = 0, big = 0, rmin = 0, rmax = 0;
-    for ( SI k = b; k < e; ++k ) {
-        TF q = 0;
-        for ( int d = 0; d < ct_dim; ++d ) { const TF u = TF( src.positions( k, d ) ) - mid[ d ]; q += c[ d ] * u * u; }
-        const TF r = residual( k ), v = r - q;
-        bq = k == b || v > bq ? v : bq;
-        rmin = k == b || r < rmin ? r : rmin;
-        rmax = k == b || r > rmax ? r : rmax;
-        big = sdot::fabs( r ) + sdot::fabs( q ) > big ? sdot::fabs( r ) + sdot::fabs( q ) : big;
-    }
-    bq += TF( 1e-6 ) * ( sdot::fabs( bq ) + big );
-    const TF drop = TF( wb ) - bq;
-    // kept only if it lowers the constant by a QUARTER of the spread of the affine residuals at least: a slight tightening
-    // does not pay for the curvature terms of the test ( measured: noisy potentials of random clouds )
-    if ( ! ( drop > TF( 0.25 ) * ( rmax - rmin ) ) )
-        return;
-    for ( int d = 0; d < ct_dim; ++d )
-        wc_out( d ) = c[ d ];
-    wq_out = drop;
-}
-
-HD void bsp_refresh_majorant_quad( const auto &src, const auto &beg, const auto &end, const auto &box, auto &&wa_out, auto &&wb_out,
-                                   auto &&wc_out, auto &&wq_out ) {
-    bsp_refresh_majorant( src, beg, end, wa_out, wb_out );
-    bsp_quad_majorant( src, beg, end, box, wa_out, wb_out, wc_out, wq_out );
-}
-
 
 // The body of the level, for the node whose slice is `[ beg_in, end_in )`.
 //

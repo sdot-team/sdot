@@ -56,7 +56,7 @@ a, b = a[ keep ], b[ keep ]
 t = cx.facets.measures[ keep ] / np.linalg.norm( cx.facets.seed_vectors[ keep ], axis = 1 )
 L = sp.coo_matrix( ( np.concatenate( [ t, t, -t, -t ] ),
                      ( np.concatenate( [ a, b, a, b ] ), np.concatenate( [ a, b, b, a ] ) ) ), shape = ( n, n ) ).tocsr()
-M = sp.diags( cx.cells.measures )
+M = sp.diags( [ cx.cells.measures ], [ 0 ] )
 ```
 
 Below, a hot disc and a cold band diffuse. The disc sits across the corner of the square, so it is a single disc on the torus. Each flux leaves one cell and enters another, so the total heat $\sum_i |C_i| \, u_i$ is conserved exactly: $0.029209$ at every step.

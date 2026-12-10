@@ -39,8 +39,10 @@
 #include "../diagram/Ops.h"
 #include "../integration/SimplexRule.h"
 #include "../bsp_build_level.h"
+#include "../bsp_refresh_majorants.h"
 #include "Laplacian.h"
 #include "Groups.h"
+#include "GraphGuess.h"
 #include "Rings2D.h"
 #include "UnweightedSeeds.h"
 #include "Rings3D.h"
@@ -295,6 +297,8 @@ struct Sweep {
     /// the tree's majorants describe the current weights. The storage comes in consistent ( the `Adjoint.h` diagram, whose
     /// majorants are inputs, is never written ); `set_weights` makes them stale, `ensure_majorants` redoes them
     bool   maj_fresh  = true;
+    double maj_shift  = 0;                               ///< how much the majorants were loosened by `shift_majorants` ( 0 once redone )
+    bool   graph_hints = false;                          ///< `load_graph` gave the weights of the previous call
 
     /// `pd_in` : the storage as it comes in ( its memories, `memo_*`, are copied into those of `pd` )
     Sweep( const CpuQueue &queue, PD &pd, const auto &pd_in, const Dom &dom, const Dist &dist, SI cap0 )
@@ -333,15 +337,54 @@ struct Sweep {
             grp.build();
         }
         if constexpr ( requires { PD::has_memo; } ) {
-            if constexpr ( PD::has_memo ) {              // the memory : the previous memories, or nothing
+            if constexpr ( PD::has_memo ) {              // the memory : the previous memories, or nothing ( counts 0: no walk reads garbage )
                 const SI K = SI( pd.memo_nbrs.shape( 1 ) );
                 for ( SI k = 0; k < n; ++k ) {
-                    const int c = int( pd_in.memo_counts( k ) );
+                    int c = 0;
+                    if constexpr ( DECAYED_TYPE_OF( pd_in.memo_counts )::is_valid )
+                        c = int( pd_in.memo_counts( k ) );
                     pd.memo_counts( k ) = c;
-                    for ( SI q = 0; q < c && q < K; ++q )
-                        pd.memo_nbrs( k, q ) = int( pd_in.memo_nbrs( k, q ) );
+                    if constexpr ( DECAYED_TYPE_OF( pd_in.memo_counts )::is_valid )
+                        for ( SI q = 0; q < c && q < K; ++q )
+                            pd.memo_nbrs( k, q ) = int( pd_in.memo_nbrs( k, q ) );
                 }
             }
+        }
+    }
+
+    /// THE GRAPH OF A PREVIOUS CALL ( `GraphGuess.h` ): its CSR and the hints of what can be skipped, the guess of the rings' first
+    /// sweep -- a lone `PowerDiagram` that keeps its graph from one `measures` to the next ( `PowerDiagram_Bsp._measures_by_sweep` ).
+    /// Without rings for these types, nothing
+    void load_graph( const auto &off, const auto &nb, const auto &lvl, const auto &slack, const auto &wprev ) {
+        if constexpr ( rings_possible )
+            if ( rings_mode && rings_ready() ) { GraphGuess::load( rings, off, nb, lvl, slack, wprev, queue, nt ); graph_hints = true; }
+        if constexpr ( rings3_possible )
+            if ( rings_mode && rings3_ready() ) { GraphGuess::load( rings3, off, nb, lvl, slack, wprev, queue, nt ); graph_hints = true; }
+    }
+
+    /// ... or from the neighbour memory a per-cell kernel wrote ( the call after the first one, `GraphGuess::load_memo` )
+    void load_graph_memo( const auto &nbrs, const auto &counts ) {
+        if constexpr ( rings_possible )
+            if ( rings_mode && rings_ready() )
+                GraphGuess::load_memo( rings, nbrs, counts, queue, nt );
+        if constexpr ( rings3_possible )
+            if ( rings_mode && rings3_ready() )
+                GraphGuess::load_memo( rings3, nbrs, counts, queue, nt );
+    }
+
+    /// ... and the graph of the last sweep, with its hints, written into the tensors of this call ( an empty graph when no rings ran )
+    void save_graph( auto &&off, auto &&nb, auto &&lvl, auto &&slack, auto &&wprev, auto &&need ) {
+        if constexpr ( rings_possible )
+            if ( rings.have ) { GraphGuess::save( rings, off, nb, lvl, slack, wprev, need, queue, nt ); return; }
+        if constexpr ( rings3_possible )
+            if ( rings3.have ) { GraphGuess::save( rings3, off, nb, lvl, slack, wprev, need, queue, nt ); return; }
+        need( 0 ) = 0;
+        for ( SI i = 0; i < SI( off.shape( 0 ) ); ++i )
+            off( i ) = 0;
+        for ( SI i = 0; i < SI( lvl.shape( 0 ) ); ++i ) {
+            lvl( i ) = 2;
+            slack( i ) = 0.0f;
+            wprev( i ) = 0.0;
         }
     }
 
@@ -445,19 +488,12 @@ struct Sweep {
             return;
         const double t0 = now();
         if constexpr ( requires { pd.sorted_weights; } ) {
-            const SI nb_nodes = SI( pd.tree.node_begin.shape( 0 ) );
-            queue.run_threads( nt, [&]( int t ) {
-                SI b, e;
-                thread_range( nb_nodes, t, nt, b, e );
-                for ( SI m = b; m < e; ++m ) {
-                    // ( and the quadratic majorant, `AaBsp.node_wc`, when the tree came with one: `AaBsp.quad_majorant_policy` )
-                    if constexpr ( requires { PD::has_quad; } && PD::has_quad )
-                        bsp_refresh_majorant_quad( pd.sorted_cloud(), pd.tree.node_begin( m ), pd.tree.node_end( m ), pd.tree.node_box( m ),
-                                                   pd.tree.node_wa( m ), pd.tree.node_wb( m ), pd.tree.node_wc( m ), pd.tree.node_wq( m ) );
-                    else
-                        bsp_refresh_majorant( pd.sorted_cloud(), pd.tree.node_begin( m ), pd.tree.node_end( m ), pd.tree.node_wa( m ), pd.tree.node_wb( m ) );
-                }
-            } );
+            // ( the large nodes by every worker, the others in turn: `bsp_refresh_majorants.h` )
+            const auto &cloud = pd.sorted_cloud();
+            bsp_refresh_majorants<D>( queue, nt, cloud.positions, cloud.weights, SI( pd.tree.node_begin.shape( 0 ) ),
+                                      [&]( SI m ) { return SI( pd.tree.node_begin( m ) ); }, [&]( SI m ) { return SI( pd.tree.node_end( m ) ); },
+                                      [&]( SI m ) -> decltype( auto ) { return pd.tree.node_wa( m ); },
+                                      [&]( SI m ) -> decltype( auto ) { return pd.tree.node_wb( m ); } );
         } else if constexpr ( requires { pd.node_majorant( SI( 0 ), pd.node_wa( SI( 0 ) ), pd.node_wb( SI( 0 ) ) ); } ) {
             const SI nb_nodes = pd.nb_nodes();
             queue.run_threads( nt, [&]( int t ) {
@@ -468,7 +504,51 @@ struct Sweep {
             } );
         }
         maj_fresh = true;
+        maj_shift = 0;
         t_majorant += now() - t0;
+    }
+
+    /// THE MAJORANTS SHIFTED rather than redone, for a lone `PowerDiagram` from one `measures` to the next
+    /// ( `PowerDiagram_Bsp._measures_by_sweep` ). Those of `pd_in` hold for the weights of the previous call, `Wp`, which came with
+    /// its graph ( `load_graph` ), and were already loosened by `acc_in`. An affine majorant `w( y ) <= a . y + b` still holds for
+    /// weights that moved by at most `delta` if `b` grows by `delta`: exact, O( nodes ) where a refresh is O( n ), and what the
+    /// walks of the few cells without a guess ( empty before ) need. The shifts add up; past a quarter of the squared spacing of the
+    /// seeds, the next walk redoes the majorants ( `ensure_majorants`, then 0 ). Without the weights of the previous call ( no graph,
+    /// or one from the neighbour memory ), the majorants are redone here. After this, `pd`'s majorants hold for the current weights,
+    /// loosened by `maj_shift`
+    void shift_majorants( const auto &pd_in, double acc_in ) {
+        if constexpr ( requires { pd.sorted_weights; } ) {
+            const SI n = pd.nb_seeds(), nb_nodes = SI( pd.tree.node_begin.shape( 0 ) );
+            const double *wp = nullptr;
+            if constexpr ( rings_possible ) if ( graph_hints && rings.have && SI( rings.Wp.size() ) == n ) wp = rings.Wp.data();
+            if constexpr ( rings3_possible ) if ( graph_hints && rings3.have && SI( rings3.Wp.size() ) == n ) wp = rings3.Wp.data();
+            if ( wp == nullptr || ! ( acc_in >= 0 ) ) { ensure_majorants(); return; }
+            const double t0 = now();
+            std::vector<double> dm( nt, 0.0 );
+            queue.run_threads( nt, [&]( int t ) {
+                SI b, e; thread_range( n, t, nt, b, e );
+                double m = 0;
+                for ( SI k = b; k < e; ++k ) { const double d = std::fabs( double( pd.weight( k ) ) - wp[ k ] ); m = d > m || d != d ? d : m; }
+                dm[ t ] = m;
+            } );
+            double delta = 0;
+            for ( double m : dm ) delta = m > delta || m != m ? m : delta;
+            if ( ! ( delta <= 1e300 ) ) { ensure_majorants(); return; }
+            double vol = 1;                                  // ( the root's box: the spacing of the seeds )
+            for ( int d = 0; d < D; ++d ) vol *= double( pd_in.tree.node_box( 0, 1, d ) ) - double( pd_in.tree.node_box( 0, 0, d ) );
+            const double h2 = std::pow( vol / double( std::max<SI>( n, 1 ) ), 2.0 / D );
+            queue.run_threads( nt, [&]( int t ) {
+                SI b, e; thread_range( nb_nodes, t, nt, b, e );
+                for ( SI m = b; m < e; ++m ) {
+                    for ( int d = 0; d < D; ++d ) pd.tree.node_wa( m, d ) = pd_in.tree.node_wa( m, d );
+                    pd.tree.node_wb( m ) = TF( double( pd_in.tree.node_wb( m ) ) + delta );
+                }
+            } );
+            maj_shift = acc_in + delta;
+            maj_fresh = maj_shift <= 0.25 * h2;
+            t_majorant += now() - t0;
+        } else
+            ensure_majorants();
     }
 
     /// RINGS: a bounded domain of few edges; a density that is one constant pixel over it is `flat` -- checked at every sweep ( the
@@ -487,6 +567,7 @@ struct Sweep {
                 if ( ! ( ar > 0 ) )
                     return false;
                 rings.setup( n, nt, c.vx, c.vy, c.cid, c.nb );
+                rings.clear_cells( queue );
                 set_images( rings.img );
                 if constexpr ( groups ) for ( SI k = 0; k < n; ++k ) rings.forced[ k ] = pd.seed_parent( k ) >= 0;
                 queue.run_threads( nt, [&]( int t ) {
@@ -539,11 +620,13 @@ struct Sweep {
         look_at_weights();
         double *a = a_all.data() + off;
         const SI n = pd.nb_seeds();
+        const SI o = std::min( SI( rings.lvl.size() ), n );   // ( uninitialized arrays: the new tail zeroed here, by the threads )
         rings.W.resize( n ); rings.lvl.resize( n ); rings.slack.resize( n );
         if constexpr ( ground ) rings_sk.assign( n, 0.0 );
         queue.run_threads( nt, [&]( int t ) {
             SI b, e; thread_range( n, t, nt, b, e );
             for ( SI k = b; k < e; ++k ) rings.W[ k ] = double( pd.weight( k ) );
+            for ( SI k = std::max( b, o ); k < e; ++k ) { rings.lvl[ k ] = 0; rings.slack[ k ] = 0; }
         } );
         struct alignas( 256 ) Work { Local c, piece; };  // ( one cache line each: the cells are written all the time )
         std::vector<Work> wk( nt );
@@ -635,6 +718,7 @@ struct Sweep {
             if ( ! c.load( dom ) ) return false;
             const bool fresh = ! rings3.ready;
             if ( ! rings3.setup( c, n, nt, pos ) ) return false;
+            rings3.clear_cells( queue );
             if ( rings3.img.n == 0 ) set_images( rings3.img );
             if ( fresh || ! rings3.zones_ready )
                 if constexpr ( groups ) for ( SI k = 0; k < n; ++k ) rings3.forced[ k ] = pd.seed_parent( k ) >= 0;
@@ -662,7 +746,14 @@ struct Sweep {
         const SI n = pd.nb_seeds();
         struct alignas( 256 ) Work { Local c, piece; };
         std::vector<Work> wk( nt );
-        rings3.lvl.resize( n ); rings3.slack.resize( n );
+        {
+            const SI o = std::min( SI( rings3.lvl.size() ), n );   // ( uninitialized arrays: the new tail zeroed here, by the threads )
+            rings3.lvl.resize( n ); rings3.slack.resize( n );
+            queue.run_threads( nt, [&]( int t ) {
+                SI b, e; thread_range( n, t, nt, b, e );
+                for ( SI k = std::max( b, o ); k < e; ++k ) { rings3.lvl[ k ] = 0; rings3.slack[ k ] = 0; }
+            } );
+        }
         if constexpr ( ground ) rings_sk.assign( n, 0.0 );
         for ( ;; ) {
             for ( int t = 0; t < nt; ++t ) {

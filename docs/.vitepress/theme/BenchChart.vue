@@ -1,11 +1,15 @@
 <script setup>
 // The scaling charts of the performance page ( `CHARTS` of `benchTables.js` ): one log-log panel per row, the threads of the
-// CPU machine of `SOURCES.cpu` along x, then the cards of `SOURCES.gpu` as single points at their number of SMs. y: cycles
-// ( time x the measured clock ), or the times when a run has no clock. A row with `on: 'gpu'` is a panel of the first card of
-// `SOURCES.gpu` that ran it: each series draws there its `card` runs ( `{ m, v }` ), in the series' colour.
-import { computed } from 'vue'
+// CPU machine of the tab ( x86, arm: `SOURCES` ) along x. y: cycles ( time x the measured clock ), or the times when a run has
+// no clock. The Cuda tab: over the diracs ( `x: 'n'` ) the same curves with the cards' ones added ( the x86 reference on
+// REF_THREADS threads ); otherwise a table of the same numbers: a row per panel, a column per series with a card run
+// ( `gpu: { m, v }` ), the cards side by side ( `cudaView` ).
+import { computed, ref } from 'vue'
 import { CHARTS } from './benchTables.js'
 import { sources, hwOf, cpuName, gpuName, smsOf, smClockOf, findAll, kindOf } from './benchData.js'
+import { TABS } from './perfTab.js'
+import BenchTable from './BenchTable.vue'
+import TabBar from './TabBar.vue'
 
 const props = defineProps( { chart: { type: String, required: true } } )
 
@@ -44,13 +48,17 @@ const clockOf = ( mach, kind, r ) => {
   return kind === 'gpu' && smClockOf( hwOf( mach, 'gpu' ) ) ? { clock: smClockOf( hwOf( mach, 'gpu' ) ), est: true } : {}
 }
 
-const view = computed( () => {
+// the x86 threads the cards are compared with ( 128 cores is not a usual machine )
+const REF_THREADS = 64
+const tab = ref( 'x86' )
+const buildView = t => {
   const c = CHARTS[ props.chart ]
-  if ( !c ) return null
+  if ( !c || ( t === 'cuda' && c.x !== 'n' ) ) return null
   // ( `x: 'error'`: the relative error of each run along a log axis, read like the points )
   const byErr = c.x === 'error', byN = c.x === 'n' || byErr, byDim = c.x === 'dim'
-  const cpu = sources( 'cpu' )[ 0 ], gpus = sources( 'gpu' )
-  const cpuThreads = hwOf( cpu, 'cpu' ).physical_cores ?? 'all'
+  const onCuda = t === 'cuda'
+  const cpu = sources( onCuda ? 'x86' : t )[ 0 ], gpus = onCuda ? sources( 'cuda' ) : []
+  const cpuThreads = onCuda ? REF_THREADS : hwOf( cpu, 'cpu' ).physical_cores ?? 'all'
   const cards = gpus.map( ( mach, k ) => { const hw = hwOf( mach, 'gpu' ); return { name: gpuName( hw ), sms: smsOf( hw ), shape: SHAPES[ k ], k } } )
   // a point of a run: x the threads ( or the card's SMs ), or the number of diracs
   // ( over the errors, a curve joins its points in the order of their size, `m`: the error need not decrease with it )
@@ -61,12 +69,17 @@ const view = computed( () => {
     return ( m ? findAll( mach, kind, row, m ) : [] ).map( r => point( mach, kind, r, v( r ), card ) )
       .filter( p => p.x > 0 && p.ns > 0 && !seen.has( p.x ) && seen.add( p.x ) ).sort( ( a, b ) => byErr ? a.ord - b.ord : a.x - b.x )
   }
-  const panels = c.rows.map( row => ( {
+  if ( !cpu ) return null
+  const panels = c.rows.filter( row => row.on !== 'gpu' ).map( row => ( {
     // ( a card's panel: named after the first card that ran one of its series )
     label: row.on === 'gpu' ? row.label.replace( '{card}', gpuName( hwOf( gpus.find( g => c.series.some( s => s.card && findAll( g, 'gpu', row, s.card.m ).length ) ) ?? gpus[ 0 ], 'gpu' ) ) )
                             : row.label.replace( '{cpu}', cpuName( hwOf( cpu, 'cpu' ) ) ),
     series: c.series.map( ( s, i ) => {
-      const m = typeof s.m === 'function' ? s.m( row ) : s.m
+      let m = typeof s.m === 'function' ? s.m( row ) : s.m
+      if ( onCuda ) {
+        if ( !s.gpu ) return { label: s.label, i: s.color ?? i, dash: s.dash, line: [], dots: [], cardLines: [] }
+        if ( m?.threads === 'cores' ) m = { ...m, threads: REF_THREADS }
+      }
       if ( s.exact ) {
         // an exact method: no error to place it on, a level at its time ( on a card's panel, its `card` run )
         const r = row.on === 'gpu' ? ( s.card ? gpus.map( g => findAll( g, 'gpu', row, s.card.m )[ 0 ] ).find( Boolean ) : null )
@@ -91,6 +104,7 @@ const view = computed( () => {
                cardLines: byN ? onCards.filter( l => l.length ) : [] }
     } ),
   } ) )
+  if ( onCuda && !panels.some( p => p.series.some( s => s.cardLines.length ) ) ) return null
   const pts = s => [ ...s.line, ...s.dots, ...s.cardLines.flat() ]
   const levels = p => p.series.filter( s => s.level > 0 ).map( s => s.level )
   const all = panels.flatMap( p => p.series.flatMap( pts ) )
@@ -158,9 +172,43 @@ const view = computed( () => {
   return { panels, xticks, cycles, byN, byDim, byErr, unit: c.unit, cpuName: cpuName( hwOf( cpu, 'cpu' ) ), cpuThreads, cores: c.cores !== false, xLabel: c.xLabel, total: c.total,
            series: c.series.map( ( s, i ) => ( { label: s.label, i: s.color ?? i, dash: s.dash } ) ), cards: usedCards, entries,
            hasIdeal: panels.some( p => p.ideal ), estimated: all.some( p => p.est ) }
-} )
+}
+const view = computed( () => buildView( tab.value ) )
 
 const nLabel = n => n.toExponential( 0 ).replace( 'e+', 'e' )
+
+// THE CUDA TAB: the chart's numbers as a table. For each series with a card run, three columns: the CPU of the x86 tab on all its cores
+// ( greyed, the reference ), then each card with its speed-up over it; a row per panel, or per number of diracs when the chart runs
+// over it. A chart with a table of its own ( `cuda: 'name'` ) shows that one.
+const ratio = x => `×${ x >= 10 ? Math.round( x ) : x.toPrecision( 2 ) }`
+const buildCuda = () => {
+  const c = CHARTS[ props.chart ], cards = sources( 'cuda' ), ref0 = sources( 'x86' )[ 0 ]
+  if ( !c || c.cuda || c.x === 'n' || c.x === 'dim' || c.x === 'error' ) return null
+  const cols = c.series.filter( s => s.gpu )
+  const byN = c.x === 'n'
+  const run = ( mach, row, s, n ) => findAll( mach, 'gpu', row, s.gpu.m ).find( r => n === undefined || r.results?.n === n )
+  // the reference: the x86 run on REF_THREADS threads ( a series on one thread: that run ) of the same row and size
+  const refRun = ( row, s, n ) => { let m = typeof s.m === 'function' ? s.m( row ) : s.m
+    if ( m?.threads === 'cores' ) m = { ...m, threads: REF_THREADS }
+    return ref0 && findAll( ref0, 'cpu', row, m ).filter( r => n === undefined || r.results?.n === n )[ 0 ] }
+  const cell = ( row, s, n ) => {
+    const r0 = refRun( row, s, n ), v0 = r0 && ( row.v ?? s.v )( r0 )
+    return [ { text: v0 > 0 ? time( v0 ) : '–', grey: true },
+             ...cards.map( mach => { const r = run( mach, row, s, n ), v = r && ( s.gpu.v ?? s.v )( r )
+                                     return v > 0 ? { text: time( v ), ratio: v0 > 0 ? ratio( v0 / v ) : null } : { text: '–' } } ) ]
+  }
+  const rows = byN ? c.rows.flatMap( row => {
+      const ns = [ ...new Set( cards.flatMap( mach => cols.flatMap( s => findAll( mach, 'gpu', row, s.gpu.m ).map( r => r.results?.n ) ) ) ) ].filter( Boolean ).sort( ( a, b ) => a - b )
+      return ns.map( n => ( { label: c.rows.length > 1 ? `${ row.label }, ${ nLabel( n ) }` : nLabel( n ), row, n } ) )
+    } ) : c.rows.map( row => ( { label: row.label.replace( '{card}', '' ), row } ) )
+  const out = rows.map( r => ( { label: r.label, cells: cols.flatMap( s => cell( r.row, s, r.n ) ) } ) )
+  if ( !cols.length || !out.some( r => r.cells.some( x => x.ratio || ( !x.grey && x.text !== '–' ) ) ) ) return null
+  return { heads: cols.map( s => s.label ), subs: [ `x86, ${ REF_THREADS } threads`, ...cards.map( m => gpuName( hwOf( m, 'gpu' ) ) ) ], rows: out, unit: c.unit }
+}
+const cudaView = computed( () => buildCuda() )
+// the tabs this chart has: a CPU one needs its machine's runs, Cuda a table
+const tabs = computed( () => TABS.filter( t => t.id === 'cuda' ? cudaView.value || CHARTS[ props.chart ]?.cuda || buildView( 'cuda' ) : buildView( t.id ) ) )
+if ( !tabs.value.some( t => t.id === tab.value ) && tabs.value.length ) tab.value = tabs.value[ 0 ].id
 
 // the marker of a card's point, centred on ( x, y )
 const shape = ( kind, x, y, r = 5.5 ) => kind === 'square' ? `M${ x - r * .8 },${ y - r * .8 }h${ r * 1.6 }v${ r * 1.6 }h${ -r * 1.6 }Z`
@@ -169,7 +217,21 @@ const shape = ( kind, x, y, r = 5.5 ) => kind === 'square' ? `M${ x - r * .8 },$
 </script>
 
 <template>
-  <div v-if="view" class="bench-chart">
+  <div v-if="CHARTS[ chart ]">
+  <TabBar v-model="tab" :tabs="tabs" />
+  <div v-if="tab === 'cuda' && cudaView" class="bench-chart">
+    <table>
+      <thead>
+        <tr><th></th><th v-for="h in cudaView.heads" :key="h" :colspan="cudaView.subs.length" class="group">{{ h }}</th></tr>
+        <tr><th></th><template v-for="h in cudaView.heads" :key="h"><th v-for="( x, i ) in cudaView.subs" :key="i" :class="{ grey: i === 0 }">{{ x }}</th></template></tr>
+      </thead>
+      <tbody><tr v-for="r in cudaView.rows" :key="r.label"><td>{{ r.label }}</td>
+        <td v-for="( x, i ) in r.cells" :key="i" class="num" :class="{ grey: x.grey }">{{ x.text }}<span v-if="x.ratio" class="ratio"> {{ x.ratio }}</span></td></tr></tbody>
+    </table>
+    <p class="bench-note">{{ cudaView.unit }}; the speed-up is against the x86 column.</p>
+  </div>
+  <BenchTable v-else-if="tab === 'cuda' && CHARTS[ chart ]?.cuda" :table="CHARTS[ chart ].cuda" fixed="cuda" />
+  <div v-else-if="view" class="bench-chart">
     <div v-if="view.entries" class="legend">
       <span v-for="e in view.entries" :key="e.label"><svg width="26" height="14"><path d="M1,7H25" :class="[ `c${ e.i }`, { dash: e.dash } ]" class="line" />
         <path v-if="e.card" :d="shape( e.card.shape, 13, 7, 5.5 )" :class="[ `c${ e.i }`, { hollow: e.dash } ]" class="dot gpu" /><circle v-else cx="13" cy="7" r="4" :class="`c${ e.i }`" class="dot" /></svg>{{ e.label }}</span>
@@ -191,7 +253,7 @@ const shape = ( kind, x, y, r = 5.5 ) => kind === 'square' ? `M${ x - r * .8 },$
             <text v-for="t in p.yticks" :key="'y' + t.v" :x="L - 6" :y="t.y + 4" class="tick" text-anchor="end">{{ t.label }}</text>
             <text v-for="t in view.xticks" :key="'x' + t.v" :x="t.x" :y="H - B + 16" class="tick" text-anchor="middle">{{ t.label }}</text>
             <line :x1="L" :x2="W - R" :y1="H - B" :y2="H - B" class="axis" />
-            <text :x="( L + W - R ) / 2" :y="H - 4" class="axis-label" text-anchor="middle">{{ view.byDim ? 'dimension' : view.byN ? ( view.xLabel ?? 'diracs' ) : 'threads · SMs' }}</text>
+            <text :x="( L + W - R ) / 2" :y="H - 4" class="axis-label" text-anchor="middle">{{ view.byDim ? 'dimension' : view.byN ? ( view.xLabel ?? 'diracs' ) : 'threads' }}</text>
             <path v-if="p.ideal" :d="p.ideal.path" class="ideal" />
             <g v-for="s in p.series" :key="s.label">
               <path :d="s.path" :class="[ `c${ s.i }`, { dash: s.dash } ]" class="line" />
@@ -211,6 +273,7 @@ const shape = ( kind, x, y, r = 5.5 ) => kind === 'square' ? `M${ x - r * .8 },$
                            : view.cycles ? `Cycles ${ view.unit }: the time times the clock, the median of the clocks measured on the machine at that thread count ( the cores' on the CPU, the SMs' on a card${ view.estimated ? '; a card that recorded none at its usual clock' : '' } ): one run's sample is too noisy.`
                            : `Time ${ view.unit }: these runs recorded no clock, so the cycles cannot be computed.` }}
       {{ view.byDim ? 'Hover' : 'Log-log; hover' }} a point for its time<template v-if="view.cycles"> and clock</template>.</p>
+  </div>
   </div>
   <p v-else><em>unknown chart {{ chart }}</em></p>
 </template>
@@ -250,5 +313,9 @@ figure svg { display: block; width: 100%; height: auto; overflow: visible; }
 /* a prepared point on a card ( a dashed series ): the marker hollow, the from-scratch one filled */
 .dot.gpu.hollow { fill: var( --ring ); stroke-width: 2; } .dot.gpu.hollow.c0 { stroke: var( --s0 ); } .dot.gpu.hollow.c1 { stroke: var( --s1 ); } .dot.gpu.hollow.c2 { stroke: var( --s2 ); } .dot.gpu.hollow.c3 { stroke: var( --s3 ); } .dot.gpu.hollow.c4 { stroke: var( --s4 ); } .dot.gpu.hollow.g0 { stroke: var( --g0 ); } .dot.gpu.hollow.g1 { stroke: var( --g1 ); } .dot.gpu.hollow.g2 { stroke: var( --g2 ); }
 .line.gpu { stroke-width: 2.5; } .line.gpu.g0 { stroke: var( --g0 ); } .line.gpu.g1 { stroke: var( --g1 ); } .line.gpu.g2 { stroke: var( --g2 ); }
+th.group { text-align: center; }
+.grey { color: var( --vp-c-text-3 ); }
+.ratio { margin-left: 0.4em; color: var( --vp-c-brand-1 ); font-size: 0.85em; }
+td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .bench-note { font-size: 0.85em; color: var( --vp-c-text-2 ); margin-top: 0.3em; }
 </style>

@@ -20,6 +20,7 @@
 #include "Zones3D.h"
 #include <cstdlib>
 #include "Laplacian.h"
+#include "../NoInitVector.h"
 #include <loom/support/kernels/CpuQueue.h>
 
 #include <algorithm>
@@ -68,12 +69,13 @@ struct Rings3D {
     bool walk_ready = true;                              ///< the tree's majorants are those of the weights: a walk can run now
     double rho = 1, rho_max = 0, floor = 0;
     bool rejected = false;
-    std::vector<double> A, Wp;
-    std::vector<float> slack, slackp, mdw;
-    std::vector<int> off, nb;
-    std::vector<unsigned char> lvl, lvlp, flag, forced, bad;
+    NoInitVector<double> A, Wp;
+    NoInitVector<float> slack, slackp, mdw;
+    NoInitVector<int> off, nb;
+    NoInitVector<unsigned char> lvl, lvlp, flag, forced;
+    std::vector<unsigned char> bad;
     std::vector<double> exc;
-    std::vector<Rec> rec;
+    NoInitVector<Rec> rec;
     std::vector<Th> th;
     static constexpr double per_zone = PER_ZONE;         ///< cells per zone
     /// THE BOXES OF THE ZONES ( `ZoneTree.h` ): those of a grid ( `zones.mode` 0 ), then those of the middles of the cells of the last sweep
@@ -134,10 +136,26 @@ struct Rings3D {
         if ( base.fail || base.nv < 4 ) return false;
         for ( int k = 0; k < base.np; ++k ) { if ( base.id[ k ] > -101 ) return false; base.id[ k ] += 100; }
         { const double o[ 3 ] = { 0, 0, 0 }; box_of( base, o, base_lo, base_hi ); }
-        A.resize( n ); slack.resize( n ); lvl.resize( n ); flag.resize( n ); rec.resize( n ); mdw.resize( n ); forced.assign( n, 0 );
+        fresh_from = std::min( SI( A.size() ), n );     // ( what `resize` used to zero: the new tail )
+        to_clear = true;
+        A.resize( n ); slack.resize( n ); lvl.resize( n ); flag.resize( n ); rec.resize( n ); mdw.resize( n ); forced.resize( n );   // ( set by `clear_cells` )
         if ( int( th.size() ) != nt ) th = std::vector<Th>( nt );
         return ready = true;
     }
+    /// the arrays of the cells, uninitialized ( `NoInitVector` ), set by the threads: one thread zeroing them cost milliseconds per call
+    /// at a hundred threads, and placed every page on its node
+    SI fresh_from = 0;
+    bool to_clear = false;                               ///< `setup` sized the arrays again: `clear_cells` has work
+    template<class Queue> void clear_cells( const Queue &queue ) {
+        if ( ! to_clear ) return;
+        to_clear = false;
+        queue.run_threads( nt, [&]( int t ) {
+            const SI b = SI( ( long long )( t ) * n / nt ), e = SI( ( long long )( t + 1 ) * n / nt );
+            for ( SI k = b; k < e; ++k ) forced[ k ] = 0;
+            for ( SI k = std::max( b, fresh_from ); k < e; ++k ) { A[ k ] = 0; slack[ k ] = 0; lvl[ k ] = 0; flag[ k ] = 0; rec[ k ] = Rec{}; mdw[ k ] = 0; }
+        } );
+    }
+
     double volume_of_domain() { Cell3 c; const double p[ 3 ] = { base.x[ 0 ], base.y[ 0 ], base.z[ 0 ] }; c.copy( base, p ); return c.measure(); }
 
     template<class P> static void pos_of( const P &pd, int id, double *p ) { const auto q = pd.point( id ); for ( int d = 0; d < 3; ++d ) p[ d ] = double( q[ d ] ); }
@@ -485,9 +503,9 @@ struct Rings3D {
         if ( ! have && ! walk_ready ) { prep(); walk_ready = true; }   // ( every cell by the walk )
         for ( auto &t : th ) t.later.clear();
         if ( have ) {
-            std::vector<float> m0( n ), m1( n );
+            NoInitVector<float> m0( n ), m1( n );
             queue.run_threads( nt, [&]( int t ) { SI b, e; range( t, n, b, e ); for ( SI i = b; i < e; ++i ) m0[ i ] = float( std::fabs( double( pd.weight( i ) ) - Wp[ i ] ) * ( 1 + 1e-6 ) ); } );
-            auto spread = [&]( const std::vector<float> &a, std::vector<float> &r ) {
+            auto spread = [&]( const auto &a, auto &r ) {
                 queue.run_threads( nt, [&]( int t ) {
                     SI b, e; range( t, n, b, e );
                     for ( SI i = b; i < e; ++i ) { float m = a[ i ]; for ( int q = off[ i ]; q < off[ i + 1 ]; ++q ) m = std::max( m, a[ img.seed_of( nb[ q ] ) ] ); r[ i ] = m; }
@@ -684,7 +702,14 @@ struct Rings3D {
             }
         } );
         off[ n ] = int( sums[ nt ] );
-        lvlp.resize( n ); slackp.resize( n );
+        {                                                // ( uninitialized arrays: what `resize` used to zero, zeroed by the threads )
+            const SI o = std::min( SI( lvlp.size() ), n );
+            lvlp.resize( n ); slackp.resize( n );
+            queue.run_threads( nt, [&]( int t ) {
+                SI b, e; range( t, b, e );
+                for ( SI k = std::max( b, o ); k < e; ++k ) { lvlp[ k ] = 0; slackp[ k ] = 0; }
+            } );
+        }
         lvlp.swap( lvl ); slackp.swap( slack );
         have = true;
     }

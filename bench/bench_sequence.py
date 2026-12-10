@@ -1,14 +1,18 @@
 """PREPARED ONCE, MANY DIAGRAMS: the cost of `K` power diagrams on the same positions with weights that change at each
-one -- what a Newton solve, a Lloyd step or a gradient flow at fixed positions asks for. The preparation ( the tree, the
-diagram's structures ) is paid once; each next diagram reuses it and the neighbour memory of the previous one.
+one -- what a Newton solve asks for. The weights are those of the steps of a real solve ( the case's seeds to equal masses on the
+unit box, from Voronoi, `Iterative( keep_weights = True )` ): they move from one diagram to the next as a solve moves them.
 
-    errand run --env lmo-numpy 'sdot-ffi/bench/bench_sequence.py::*' --case=uniform --dim=2 --sequence=10 --threads=8
+    errand run --env lmo-numpy 'sdot-ffi/bench/bench_sequence.py::*' --case=uniform --dim=2 --threads=8 --method=rings,walk
 
-The weights go from `W / K` to `W` in `K` steps ( a path from the Voronoi diagram to a Laguerre one, like a solve ): `W` is
-the file's ( the `equal` cases: a transport solution ), otherwise uniform in `[ -wscale h^2, wscale h^2 ]`, `h = n^( -1 / d )`.
+`--method`:
+  rings   the solver's way ( `PowerDiagram_Bsp._measures_sequence`, `sdotplan/Sweep.h` ): the first diagram by the walk in the
+          tree, each next one from the previous diagram's graph ( `Rings2D.h`, `Rings3D.h`, the zones prove it ). Masses only.
+  calls   the same from Python: a `PowerDiagram` whose weights are set again before each `measures`, the previous graph
+          carried from call to call in its neighbour memory ( `_measures_by_sweep`; `memory`: 32 when the default is 0 ).
+  walk    the same calls, by the per-cell kernel ( `use_sweep = False` ): the walk in the tree each time, with the neighbour
+          memory of the previous call ( `memory`, the default of the dimension ).
 Timed: the preparation ( tree + diagram ), the first diagram, the mean of the next ones; the minimum over `reps` runs, each
-from scratch. `--dump=FILE` writes the cloud with the weights `W` in the format of `cases/` ( for CGAL, which rebuilds its
-triangulation for every weight vector: its cost per diagram is its whole chain on that file ).
+from scratch. `--dump=FILE` writes the cloud with the final weights in the format of `cases/`.
 """
 
 from errand import Param, bench, require
@@ -20,8 +24,7 @@ if p := bench( "sequence",
                case      = Param( "uniform", choices = CASE_CHOICES, help = "the case ( see cases.py ); `uniform` uses --dim" ),
                dim       = Param( 2, help = "dimension of the `uniform` case" ),
                n         = Param( 0, help = "number of seeds ( 0: 1e6 for the uniform ones, the file's size otherwise )" ),
-               sequence  = Param( 10, help = "K, the number of diagrams per preparation" ),
-               wscale    = Param( 0.3, help = "the final weights when the case has none: uniform in [ -w h^2, w h^2 ]" ),
+               method    = Param( "rings", choices = [ "rings", "calls", "walk" ], help = "how the next diagrams are made ( see the docstring )" ),
                threads   = Param( 0, help = "workers ( 0: all the cores, -1: the physical ones )" ),
                pin       = Param( "yes", choices = [ "yes", "no", "env" ], help = "pin worker w to core w" ),
                kernel    = Param( "double", choices = [ "double", "float" ], help = "the kernel float type" ),
@@ -42,27 +45,42 @@ if p := bench( "sequence",
     import time
 
     name = f"uniform{ p.dim }d" if p.case == "uniform" else p.case
-    pos, w, d = cases.case( name, n = p.n or None, seed = p.seed )
-    n, K = len( pos ), max( p.sequence, 2 )
-    if not numpy.any( w ):
-        h = n ** ( -1.0 / d )
-        w = numpy.random.default_rng( p.seed + 1 ).uniform( -p.wscale * h * h, p.wscale * h * h, n )
-    seq = [ w * ( k + 1 ) / K for k in range( K ) ]
+    pos, _, d = cases.case( name, n = p.n or None, seed = p.seed )
+    n = len( pos )
     kernel = "FP64" if p.kernel == "double" else "FP32"
     memory = None if p.memory < 0 else p.memory
     box = box_half_spaces( [ 0 ] * d, [ 1 ] * d )
     print( "  " + benchlib.env_report() + "; " + benchlib.driver_line() )
 
+    # the weights of a real solve, step by step ( not timed )
+    from sdot import OtProblem, SumOfDiracs
+    from sdot.OtProblem import Iterative
+    from sdot.distributions.Box import Box
+    from loom.tensor.host import to_host
+    host = lambda x: numpy.asarray( to_host( getattr( x, "raw", x ) ), dtype = numpy.float64 ).reshape( -1 )
+    plan = OtProblem( SumOfDiracs( pos ), Box( numpy.zeros( d ), numpy.ones( d ) ) ).solve( Iterative( keep_weights = True, tol = 1e-6 ) )
+    seq = [ numpy.zeros( n ) ] + [ host( h[ "weights" ] ) for h in plan.history if "weights" in h ]
+    K = len( seq )
+    print( f"  the weights of { K - 1 } Newton steps ( { plan.stats.get( 'status', '' ) } ), and Voronoi first" )
+
     if p.dump:
         with open( p.dump, "w" ) as f:
-            f.write( f"# { name }, n = { n }, the final weights of bench_sequence ( wscale { p.wscale } where the case has none )\n{ n }\n" )
-            numpy.savetxt( f, numpy.column_stack( [ pos, w ] ), fmt = "%.17g" )
+            f.write( f"# { name }, n = { n }, the final weights of a solve to equal masses ( bench_sequence )\n{ n }\n" )
+            numpy.savetxt( f, numpy.column_stack( [ pos, seq[ -1 ] ] ), fmt = "%.17g" )
 
     def run( pos, seq ):
         t0 = time.perf_counter()
         bsp = AaBsp( pos, seq[ 0 ] )
-        pd = PowerDiagram( pos, weights = seq[ 0 ], boundaries = box, accelerator = bsp, kernel_dtype = kernel, memory = memory )
+        mem = memory if memory is not None or p.method != "calls" else 32
+        pd = PowerDiagram( pos, weights = seq[ 0 ], boundaries = box, accelerator = bsp, kernel_dtype = kernel, memory = mem )
+        if p.method == "walk":
+            pd.use_sweep = False
         t1 = time.perf_counter()
+        if p.method == "rings":
+            masses, secs = pd._measures_sequence( numpy.stack( seq ) )
+            secs = host( secs )
+            m = numpy.asarray( to_host( masses.raw ) )[ -1 ]
+            return t1 - t0, float( secs[ 0 ] ), float( secs[ 1: ].mean() ), m
         m = numpy.asarray( pd.measures ).reshape( -1 )
         t2 = time.perf_counter()
         for wk in seq[ 1: ]:
@@ -71,7 +89,7 @@ if p := bench( "sequence",
         t3 = time.perf_counter()
         return t1 - t0, t2 - t1, ( t3 - t2 ) / ( len( seq ) - 1 ), m
 
-    run( pos[ :1000 ], [ x[ :1000 ] for x in seq[ :2 ] ] )      # compiles
+    run( pos[ :1000 ], [ x[ :1000 ] * 0 for x in seq[ :2 ] ] )      # compiles
     benchlib.start_clock()                                      # ( the clocks of the timed calls: `hardware` reads them )
     best = None
     for _ in range( p.reps ):
@@ -83,9 +101,9 @@ if p := bench( "sequence",
 
     ns = lambda t: f"{ t / n * 1e9 :.0f}"
     p.results.update( benchlib.hardware() )
-    p.results.update( n = n, dim = d, threads = benchlib.nb_threads(), kernel = p.kernel, sequence = K, t_prepare = t_prep, t_first = t_first,
+    p.results.update( n = n, dim = d, threads = benchlib.nb_threads(), kernel = p.kernel, method = p.method, sequence = K, t_prepare = t_prep, t_first = t_first,
                       t_next = t_next, t_total = total, ns_per_seed_next = t_next / n * 1e9, ns_per_seed_mean = total / K / n * 1e9,
                       sum_of_measures = float( m.sum() ) )
-    header = [ "case", "n", "threads", "kernel", "K", "prepare ns/seed", "first ns/seed", "next ns/seed", "mean per diagram ns/seed" ]
-    print( benchlib.table( header, [ [ name, n, benchlib.nb_threads(), p.kernel, K, ns( t_prep ), ns( t_first ), ns( t_next ), ns( total / K ) ] ] ) )
+    header = [ "case", "method", "n", "threads", "kernel", "K", "prepare ns/seed", "first ns/seed", "next ns/seed", "mean per diagram ns/seed" ]
+    print( benchlib.table( header, [ [ name, p.method, n, benchlib.nb_threads(), p.kernel, K, ns( t_prep ), ns( t_first ), ns( t_next ), ns( total / K ) ] ] ) )
     print( f"  min of { p.reps } runs from scratch; total { total :.3f} s; sum of the last measures { m.sum() :.6f}" )

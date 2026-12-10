@@ -565,8 +565,18 @@ if test( "the_memory_changes_nothing_but_the_cost" ):
         w = rng.uniform( -0.3, 0.3, n ) * h * h
         box = box_half_spaces( numpy.zeros( d ), numpy.ones( d ) )
         ref = PowerDiagram( pos, weights = w, boundaries = box, memory = 0 )
+        ref.use_sweep = False                                      # ( the walk, cell by cell: the reference )
         pd = PowerDiagram( pos, weights = w, boundaries = box, memory = 32 )
-        assert not _host( pd.memo_counts ).any()          # nothing yet
+        pd.use_sweep = False                                       # ( the walk's memory; the rings keep their graph: below )
+        rg = PowerDiagram( pos, weights = w, boundaries = box )    # the rings, from the graph of the last call
+        unbound = lambda t: t is None or not getattr( t, "is_defined", True )
+        assert rg._ring_graph is None                               # nothing yet
+        assert numpy.abs( _measures( rg ) - _measures( ref ) ).max() < 1e-12
+        assert rg._ring_graph is None                               # ( the first call: the per-cell kernel )
+        assert numpy.abs( _measures( rg ) - _measures( ref ) ).max() < 1e-12
+        assert rg._ring_graph[ "need" ] / n > ( 4 if d == 2 else 10 )   # the graph of the second call
+        rg.weights = 2 * w
+        assert unbound( pd.memo_counts ), repr( pd.memo_counts )   # nothing yet
         assert numpy.abs( _measures( pd ) - _measures( ref ) ).max() < 1e-12
         counts = _host( pd.memo_counts ).reshape( -1 )
         assert counts.mean() > ( 4 if d == 2 else 10 )             # filled at the first call
@@ -574,10 +584,14 @@ if test( "the_memory_changes_nothing_but_the_cost" ):
         ref.weights = 2 * w
         pd.weights = 2 * w                                         # the stale memories remain useful
         assert numpy.abs( _measures( pd ) - _measures( ref ) ).max() < 1e-12
+        assert numpy.abs( _measures( rg ) - _measures( ref ) ).max() < 1e-12   # ( and so does the graph )
         pd.positions = pos[ ::-1 ]                                  # the tree is rebuilt: the memory goes away
-        assert not _host( pd.memo_counts ).any()
+        assert unbound( pd.memo_counts )
+        rg.positions = pos[ ::-1 ]                                  # ... and the graph
+        assert rg._ring_graph is None
         ref.positions = pos[ ::-1 ]
         assert numpy.abs( _measures( pd ) - _measures( ref ) ).max() < 1e-12
+        assert numpy.abs( _measures( rg ) - _measures( ref ) ).max() < 1e-12
 
 if test( "voronoi_is_the_power_diagram_without_weights" ):
     # `Voronoi` is not a class: it is `PowerDiagram` without the `weights` member (see
@@ -3107,3 +3121,47 @@ if test( "the_tree_in_one_call_is_the_tree_per_level" ):
             ( u1, c1 ), ( u2, c2 ) = pos_of( one ), pos_of( per_level )
             assert numpy.array_equal( u1, u2 ) and numpy.array_equal( c1, c2 ), ( n, d, i )
         assert numpy.array_equal( numpy.sort( one[ "seed_indices" ] ), numpy.arange( n ) )
+
+
+if test( "barycenters_of_all_the_cells_with_and_without_a_density" ):
+    import numpy
+    from loom.testing import check_grad, need
+    from sdot.distributions.Mesh import Mesh
+    from sdot.PowerDiagram import PowerDiagram, box_half_spaces
+    need( "cpu" )
+    # `PowerDiagram.barycenters`: `int x rho / int rho` of every cell in one call -- against the quotient of `moments` ( one density,
+    # the closed forms ), against a known answer without a density ( two seeds split a box in two boxes ), an empty cell that keeps its
+    # seed, and by finite differences.
+    rng = numpy.random.default_rng( 3 )
+    n = 15
+    pos = rng.uniform( 0.15, 0.85, size = ( n, 2 ) )
+    w = rng.normal( size = n ) * 0.01
+    box = box_half_spaces( [ 0, 0 ], [ 1, 1 ] )
+    mesh = lambda v: Mesh( nodes = [ [ 0, 0 ], [ 1, 0 ], [ 1, 1 ], [ 0, 1 ] ], simplices = [ [ 0, 1, 2 ], [ 0, 2, 3 ] ], values = v )
+    values = numpy.array( [ [ 1, 0.5, 0.2 ], [ 1, 0.2, 0.7 ] ] )
+
+    pd = PowerDiagram( pos, w, boundaries = box, distribution = mesh( values ), memory = 0, kernel_dtype = "FP64" )
+    mass, first, _ = [ _host( t ) for t in pd.moments ]
+    b = _host( pd.barycenters )
+    assert b.shape == ( n, 2 )
+    live = mass.reshape( -1 ) > 0                 # ( these weights leave one cell empty: it keeps its seed )
+    assert not live.all() and numpy.abs( b[ live ] - first[ live ] / mass.reshape( -1, 1 )[ live ] ).max() < 1e-12
+    assert numpy.abs( b[ ~live ] - pos[ ~live ] ).max() < 1e-12
+
+    # without a density: the unit density, the cells of the domain
+    two = PowerDiagram( numpy.array( [ [ 0.25, 0.5 ], [ 0.75, 0.5 ] ] ), boundaries = box, memory = 0, kernel_dtype = "FP64" )
+    assert numpy.abs( _host( two.barycenters ) - numpy.array( [ [ 0.25, 0.5 ], [ 0.75, 0.5 ] ] ) ).max() < 1e-12
+    # a cell is a convex set that holds its barycenter
+    plain = PowerDiagram( pos, w, boundaries = box, memory = 0, kernel_dtype = "FP64" )
+    bp = _host( plain.barycenters )
+    assert ( bp > 0 ).all() and ( bp < 1 ).all()
+
+    # an empty cell keeps its seed, and no NaN comes out of the gradient
+    pe = numpy.array( [ [ 0.25, 0.5 ], [ 0.75, 0.5 ] ] )
+    we = numpy.array( [ 0.0, -10.0 ] )
+    be = _host( PowerDiagram( pe, we, boundaries = box, memory = 0, kernel_dtype = "FP64" ).barycenters )
+    assert numpy.abs( be[ 1 ] - pe[ 1 ] ).max() < 1e-12 and numpy.abs( be[ 0 ] - 0.5 ).max() < 1e-12
+
+    for dist in ( None, mesh( values ) ):
+        check_grad( lambda p, q: PowerDiagram( p, q, boundaries = box, distribution = dist, memory = 0, kernel_dtype = "FP64" ).barycenters,
+                    pos, w, seed = 5 )

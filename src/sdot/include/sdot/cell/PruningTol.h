@@ -20,10 +20,6 @@ template<class TK,int D>
 struct Box {
     TK lo[ D ], hi[ D ];
     TK a[ D ], b;                                        ///< `w( q ) <= a . q + b`
-    /// QUAD ( `AaBsp.node_wc`, `cell/Pruning.h` only ): `w( q ) <= a . q + b + sum_d c_d ( q_d - m_d )^2`, `b` then the LOWERED
-    /// constant. Per axis the minimum of `( q - x )^2 - a q - c ( q - m )^2` is at `q = ( x + a / 2 - c m ) / ( 1 - c )`:
-    /// `cm = c m`, `inv = 1 / ( 1 - c )`. Not read by `vertex_may_go_tol`: give it the affine box ( `b` raised back by `wq` )
-    TK c[ D ], m[ D ], cm[ D ], inv[ D ];
 };
 
 /// `vtx( d )`: coordinate `d` of the vertex. `true`: a seed of `B` may remove it

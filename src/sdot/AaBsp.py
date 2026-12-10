@@ -48,10 +48,8 @@ class AaBsp( SpatialAccelerator ):
     The other reason, less obvious and decisive: degree 1 costs NOTHING more to test. The
     minimum of `|p - y|² - wa . y` over a box is SEPARABLE per axis, its free minimum is at
     `y = p + wa / 2`, and a per-axis `clamp` gives the exact answer. The constant bound does the
-    same work with `wa = 0`. A DIAGONAL degree-2 term keeps this separability ( `node_wc / node_wq`, below ): the minimum
-    per axis is still a clamp, as long as the curvature stays below one -- and a transport potential curves, which is
-    what makes the affine majorant of a large node loose. A cross term would break it. When it is active: see
-    `quad_majorant_policy`.
+    same work with `wa = 0`. ( A diagonal degree-2 term would keep this separability; tried until 2026-12, it gained
+    nothing once the solver's sweeps make most cells without the tree, and it was removed. )
 
     The majorant is chosen AT CONSTRUCTION, node by node, between the least-squares
     fitted affine and the constant: the affine is only kept if it clearly tightens the SPREAD of the
@@ -141,14 +139,6 @@ class AaBsp( SpatialAccelerator ):
     node_wa      : RealTensor[ "num_bsp_node", "dim" ]
     node_wb      : RealTensor[ "num_bsp_node" ]
 
-    # THE QUADRATIC MAJORANT, on top of the affine one: `w( y ) <= wa . y + wb - wq + sum_d wc_d ( y_d - m_d )^2`, `m` the
-    # centre of the node's box ( `bsp_build_level.h::bsp_quad_majorant` ). Still separable per axis, hence the same box test
-    # ( `cell/Pruning.h` ), and much tighter on large nodes. OPTIONAL: the affine pair stays a majorant on its own, so whoever
-    # redoes `node_wa / node_wb` without it DROPS it ( `drop_quad_majorants` ) and loses nothing but the tightening. When it
-    # is bound: `quad_majorant_policy`.
-    node_wc      : RealTensor[ "num_bsp_node", "dim" ]
-    node_wq      : RealTensor[ "num_bsp_node" ]
-
     num_bsp_seed : Axis[ "nb_bsp_seeds" ]
     num_bsp_node : Axis[ "nb_bsp_nodes" ]
     num_lohi     : Axis[ "nb_lohi" ]
@@ -158,38 +148,6 @@ class AaBsp( SpatialAccelerator ):
     nb_bsp_nodes : ShapeVar
     nb_lohi      : CtShapeVar
     nb_dims      : CtShapeVar
-
-    # the knobs of `quad_majorant_policy` ( read there, and only there )
-    use_quad_majorants   = True     # ( internal: `False` keeps the affine majorant alone -- to measure what the quadratic one brings )
-    quad_min_fraction    = 0.5      # the fraction of the large nodes the quadratic majorant must tighten for the tree to keep it
-    quad_min_node_seeds  = 64       # what a "large" node is, in seeds
-    quad_backoff         = 4        # after a drop, the number of refreshes that do not even try
-
-    @staticmethod
-    def quad_majorant_policy():
-        """= Internals
-
-        WHEN THE QUADRATIC MAJORANT ( `node_wc / node_wq` ) IS ACTIVE -- the one place that decides it. All of these hold:
-
-        1. the walk that reads it is the CPU one ( `cell/Providers.h::ProviderBsp`, `PowerDiagram_Bsp::has_quad` ): a tree
-           built or refreshed on the card, or whose weights are traced ( under a `jit` / `grad` ), drops it. It is fitted on
-           CONCRETE weights only ( `refresh_quad_majorants`, `refresh_weight_majorants` ), and not through a periodic
-           linear part ( a rotation does not keep it diagonal: `ProviderBsp::QUAD` ).
-        2. PER NODE ( `bsp_quad_majorant` ): it is kept if it lowers the node's constant by at least a QUARTER of the spread of
-           the affine residuals; otherwise `wc = wq = 0` there, the affine majorant alone.
-        3. PER TREE ( `_keep_quad_if_worth_it` ): it is kept if it holds on at least `quad_min_fraction` ( one half ) of the
-           nodes of `quad_min_node_seeds` ( 64 ) seeds or more; otherwise it is dropped, and the next `quad_backoff` ( 4 )
-           refreshes do not even fit it ( ~100 ns per seed for nothing ), the fifth tries again.
-        4. the `SdotPlanNd` CPU sweep refits it with the affine one at each set of weights ( `Sweep.h::set_weights`,
-           `PowerDiagram_Bsp::with_weights_quad` ) as long as the tree holds one when the solve starts.
-
-        WHY. A potential of optimal transport CURVES ( `|y|^2 - w` is convex ), and the curvature is what makes the affine
-        majorant of a large node loose: on grids of weighted Diracs the walk opens half the boxes with it, and node14
-        ( `measures`, `grid_sdot`, FP64, 1e6 seeds, 1 thread, 2026-12 ) is 21 to 29 % slower without it. But its curvature
-        terms cost every box test, and on random or clustered clouds ( 0 to 30 % of the large nodes tightened ) the walk was
-        5 to 11 % slower with it: hence the per-tree criterion, which keeps it where the potential does curve."""
-        return dict( enabled = AaBsp.use_quad_majorants, min_fraction = AaBsp.quad_min_fraction,
-                     min_node_seeds = AaBsp.quad_min_node_seeds, backoff = AaBsp.quad_backoff )
 
     def __init__( self, positions, weights = None, max_seeds_per_leaf = 10 ):
         """`positions`: `[ n, d ]`. `weights`: `[ n ]`, or nothing (the Euclidean case).
@@ -263,10 +221,6 @@ class AaBsp( SpatialAccelerator ):
         self.__base_init__( nb_dims = int( pos.shape[ 1 ] ), nb_lohi = 2, **kwargs )
 
         self._majorant_weights = weights
-        if w is not None and not traced_w:              # ( the quadratic majorant: `quad_majorant_policy` )
-            order = tree[ "seed_indices" ]
-            sp = tree[ "sorted_positions" ] if tree[ "sorted_positions" ] is not None else take_rows( getattr( pos, "raw", pos ), order )
-            self.refresh_quad_majorants( sp, take_rows( getattr( w, "raw", w ), order ) )
         # the positions it was built on, in its order ( once: see `take_sorted_positions` )
         self._sorted_for = ( pos, tree[ "sorted_positions" ] ) if tree[ "sorted_positions" ] is not None else None
         if traced_w:
@@ -333,65 +287,6 @@ class AaBsp( SpatialAccelerator ):
         the majorants of ZERO weights ( a cold start ): zero, without a call -- on the card, and traced under a `jit`"""
         self.node_wa = RealTensor[ self.num_bsp_node, self.dim ].zeros()
         self.node_wb = RealTensor[ self.num_bsp_node ].zeros()
-        self.drop_quad_majorants()
-
-    def drop_quad_majorants( self ):
-        """= Internals
-
-        the quadratic majorant UNBOUND ( `node_wc / node_wq` ): what whoever redoes the affine one without it must call -- the
-        stored one would describe other weights, and the affine pair alone is still a majorant"""
-        self.node_wc.set_raw( None )
-        self.node_wq.set_raw( None )
-
-    def _quad_wanted( self, *tensors ):
-        """criterion 1 ( and the backoff of 3 ) of `quad_majorant_policy`: may the quadratic majorant be fitted now?"""
-        return ( AaBsp.use_quad_majorants and getattr( self, "_quad_skips", 0 ) == 0 and not builds_on_card( self.node_box )
-                 and not any( loom.is_traced( t ) for t in tensors ) )
-
-    def refresh_quad_majorants( self, sorted_positions, sorted_weights ):
-        """= Internals
-
-        THE QUADRATIC MAJORANT of each node ( `node_wc / node_wq`, `bsp_build_level.h::bsp_quad_majorant` ), on top of the
-        affine one ( `node_wa / node_wb`, which must describe the same weights ). One kernel, one work-item per node. When it
-        is fitted and kept: `quad_majorant_policy`; otherwise it is dropped."""
-        if not self._quad_wanted( sorted_weights, self.node_wb ):
-            self.drop_quad_majorants()
-            return
-        nb_nodes = int( self.nb_bsp_nodes.value )
-        d = int( self.nb_dims.value )
-        num_node = new_batch_axis( nb_nodes, prefix = "bspquad" )
-        quad = _NodeQuad( nb_dims = d, batch_axes = [ num_node ] )
-        cloud = _BspCloud( nb_dims = d,
-                           positions = loom.ops().stop_gradient( getattr( sorted_positions, "raw", sorted_positions ) ),
-                           weights = loom.ops().stop_gradient( getattr( sorted_weights, "raw", sorted_weights ) ) )
-        loom.ffi_call(
-            "bsp_quad_majorants",
-            FfiCode.per_item( includes = [ "sdot/bsp_build_level.h" ],
-                code = "bsp_quad_majorant( inputs.cloud, inputs.node_begin( batch_index ), inputs.node_end( batch_index ), "
-                           "inputs.node_box( batch_index ), inputs.node_wa( batch_index ), inputs.node_wb( batch_index ), "
-                           "outputs.quad.wc( batch_index ), outputs.quad.wq( batch_index ) );" ),
-            cloud = cloud,
-            quad = loom.out( quad ),
-            node_begin = IntTensor[ num_node ]( np.asarray( self.node_begin ).reshape( -1 ) ),
-            node_end   = IntTensor[ num_node ]( np.asarray( self.node_end ).reshape( -1 ) ),
-            node_box   = RealTensor[ num_node, 2, d ]( np.asarray( self.node_box, dtype = float ).reshape( nb_nodes, 2, d ) ),
-            node_wa    = RealTensor[ num_node, d ]( np.asarray( self.node_wa, dtype = float ).reshape( nb_nodes, d ) ),
-            node_wb    = RealTensor[ num_node ]( np.asarray( self.node_wb, dtype = float ).reshape( -1 ) ),
-            has_dynamic_capacity = False,
-        )
-        self.node_wc = quad.wc.raw
-        self.node_wq = quad.wq.raw
-        self._keep_quad_if_worth_it()
-
-    def _keep_quad_if_worth_it( self ):
-        """criterion 3 of `quad_majorant_policy`: drops the quadratic majorant when it tightens too few large nodes, and
-        starts the backoff"""
-        sz = np.asarray( self.node_end ).reshape( -1 ) - np.asarray( self.node_begin ).reshape( -1 )
-        big = sz >= AaBsp.quad_min_node_seeds
-        if big.any() and ( np.asarray( self.node_wq ).reshape( -1 )[ big ] > 0 ).mean() >= AaBsp.quad_min_fraction:
-            return
-        self.drop_quad_majorants()
-        self._quad_skips = AaBsp.quad_backoff
 
     @property
     def nb_leaves( self ):
@@ -478,7 +373,6 @@ class AaBsp( SpatialAccelerator ):
         """
         nb_nodes = int( self.nb_bsp_nodes.value )
         self._majorant_weights = None
-        self._quad_skips = getattr( self, "_quad_skips", 0 )
         if builds_on_card( self.node_box ):
             # ON THE CARD: `Majorant2D.cuh`'s ( 3D: `Majorant3D.cuh`'s ) launches over the seeds and the levels ( the per-node kernel below gives the
             # root's million seeds to one thread ); the tree's tensors are read where they are, traced or not
@@ -494,7 +388,7 @@ class AaBsp( SpatialAccelerator ):
             loom.ffi_call(
                 f"bsp_refresh_majorants_card_{ d }d",
                 FfiCode.inline( f"{ fn }( queue, args.inputs.node_box, args.inputs.node_begin, "
-                                              "args.inputs.node_end, args.inputs.sorted_positions, args.inputs.sorted_weights, args.outputs.node_wa, "
+                                "args.inputs.node_end, args.inputs.sorted_positions, args.inputs.sorted_weights, args.outputs.node_wa, "
                                 "args.outputs.node_wb, args.allocator );",
                                 includes = [ inc ], allocator = True ),
                 node_box = self.node_box, node_begin = self.node_begin, node_end = self.node_end,
@@ -504,15 +398,10 @@ class AaBsp( SpatialAccelerator ):
             )
             self.node_wa = wa                            # ( the tensors: their buffers stay on the card )
             self.node_wb = wb
-            self.drop_quad_majorants()
             return
         num_node = new_batch_axis( nb_nodes, prefix = "bspnode" )
         d = int( self.nb_dims.value )
-        # ( the quadratic majorant in the same work-item, `bsp_refresh_majorant_quad`, when `quad_majorant_policy` allows it;
-        # a refresh in the backoff after a drop counts down )
-        quad = self._quad_wanted( sorted_weights )
-        self._quad_skips = max( self._quad_skips - 1, 0 )
-        majorant = ( _NodeMajorantQuad if quad else _NodeMajorant )( nb_dims = d, batch_axes = [ num_node ] )
+        majorant = _NodeMajorant( nb_dims = d, batch_axes = [ num_node ] )
 
         # the gradient is cut AT THE INPUT: a kernel without an adjoint under `loom.grad` is an
         # error, and this one has nothing to propagate ( see above )
@@ -523,30 +412,27 @@ class AaBsp( SpatialAccelerator ):
         # the tree is NOT an argument: its current majorants are what we replace, and under
         # a trace they may be tracers of a closed trace ( see `SdotPlanNd` ). Only the
         # slices go in.
-        extra = dict( node_box = RealTensor[ num_node, 2, d ]( np.asarray( self.node_box, dtype = float ).reshape( nb_nodes, 2, d ) ) ) if quad else {}
+        #
+        # One HOST call over the nodes ( `bsp_refresh_majorants.h` ): one work-item per node dealt in contiguous ranges gave
+        # the root and the top levels to the first worker ( 29 ms of 3 ms of work at 2e5 seeds, 14 workers ).
         loom.ffi_call(
-            "bsp_refresh_majorants_quad" if quad else "bsp_refresh_majorants",
-            FfiCode.per_item( includes = [ "sdot/bsp_build_level.h" ],
-                code = ( "bsp_refresh_majorant_quad( inputs.cloud, inputs.node_begin( batch_index ), inputs.node_end( batch_index ), "
-                         "inputs.node_box( batch_index ), outputs.majorant.wa( batch_index ), outputs.majorant.wb( batch_index ), "
-                         "outputs.majorant.wc( batch_index ), outputs.majorant.wq( batch_index ) );" ) if quad else
-                       ( "bsp_refresh_majorant( inputs.cloud, inputs.node_begin( batch_index ), inputs.node_end( batch_index ), "
-                         "outputs.majorant.wa( batch_index ), outputs.majorant.wb( batch_index ) );" ) ),
+            "bsp_refresh_majorants",
+            FfiCode.inline( includes = [ "sdot/bsp_refresh_majorants.h" ], code = "\n".join( [
+                "auto &inputs = args.inputs; auto &outputs = args.outputs;",
+                "const SI nb_nodes = SI( inputs.node_begin.shape( 0 ) );",
+                f"sdot::bsp_refresh_majorants<{ d }>( queue, queue.nb_workers(), inputs.cloud.positions, inputs.cloud.weights, nb_nodes,",
+                "    [&]( SI m ) { return SI( inputs.node_begin( m ) ); }, [&]( SI m ) { return SI( inputs.node_end( m ) ); },",
+                "    [&]( SI m ) -> decltype( auto ) { return outputs.majorant.wa( m ); },",
+                "    [&]( SI m ) -> decltype( auto ) { return outputs.majorant.wb( m ); } );",
+            ] ) ),
             cloud = cloud,
             majorant = loom.out( majorant ),
             node_begin = IntTensor[ num_node ]( np.asarray( self.node_begin ).reshape( -1 ) ),
             node_end   = IntTensor[ num_node ]( np.asarray( self.node_end ).reshape( -1 ) ),
             has_dynamic_capacity = False,
-            **extra,
         )
         self.node_wa = majorant.wa.raw
         self.node_wb = majorant.wb.raw
-        if quad:
-            self.node_wc = majorant.wc.raw
-            self.node_wq = majorant.wq.raw
-            self._keep_quad_if_worth_it()
-        else:
-            self.drop_quad_majorants()
 
 
 def _weight_majorant( pos, w ):
@@ -653,28 +539,6 @@ class _NodeMajorant( Aggregate ):
 
     wa    : RealTensor[ "dim" ]
     wb    : RealTensor
-
-    dim      : Axis[ "nb_dims" ]
-    nb_dims  : CtShapeVar
-
-
-class _NodeMajorantQuad( Aggregate ):
-    """the affine majorant of ONE node and its quadratic part ( `AaBsp.refresh_weight_majorants` with `node_wc / node_wq` )"""
-
-    wa    : RealTensor[ "dim" ]
-    wb    : RealTensor
-    wc    : RealTensor[ "dim" ]
-    wq    : RealTensor
-
-    dim      : Axis[ "nb_dims" ]
-    nb_dims  : CtShapeVar
-
-
-class _NodeQuad( Aggregate ):
-    """the quadratic part of the majorant of ONE node ( `AaBsp.node_wc / node_wq` ) -- batched over the nodes"""
-
-    wc    : RealTensor[ "dim" ]
-    wq    : RealTensor
 
     dim      : Axis[ "nb_dims" ]
     nb_dims  : CtShapeVar

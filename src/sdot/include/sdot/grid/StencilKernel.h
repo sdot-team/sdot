@@ -9,6 +9,8 @@
 // then one vertex per pair of consecutive directions. Outputs the area and,
 // per direction, the off-diagonal hessian weight L / ( 2 |k| ) with its owner.
 #pragma once
+
+#include "../NoInitVector.h"
 #include "StencilTables.h"
 #include "GridDims.h"
 #include <algorithm>
@@ -21,17 +23,8 @@
 namespace sdot {
 namespace grid {
 
-/// an allocator that leaves its values uninitialized: a buffer of a few hundred megabytes is then neither zeroed by one thread
-/// nor committed where it is never written
-template<class V>
-struct NoInitAlloc : std::allocator<V> {
-    template<class U> struct rebind { using other = NoInitAlloc<U>; };
-    NoInitAlloc() = default;
-    template<class U> NoInitAlloc( const NoInitAlloc<U> & ) {}
-    template<class U> void construct( U *p ) noexcept { ::new( static_cast<void *>( p ) ) U; }
-    template<class U, class... A> void construct( U *p, A &&...a ) { ::new( static_cast<void *>( p ) ) U( std::forward<A>( a )... ); }
-};
-template<class V> using NoInitVector = std::vector<V, NoInitAlloc<V>>;
+using sdot::NoInitAlloc;
+using sdot::NoInitVector;
 
 template<int R, int B = 32, class T = double>
 struct StencilKernel {

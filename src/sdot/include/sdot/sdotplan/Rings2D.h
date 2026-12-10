@@ -27,6 +27,7 @@
 #include "Images.h"
 #include "Zones2D.h"
 #include "Laplacian.h"
+#include "../NoInitVector.h"
 #include <loom/support/kernels/CpuQueue.h>
 
 #include <algorithm>
@@ -142,11 +143,11 @@ struct Rings2D {
     double x0, y0, x1, y1, rho = 1;
     bool have = false;                                   ///< a graph is there
     bool walk_ready = true;                              ///< the tree's majorants are those of `W`: a walk can run now ( see the head of the file )
-    std::vector<double> X, Y, W, A, Wp;
-    std::vector<float> slack, slackp, mdw;               ///< ( a guess of what can be skipped: the zones say whether it was right )
-    std::vector<int> off, nb;
-    std::vector<unsigned char> lvl, lvlp, flag, forced;
-    std::vector<Rec> rec;
+    NoInitVector<double> X, Y, W, A, Wp;
+    NoInitVector<float> slack, slackp, mdw;              ///< ( a guess of what can be skipped: the zones say whether it was right )
+    NoInitVector<int> off, nb;
+    NoInitVector<unsigned char> lvl, lvlp, flag, forced;
+    NoInitVector<Rec> rec;
     std::vector<Th> th;
     /// the facets of cell `i`: `f( id, c )`
     void facets( SI i, auto &&f ) const { const Rec &r = rec[ i ]; for ( int q = 0; q < r.cnt; ++q ) f( th[ r.th ].ids[ r.beg + q ], th[ r.th ].cs[ r.beg + q ] ); }
@@ -180,11 +181,26 @@ struct Rings2D {
             isbox &= ( dx[ e ] == x0 || dx[ e ] == x1 ) && ( dy[ e ] == y0 || dy[ e ] == y1 );
         }
         size = x1 - x0 + y1 - y0;
+        fresh_from = std::min( SI( A.size() ), n );     // ( what `resize` used to zero: the new tail )
+        to_clear = true;
         X.resize( n ); Y.resize( n ); W.resize( n ); A.resize( n ); slack.resize( n ); lvl.resize( n ); flag.resize( n ); rec.resize( n );
-        mdw.resize( n ); forced.assign( n, 0 );
+        mdw.resize( n ); forced.resize( n );            // ( set by `clear_cells` )
         th.resize( nt );
         have = false;
         zones_ready = false;
+    }
+    /// the arrays of the cells, uninitialized ( `NoInitVector` ), set by the threads: one thread zeroing them cost milliseconds per call
+    /// at a hundred threads, and placed every page on its node
+    SI fresh_from = 0;
+    bool to_clear = false;                               ///< `setup` sized the arrays again: `clear_cells` has work
+    template<class Queue> void clear_cells( const Queue &queue ) {
+        if ( ! to_clear ) return;
+        to_clear = false;
+        queue.run_threads( nt, [&]( int t ) {
+            const SI b = SI( ( long long )( t ) * n / nt ), e = SI( ( long long )( t + 1 ) * n / nt );
+            for ( SI k = b; k < e; ++k ) forced[ k ] = 0;
+            for ( SI k = std::max( b, fresh_from ); k < e; ++k ) { A[ k ] = 0; slack[ k ] = 0; lvl[ k ] = 0; flag[ k ] = 0; rec[ k ] = Rec{}; mdw[ k ] = 0; X[ k ] = 0; Y[ k ] = 0; W[ k ] = 0; }
+        } );
     }
     double area_of_domain() const {
         double a = 0;
@@ -653,12 +669,12 @@ struct Rings2D {
         auto mark = [&] { tp.push_back( clk() ); };
         auto range = [&]( int t, SI N, SI &b, SI &e ) { b = SI( ( long long )( t ) * N / nt ); e = SI( ( long long )( t + 1 ) * N / nt ); };
         if ( have ) {
-            std::vector<float> m0( n ), m1( n );
+            NoInitVector<float> m0( n ), m1( n );
             queue.run_threads( nt, [&]( int t ) {
                 SI b, e; range( t, n, b, e );
                 for ( SI i = b; i < e; ++i ) m0[ i ] = float( std::fabs( W[ i ] - Wp[ i ] ) * ( 1 + 1e-6 ) );
             } );
-            auto spread = [&]( const std::vector<float> &a, std::vector<float> &r ) {
+            auto spread = [&]( const auto &a, auto &r ) {
                 queue.run_threads( nt, [&]( int t ) {
                     SI b, e; range( t, n, b, e );
                     for ( SI i = b; i < e; ++i ) { float m = a[ i ]; for ( int q = off[ i ]; q < off[ i + 1 ]; ++q ) m = std::max( m, a[ seed_of( nb[ q ] ) ] ); r[ i ] = m; }
@@ -901,8 +917,16 @@ struct Rings2D {
             for ( SI i = b; i < e; ++i ) { off[ i ] = o; facets( i, [&]( int id, double ) { if ( kept( i, id ) ) nb[ o++ ] = id; } ); }
         } );
         off[ n ] = int( sums[ nt ] );
-        lvlp.resize( n ); slackp.resize( n );
-        lvlp.swap( lvl ); slackp.swap( slack ); Wp.resize( n ); Wp.swap( W );
+        {                                                // ( uninitialized arrays: what `resize` used to zero, zeroed by the threads )
+            const SI o = std::min( SI( lvlp.size() ), n ), ow = std::min( SI( Wp.size() ), n );
+            lvlp.resize( n ); slackp.resize( n ); Wp.resize( n );
+            queue.run_threads( nt, [&]( int t ) {
+                SI b, e; range( t, b, e );
+                for ( SI k = std::max( b, o ); k < e; ++k ) { lvlp[ k ] = 0; slackp[ k ] = 0; }
+                for ( SI k = std::max( b, ow ); k < e; ++k ) Wp[ k ] = 0;
+            } );
+        }
+        lvlp.swap( lvl ); slackp.swap( slack ); Wp.swap( W );
         have = true;
     }
 };

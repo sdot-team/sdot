@@ -4,6 +4,7 @@ the last solution ( or from the weights the caller set ). The weights are define
 """
 from .radial_funcs import RadialFuncUnit, RadialFuncInBall, RadialFuncEntropy, sdot_radial_args
 from .PowerDiagram import PowerDiagram, default_domain, _old_call_forms
+import os
 import numpy as np
 
 
@@ -119,7 +120,8 @@ class OptimalTransport:
             if isinstance( pd.radial_func, RadialFuncEntropy ):
                 w0 = w0 - self._entropy_shift( total, domain_mass )
             settings[ "weights0" ] = w0
-        plan = self._problem.solve( sdot.Iterative( **settings ), verbose = self.verbosity > 1 )
+        # ( the trace of the C++ solver ends the process on Windows, 0xC0000409: not asked for there until it is understood )
+        plan = self._problem.solve( sdot.Iterative( **settings ), verbose = self.verbosity > 1 and os.name != "nt" )
         self.plan = plan
 
         w = np.asarray( plan.weights, dtype = float ).reshape( -1 )

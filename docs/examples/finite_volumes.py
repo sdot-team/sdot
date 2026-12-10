@@ -36,7 +36,8 @@ def mesh( n, seed = 0 ):
 def solve( vol, L, u0, times ):
     """implicit Euler, `( M + dt L ) u^{k+1} = M u^k`, the field at each of `times` ( steps of `dt = times[ 0 ]` )"""
     dt = times[ 0 ]
-    M = sp.diags( vol )
+    vol, u0 = np.asarray( vol ), np.asarray( u0 )                     # ( scipy takes numpy arrays, whatever the framework in force )
+    M = sp.diags( [ vol ], [ 0 ] )
     step = spl.factorized( ( M + dt * L ).tocsc() )
     res, u, t = [], u0.copy(), 0.0
     for target in times:

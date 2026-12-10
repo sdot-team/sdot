@@ -8,7 +8,7 @@
     python3 sdot-ffi/bench/page.py --collect lmo-numpy lmo-jax             # rewrite the results file only
 
     # a cluster ( Jean Zay ): the same, from here; each job is one errand run there, in an allocation of its own
-    python3 sdot-ffi/bench/page.py jz-h100-img --name jz-h100 --threads=1,8,-1 --time 2:00:00
+    python3 sdot-ffi/bench/page.py jz-h100-img --name jz-h100 --threads=1,8,-1 --time 0:20:00
 
 page.py launches and waits: it computes nothing itself, and needs nothing but Python's standard library and `errand` on
 the PATH ( launch it from a terminal that stays open, or `caffeinate -i` on the Mac: a job whose connection is lost goes on
@@ -25,7 +25,8 @@ its runs recorded by errand under `errand-outputs/runs/sdot-ffi/bench/bench_*.py
 The results land in `docs/guide/bench/<name>.json` ( `<name>`: `--name`, by default the prefix of the first environment,
 `lmo` for `lmo-numpy` ), which the page reads. Rows of an environment replace the rows of the same environment already in
 the file, so the CPU and the GPU suites of one machine can run at different times; within an environment, each job comes
-from the last batch that ran it, so `--only` reruns a few jobs without losing the others. ( The records of before errand's
+from the last batch that ran it, so `--only` reruns a few jobs without losing the others; a job whose runs are no longer recorded
+keeps the rows the file has ( errand's store is a cache: the file is the record ). ( The records of before errand's
 Go rewrite, `runs/sdot-page/`, are in `~/Projects/archives/runs/sdot-page`; the files of `docs/guide/bench/` made from them
 keep their rows until a batch of the same environment replaces them. )
 
@@ -68,7 +69,7 @@ FILES = { "diagram": "bench_diagram.py", "newton": "bench_newton.py", "sequence"
 
 # the clouds of `bench_diagram` / `bench_cgal` / `bench_geogram` ( a list of runs: one errand call each, a comma is a matrix )
 CLOUDS = [
-    "--case=uniform --dim=2 --wscale=0,0.3",
+    "--case=uniform --dim=2",
     "--case=uniform --dim=3",
     "--case=lines_voronoi,lines_equal,planes_voronoi,planes_equal",
 ]
@@ -96,13 +97,14 @@ JOBS = {
     "geogram":    ( "cpu", "geogram",  [ c + " --threads={T}" for c in CLOUDS ], "default" ),
     # the exact dual: sdot's `dual()`, CGAL's triangulation ( geogram's is the `triangulation` half of the job `geogram` )
     "dual":       ( "cpu", "diagram",  [ c + " --threads={T} --output=dual" for c in CLOUDS ], "default" ),
-    "cgal_dual":  ( "cpu", "cgal",     [ "--case=uniform --dim=2 --wscale=0,0.3 --output=triangulation",
+    "cgal_dual":  ( "cpu", "cgal",     [ "--case=uniform --dim=2 --output=triangulation",
                                          "--case=lines_voronoi,lines_equal --output=triangulation",
                                          "--case=uniform --dim=3 --output=triangulation --threads={T}",
                                          "--case=planes_voronoi,planes_equal --output=triangulation --threads={T}" ], "default" ),
     "geogram_newton": ( "cpu", "geogram", [ "--case=uniform --dim=2,3 --level=newton --threads={T}",
                                             "--case=lines_voronoi,planes_voronoi --level=newton --threads={T}" ], "default" ),
-    "sequence":   ( "cpu", "sequence", [ "--case=uniform --dim=2,3 --threads={T}" ], "default" ),
+    "sequence":   ( "cpu", "sequence", [ "--case=uniform --dim=2,3 --method=rings,calls,walk --threads={T}",
+                                         "--case=lines_voronoi,planes_voronoi --method=rings,calls,walk --threads={T}" ], "default" ),
     "newton":     ( "cpu", "newton",   [ "--case=uniform --dim=2,3 --threads={T} --step=auto",       # ( every count: the comparison with geogram )
                                          "--case=lines_voronoi,planes_voronoi --threads={T} --step=auto",
                                          *[ d + " --threads=-1 --step=auto" for d in DENSITIES ] ], "default" ),
@@ -116,10 +118,10 @@ JOBS = {
     "dims":       ( "cpu", "newton",   [ "--case=uniform --dim=2,3,4,5 --n=10000 --threads=-1 --reps=1" ], "default" ),
     "dims6":      ( "cpu", "newton",   [ "--case=uniform --dim=6 --n=10000 --threads=-1 --reps=1" ], "full" ),
     # ---------------------------------------------------------------------------------------------------- the card
-    "gpu_diagram": ( "gpu", "diagram", [ "--case=uniform --dim=2 --wscale=0,0.3 --kernel=float,double",
+    "gpu_diagram": ( "gpu", "diagram", [ "--case=uniform --dim=2 --kernel=float,double",
                                          "--case=uniform --dim=3 --kernel=float,double",
                                          "--case=lines_voronoi,lines_equal,planes_voronoi,planes_equal --kernel=float,double" ], "default" ),
-    "gpu_dual":    ( "gpu", "diagram", [ "--case=uniform --dim=2 --wscale=0,0.3 --kernel=double --output=dual",
+    "gpu_dual":    ( "gpu", "diagram", [ "--case=uniform --dim=2 --kernel=double --output=dual",
                                          "--case=uniform --dim=3 --kernel=double --output=dual",
                                          "--case=lines_voronoi,lines_equal,planes_voronoi,planes_equal --kernel=double --output=dual" ], "default" ),
     "gpu_n_diagram": ( "gpu", "diagram", [ f"--case=uniform --dim=2,3 --n={ NS } --kernel=float" ], "default" ),
@@ -333,9 +335,20 @@ def collect( root, proj, envs, name, quick ):
         latest = { }
         for s, j, _ in recs:
             latest[ j ] = max( s, latest.get( j, s ) )
+        # the jobs no record speaks of keep the rows the file already has ( the file is the record of the batches whose
+        # runs are gone: errand's store is a cache, and its records may be cleaned away )
+        old = data[ "envs" ].get( env, { } )
+        kept = [ x for x in data[ "rows" ] if x[ "env" ] == env and x[ "job" ] not in latest and x[ "job" ] in JOBS ]
+        kept_stamps = { j: s for j, s in ( old.get( "stamps" ) or { } ).items() if j not in latest and j in JOBS }
+        for x in kept:
+            kept_stamps.setdefault( x[ "job" ], old.get( "stamp" ) or "" )
+        latest.update( kept_stamps )
         stamp = max( latest.values() )
-        rows = [ ]
+        rows = list( kept )
+        hw_old = old.get( "kinds" )
         data[ "envs" ].pop( env, None )
+        if hw_old:
+            data[ "envs" ][ env ] = { "kinds": hw_old }
         for s, job, rec in sorted( recs, key = lambda x: ( x[ 1 ], x[ 2 ].get( "started" ) or 0 ) ):
             if s != latest[ job ] or rec.get( "again" ) or not job_fits( proj, env, job ):   # ( an older batch; a run stopped to be run again, its rerun counts )
                 continue
@@ -377,7 +390,7 @@ def main():
     ap.add_argument( "--quick", action = "store_true", help = "small sizes, one repetition: a smoke run ( written to <name>-quick.json )" )
     ap.add_argument( "--threads", default = "1,-1", help = "the thread counts of the CPU sweeps ( -1: the physical cores ), e.g. 1,8,-1" )
     ap.add_argument( "--no-build", action = "store_true", help = "do not build CGAL's and geogram's programs first ( build_baselines.py )" )
-    ap.add_argument( "--time", default = None, help = "how long each job may take, for a batch system ( errand run --time, e.g. 2:00:00 )" )
+    ap.add_argument( "--time", default = None, help = "how long each job may take, for a batch system ( errand run --time, e.g. 0:20:00: short runs share one allocation of the environment; none: the time the environment declares )" )
     ap.add_argument( "--collect", action = "store_true", help = "do not run: rewrite the results file from the last recorded runs" )
     args = ap.parse_args()
 

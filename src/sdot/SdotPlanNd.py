@@ -693,11 +693,15 @@ def _card_cpp_type( t ):
     the C++ element type and the rank of the loom tensor `t` ( a density's, `card_density_call` ): what its `CView` is in the
     heavy unit"""
     raw = getattr( t, "raw", t )
-    dt = np.dtype( getattr( raw, "dtype", np.float64 ) )
+    dtype = getattr( raw, "dtype", np.float64 )
+    try:
+        name = np.dtype( dtype ).name
+    except TypeError:                                  # a torch dtype: `torch.float64`
+        name = str( dtype ).rsplit( ".", 1 )[ -1 ]
     rank = int( getattr( raw, "ndim", np.ndim( raw ) ) )
-    cpp = { "float64": "double", "float32": "float", "int32": "std::int32_t", "int64": "std::int64_t" }.get( dt.name )
+    cpp = { "float64": "double", "float32": "float", "int32": "std::int32_t", "int64": "std::int64_t" }.get( name )
     if cpp is None:
-        raise TypeError( f"the card's solve does not take a density tensor of { dt.name }" )
+        raise TypeError( f"the card's solve does not take a density tensor of { name }" )
     return cpp, rank
 
 
@@ -1155,7 +1159,7 @@ class SdotPlanNd( Displayable ):
 
         dom = pd._domain_cell()
         dist_expr, _, dist_kwargs = pd._dist_for()
-        pd_expr, pd_kwargs, pd_produced = pd._solver_weights_call( quad = True )   # ( the CPU sweep redoes the quadratic majorant too )
+        pd_expr, pd_kwargs, pd_produced = pd._solver_weights_call()
         # MIXED ( `precision = "mixed"` ): the float kernel, then the double one from where `NewtonRules.h::MixedRule` says
         # ( `sdotplan/Solve.h::solve_mixed`, the card's rules ): the domain in both floats
         mixed = settings.precision == "mixed"

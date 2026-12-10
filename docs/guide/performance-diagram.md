@@ -17,7 +17,7 @@ vector costs their whole chain again. On the cards ( kernel time, double ), a di
 <BenchChart chart="diagram" />
 
 On the 128 cores and a uniform cloud of 1e6 diracs, a 2D diagram costs 112 ns per dirac from scratch and 26 ns prepared;
-a 3D one 319 ns and 112 ns. From scratch, the tree is about two thirds of the 2D time on 128 cores: it gains only 5× over
+a 3D one 248 ns and 106 ns. From scratch, the tree is about two thirds of the 2D time on 128 cores: it gains only 5× over
 one thread. An H100 brings a prepared diagram down to 7 ns in 2D and 97 ns in 3D, and one from scratch to 8 ns and
 99 ns: the card builds its tree in one call, for almost nothing. A 2080 Ti takes 57 ns and 600 ns prepared, 61 ns and
 610 ns from scratch: its double units are few ( 12 ns and 270 ns in float ).
@@ -109,8 +109,8 @@ canonical cells take different diagonals ( the repair does not depend on such a 
 <BenchChart chart="dual" />
 
 A triangulation is what CGAL and geogram are made for, and on one thread CGAL stays ahead, and geogram in 3D: the
-certification costs about a cell's worth on top of the cell itself. On the 128 cores sdot takes 154 ns per seed in 2D and
-538 ns in 3D. On a grid, where every cell is cut canonically, it is ten times slower.
+certification costs about a cell's worth on top of the cell itself. On the 128 cores sdot takes 169 ns per seed in 2D and
+480 ns in 3D. On a grid, where every cell is cut canonically, it is ten times slower.
 
 ### Scaling with the threads
 
@@ -128,7 +128,11 @@ On the GPU, each card in its own columns:
 
 <BenchTable table="gpu_diagram" />
 
-A sequence of diagrams on the same diracs: the preparation, then each next diagram.
+A sequence of diagrams on the same diracs, at the weights of a real solve: each next diagram either from the graph of the
+previous one ( the rings, proved cell by cell by the zones ) or by the walk in the tree. In one call, the rings make the next
+2D diagram twice as fast as the walk on 1 thread ( 698 against 1610 ns ) and on 128 ( 28 against 53 ns ); a call each
+( `PowerDiagram.weights = w`, then `measures` ) keeps the graph in the diagram, and pays per call a fixed cost that the
+threads do not divide ( about 100 ms at 1e6 ).
 
 <BenchTable table="sequence" />
 
