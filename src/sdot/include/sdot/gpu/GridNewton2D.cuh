@@ -1618,6 +1618,9 @@ __global__ void __launch_bounds__( BLOCK ) cg_direction_kernel( SI n, const CgSc
 /// ( squared ), the smallest mass and ratio; with `log`, the sums of the log residual
 using Err = sdot::grid::StepErr;
 
+/// bytes per block of the partials of a reduction: at least the largest accumulator, `Err`
+constexpr SI RED_SLOT = 128;
+
 struct ErrFn {
     const double *m, *t;
     bool log;
@@ -2136,7 +2139,7 @@ struct Solver {
         }
         const SI tot = TreeLayout::total_for( Gf.na, Gf.nb );
         g = grab<double>( tot ); tb = grab<double>( tot ); Di = grab<double>( tot );
-        partials = grab<unsigned char>( SI( RED_GRID ) * 64 );
+        partials = grab<unsigned char>( SI( RED_GRID ) * RED_SLOT );
         s1a = grab<Sum1>( 1 ); s1b = grab<Sum1>( 1 ); s2 = grab<Sum2>( 1 ); s3 = grab<Sum3>( 1 ); err = grab<Err>( 1 ); mx = grab<MaxV>( 1 ); mn = grab<Min1>( 1 );
         cs = grab<CgScalars>( 1 ); cnt = grab<Counts>( 1 ); pmax = grab<double>( 1 );
         const SI ne = SI( 2 * RB + 1 ) * ( 2 * RB + 1 ) - 1;
@@ -2205,7 +2208,10 @@ struct Solver {
     }
 
     template<class Acc,class F>
-    void red( SI n, const F &f, Acc *out ) { reduce( queue, n, f, static_cast<Acc *>( partials ), out ); }
+    void red( SI n, const F &f, Acc *out ) {
+        static_assert( sizeof( Acc ) <= RED_SLOT, "a reduction result larger than its slot in `partials`" );
+        reduce( queue, n, f, static_cast<Acc *>( partials ), out );
+    }
 
     // ---- the density of a level -----------------------------------------------------------------------------------
     /// the image of a level ( side `hl` ): its frame in index units, its values `Sh2 rho` ( `Sh2` the area of the box, physical:

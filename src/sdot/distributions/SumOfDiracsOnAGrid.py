@@ -79,10 +79,16 @@ class SumOfDiracsOnAGrid( Distribution ):
         if isinstance( frame, np.ndarray ) and isinstance( origin, np.ndarray ):
             res = idx @ frame + origin[ None, : ]
         else:
-            ops = loom.ops( frame )
-            # ( on the device of the frame: Torch puts a new array on its default one )
-            idx = frame.new_tensor( idx ) if hasattr( frame, "new_tensor" ) else ops.array( idx, ops.dtype_of( frame ) )
-            res = ops.matmul( idx, frame ) + origin[ None, : ]
+            # ( one of them may be numpy, the other a tensor of the card: all of them as the Torch one, on its device --
+            #   Torch puts a new array on its default one )
+            like = next( ( x for x in ( frame, origin ) if hasattr( x, "new_tensor" ) ), None )
+            if like is not None:
+                idx, frame, origin = ( x if hasattr( x, "new_tensor" ) and x.device == like.device else like.new_tensor( np.asarray( to_host( x ) ) )
+                                       for x in ( idx, frame, origin ) )
+                res = idx @ frame + origin[ None, : ]
+            else:
+                ops = loom.ops( frame )
+                res = ops.matmul( ops.array( idx, ops.dtype_of( frame ) ), frame ) + origin[ None, : ]
         return RealTensor[ self.num_dirac, self.dim ]( res )
 
     def as_sum_of_diracs( self ):
