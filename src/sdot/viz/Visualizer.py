@@ -1531,7 +1531,7 @@ _HTML = r"""<!DOCTYPE html>
       <div class="seg" id="sumSeg"><button data-d="spheres">spheres</button><button data-d="cut">sum on cut</button><button data-d="through">sum through</button></div>
       <div id="sumScale" style="display: none; flex-direction: column; gap: 4px">
         <div class="row"><span>top of scale</span><input id="sumK" type="range" min="-2" max="2" step="0.02" value="0"><span class="val" id="sumVal"></span></div>
-        <div style="height: 8px; border-radius: 2px; background: linear-gradient(90deg, #000004, #420a68, #932667, #dd513a, #fca50a, #fcffa4)"></div>
+        <div id="sumBar" style="height: 8px; border-radius: 2px"></div>
       </div>
     </div>
     <div id="cutBox" style="display: none; flex-direction: column; gap: 6px">
@@ -2837,7 +2837,7 @@ const pSum = prog(`#version 300 es
 void main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }`,
 `#version 300 es
 precision highp float;
-out vec4 oCol; uniform sampler2D uSum; uniform float uMax; uniform float uThrough;` + RAY + FACE + `
+out vec4 oCol; uniform sampler2D uSum; uniform float uMax; uniform float uThrough; uniform float uDark;` + RAY + FACE + `
 vec3 ramp(float t) {                                   // ( inferno, by its stops )
   const vec3 c[6] = vec3[6](vec3(0.0, 0.0, 0.016), vec3(0.259, 0.039, 0.408), vec3(0.576, 0.149, 0.404),
                             vec3(0.867, 0.318, 0.227), vec3(0.988, 0.647, 0.039), vec3(0.988, 1.0, 0.643));
@@ -2847,18 +2847,18 @@ vec3 ramp(float t) {                                   // ( inferno, by its stop
 }
 void main() {
   float v = texelFetch(uSum, ivec2(gl_FragCoord.xy), 0).r;
+  if (v <= 0.0) discard;                               // nothing there: TRANSPARENT
   gl_FragDepth = 0.5;
-  if (uThrough > 0.5) {
-    if (v <= 0.0) discard;
-  } else {
+  if (uThrough < 0.5) {
     vec3 o, d; float t;
     pixelRay(o, d);
     if (!facePoint(o, d, t)) discard;
-    if (uFlat > 0.5 && v <= 0.0) discard;
     vec4 c = uP * vec4(o + t * d, 1.0);
     gl_FragDepth = clamp(0.5 * c.z / c.w + 0.5 - 2e-6, 0.0, 1.0);
   }
-  oCol = vec4(ramp(v / uMax), 1.0);
+  // opacity grows with the value; the colours go away from the background: ink on light, light on dark
+  float x = clamp(v / uMax, 0.0, 1.0);
+  oCol = vec4(ramp(uDark > 0.5 ? x : 1.0 - 0.85 * x), pow(x, 0.7));
 }`);
 
 // EYE-DOME LIGHTING (3D): the scene is drawn into a texture, then each pixel is darkened by how far its
@@ -3124,7 +3124,7 @@ function draw() {
   if (typeof renderStale === "function") renderStale();   // ( a Blender picture over an older view: hidden )
   const w = canvas.width, h = canvas.height;
   const dark = document.body.classList.contains("dark");
-  const useEdl = D >= 3 && (ui.edl.checked || ui.ao.checked);   // the post pass: eye-dome lighting and / or occlusion
+  const useEdl = D >= 3 && (ui.edl.checked || ui.ao.checked) && sumMode() === "spheres";   // ( a value is not shaded )   // the post pass: eye-dome lighting and / or occlusion
   if (useEdl) { edlTargets(w, h); gl.bindFramebuffer(gl.FRAMEBUFFER, edl.fb); }
   gl.viewport(0, 0, w, h);
   const bg = BG[dark ? 1 : 0] !== null ? BG[dark ? 1 : 0] : (dark ? [0.10, 0.10, 0.10] : [1, 1, 1]);
@@ -3264,7 +3264,7 @@ function draw() {
   let mode4 = sumMode();
   const sum = mode4 !== "spheres" && ui.points.checked && PNT.n > 0 ? sumBuffer(w, h) : null;
   if (!sum) mode4 = "spheres";
-  if (ui.points.checked && PNT.n > 0 && (mode4 === "spheres" || (mode4 === "cut" && D >= 3))) {
+  if (ui.points.checked && PNT.n > 0 && mode4 === "spheres") {
     gl.useProgram(pPoint); gl.bindVertexArray(vaoPoint);
     gl.uniformMatrix4fv(gl.getUniformLocation(pPoint, "uMVP"), false, MVP);
     gl.uniformMatrix4fv(gl.getUniformLocation(pPoint, "uMV"), false, V);
@@ -3326,10 +3326,15 @@ function draw() {
     gl.bindFramebuffer(gl.FRAMEBUFFER, main);
     gl.useProgram(pSum); gl.bindVertexArray(vaoStudio);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, sum.tex);
-    gl.uniform1i(U(pSum, "uSum"), 0); gl.uniform1f(U(pSum, "uMax"), sumTop());
-    gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.uniform1i(U(pSum, "uSum"), 0); gl.uniform1f(U(pSum, "uMax"), sumTop()); gl.uniform1f(U(pSum, "uDark"), dark ? 1 : 0);
+    gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
+    // ( the canvas keeps an alpha of 1: a see-through pixel must show the page's background, not the desktop )
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     document.getElementById("sumVal").textContent = sumTop().toPrecision(3);
+    document.getElementById("sumBar").style.background = dark ? "linear-gradient(90deg, transparent, #932667, #dd513a, #fca50a, #fcffa4)"
+      : "linear-gradient(90deg, transparent, #fca50a, #dd513a, #932667, #420a68, #25004a)";
   }
 
   }                                                     // ( end of the views )
@@ -3360,13 +3365,46 @@ function draw() {
   gl.bindVertexArray(null);
 }
 
+// CHEAP WHILE IT MOVES: if a full frame is slow here, the canvas is drawn with fewer pixels during a gesture ( view,
+// cut, time, sliders ), and in full once it has stopped. The cost is MEASURED on the machine that shows the page.
+var motion = { scale: 1, cost: null, timer: 0 };      // ( var: `resize` may run before this line )
+function fullFrameCost() {                             // ms of a draw, waited for
+  const t = performance.now(), px = new Uint8Array(4);
+  draw();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  return performance.now() - t;
+}
+function canvasScale(k) {
+  if (k === motion.scale) return;
+  const dpr = window.devicePixelRatio || 1;
+  motion.scale = k;
+  canvas.width = Math.round(parseFloat(canvas.style.width) * dpr * k);
+  canvas.height = Math.round(parseFloat(canvas.style.height) * dpr * k);
+}
+function moving() {
+  if (motion.scale === 1) {
+    if (motion.cost === null) motion.cost = fullFrameCost();
+    const k = Math.max(0.2, Math.sqrt(14 / Math.max(motion.cost, 1e-3)));      // ( a frame of about 14 ms )
+    if (k < 0.85) canvasScale(k);
+  }
+  clearTimeout(motion.timer);
+  motion.timer = setTimeout(() => {
+    if (motion.scale === 1) { motion.cost = null; return; }                  // ( cheap: measured again next time )
+    canvasScale(1);
+    motion.cost = fullFrameCost();
+  }, 220);
+}
+window.addEventListener("mousemove", e => { if (e.buttons) moving(); }, true);
+window.addEventListener("pointermove", e => { if (e.buttons && e.target.closest && e.target.closest("input[type=range]")) moving(); }, true);
+for (const kind of ["wheel", "touchmove", "input"]) window.addEventListener(kind, moving, { capture: true, passive: true });
+window.addEventListener("keydown", e => { if (e.key.startsWith("Arrow")) moving(); }, true);
 function resize() {
   const dpr = window.devicePixelRatio || 1;
   if (typeof layoutTimeline === "function") layoutTimeline();
   const view = document.getElementById("view");
   const w = Math.max(50, view.clientWidth), h = Math.max(50, view.clientHeight);   // ( the curves float over the view )
-  canvas.width = Math.round(w * dpr);
-  canvas.height = Math.round(h * dpr);
+  canvas.width = Math.round(w * dpr * motion.scale);
+  canvas.height = Math.round(h * dpr * motion.scale);
   canvas.style.width = w + "px";
   canvas.style.height = h + "px";
   if (viewUntouched && typeof resetView === "function") resetView();   // ( the page resized before anyone moved the view: refit )
