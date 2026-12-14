@@ -307,6 +307,7 @@ class Visualizer:
         self.compact                               = compact      # positions and fields on 16 bits in the page
         self._hpolys                               = []           # polytopes in H-representation
         self._curves                               = []           # see `add_curve`
+        self.cut                                   = None         # see `set_cut`
 
         # the next free index of the scale. Reset to zero at each FRAME (see `new_frame`):
         # a color must say WHAT, not HOW MANY were drawn before.
@@ -654,6 +655,21 @@ class Visualizer:
         pair = col if _is_pair( col ) else ( col, col )
         self._curves.append( dict( name = str( name ), x = [ float( v ) for v in x[ ok ] ], y = [ float( v ) for v in y[ ok ] ],
                                    log = bool( log_y ), color = [ list( _rgb( c ) ) for c in pair ], visible = bool( visible ) ) )
+        return self
+
+    def set_cut( self, corner = None, octant = "+++" ):
+        """3D: a CORNER cut out of the scene when the page opens, to see inside -- the region beyond `corner` on the side
+        `octant` ( one sign per axis: `"+++"` removes `x > corner[ 0 ] and y > corner[ 1 ] and z > corner[ 2 ]` ). The
+        spheres are cut exactly, their section showing as a disc on the cut faces; faces and edges are cut too. `corner`:
+        the middle of the scene by default. In the page: `x` or the Display panel switches it and moves it, `?cut=0` in
+        the URL switches it off, `?cut=x,y,z,+-+` sets it."""
+        if len( octant ) != 3 or set( octant ) - set( "+-" ):
+            raise ValueError( 'set_cut: octant is three signs, like "+-+"' )
+        if corner is not None:
+            corner = [ float( v ) for v in np.asarray( corner, dtype = float ).reshape( -1 ) ]
+            if len( corner ) != 3:
+                raise ValueError( "set_cut: corner is [ x, y, z ]" )
+        self.cut = dict( corner = corner, octant = str( octant ) )
         return self
 
     def add_points( self, positions, radius = 0.0, color = None, opacity = 1.0, frames = True, matrices = None, shared = False,
@@ -1090,6 +1106,7 @@ class Visualizer:
             "__SHARED__"  : json.dumps( self._shared ),
             "__HPOLY__"   : json.dumps( self._hpolys ),
             "__CURVES__"  : json.dumps( self._curves ),
+            "__CUT__"     : json.dumps( self.cut ),
             "__FR_VAL__"  : _b64( np.array( [ f[ "values" ] for f in self._frames ], np.float32 ) ),
             "__FR_POLY__" : _b64( self._frame_ranges( "poly" ) ),
             "__FR_EDG__"  : _b64( self._frame_ranges( "edge" ) ),
@@ -1425,6 +1442,10 @@ _HTML = r"""<!DOCTYPE html>
     </div>
     <div id="axes" style="display: none">views on <select id="axX"></select> <select id="axY"></select> <select id="axZ"></select></div>
     <div id="slices"></div>
+    <div id="cutBox" style="display: none; flex-direction: column; gap: 6px">
+      <label class="chk"><input type="checkbox" id="cbCut"> cut a corner out ( x )</label>
+      <div id="cutRows" style="display: none; flex-direction: column; gap: 6px"></div>
+    </div>
     <label class="chk"><input type="checkbox" id="cbWheel"> the wheel moves / zooms the view</label>
     <label class="chk"><input type="checkbox" id="cbTouch"> touch drives the view</label>
   </section>
@@ -2360,7 +2381,7 @@ function pickWorld(sx, sy) {
     for (let i = 0; i < PNT.n; i++) {
       const k = i * 3;
       const t = (Q[k] - o[0]) * d[0] + (Q[k + 1] - o[1]) * d[1] + (Q[k + 2] - o[2]) * d[2];
-      if (t <= 1e-9 || t >= best) continue;
+      if (t <= 1e-9 || t >= best || cutOut(Q[k], Q[k + 1], Q[k + 2])) continue;
       if (Math.hypot(Q[k] - o[0] - t * d[0], Q[k + 1] - o[1] - t * d[1], Q[k + 2] - o[2] - t * d[2])
           < rad[i] + AIM_PX * wpx(t)) best = t;
     }
@@ -2462,16 +2483,21 @@ function prog(vs, fs) {
   return p;
 }
 
+// THE CUT: a corner of the scene removed, `uCut * (p - uCutC) > 0` on the three axes ( see `applyCut` )
+const CUT_AWAY = `
+in vec3 vW; uniform float uCutOn; uniform vec3 uCutS; uniform vec3 uCutC;
+bool cutAway(vec3 p) { return uCutOn > 0.5 && all(greaterThan((p - uCutC) * uCutS, vec3(0.0))); }`;
 const pFace = prog(`#version 300 es
 in vec3 aPos; in vec3 aNrm; in vec4 aCol; in float aAo;
 uniform mat4 uMVP; uniform mat4 uMV;
-out vec4 vCol; out vec3 vN; out float vAo;
-void main() { gl_Position = uMVP * vec4(aPos, 1.0); vN = mat3(uMV) * aNrm; vCol = aCol; vAo = aAo; }`,
+out vec4 vCol; out vec3 vN; out float vAo; out vec3 vW;
+void main() { vW = aPos; gl_Position = uMVP * vec4(aPos, 1.0); vN = mat3(uMV) * aNrm; vCol = aCol; vAo = aAo; }`,
 `#version 300 es
 precision highp float;
 in vec4 vCol; in vec3 vN; in float vAo; out vec4 oCol;
-uniform float uAlpha; uniform float uBake;
+uniform float uAlpha; uniform float uBake;` + CUT_AWAY + `
 void main() {
+  if (cutAway(vW)) discard;
   // frontal lighting, DOUBLE-SIDED (abs): the inside of an open cell stays readable. The baked occlusion ( 1 = open )
   // darkens the corners of the faces that something stands in front of, by uBake ( no backquote: this is a JS template ).
   vec3 n = normalize(vN);
@@ -2504,18 +2530,20 @@ void main() {
 const pShadow = prog(`#version 300 es
 in vec3 aPos;
 uniform mat4 uMVP; uniform vec3 uN; uniform float uLevel; uniform vec3 uL;
-out vec3 vW;
-void main() { float h = dot(aPos, uN) - uLevel; vec3 p = aPos - uL * (max(h, 0.0) / max(dot(uL, uN), 0.05)); vW = p; gl_Position = uMVP * vec4(p, 1.0); }`,
+out vec3 vW; out vec3 vO;
+void main() { vO = aPos; float h = dot(aPos, uN) - uLevel; vec3 p = aPos - uL * (max(h, 0.0) / max(dot(uL, uN), 0.05)); vW = p; gl_Position = uMVP * vec4(p, 1.0); }`,
 `#version 300 es
 precision highp float;
-in vec3 vW; out vec4 oCol; uniform float uShade;` + STUDIO_FLOOR + `
-void main() { oCol = vec4(floorAt(vW) * uShade, 1.0); }`);
+in vec3 vW; in vec3 vO; out vec4 oCol; uniform float uShade;
+uniform float uCutOn; uniform vec3 uCutS; uniform vec3 uCutC;` + STUDIO_FLOOR + `
+void main() { if (uCutOn > 0.5 && all(greaterThan((vO - uCutC) * uCutS, vec3(0.0)))) discard; oCol = vec4(floorAt(vW) * uShade, 1.0); }`);
 
 const pLine = prog(`#version 300 es
 in vec2 aCorner; in vec3 aA; in vec3 aB; in vec4 aCol;
 uniform mat4 uMVP; uniform vec2 uHalfVP; uniform float uW;
-out vec4 vCol;
+out vec4 vCol; out vec3 vW;
 void main() {
+  vW = mix(aA, aB, aCorner.x);
   // an edge = one INSTANCE widened into a quadrilateral on SCREEN (gl.lineWidth does not exceed 1px
   // on most drivers).
   vec4 ca = uMVP * vec4(aA, 1.0), cb = uMVP * vec4(aB, 1.0);
@@ -2529,8 +2557,8 @@ void main() {
 }`,
 `#version 300 es
 precision highp float;
-in vec4 vCol; out vec4 oCol; uniform float uAlpha;
-void main() { oCol = vec4(vCol.rgb, vCol.a * uAlpha); }`);
+in vec4 vCol; out vec4 oCol; uniform float uAlpha;` + CUT_AWAY + `
+void main() { if (cutAway(vW)) discard; oCol = vec4(vCol.rgb, vCol.a * uAlpha); }`);
 
 const pPoint = prog(`#version 300 es
 in vec3 aPos; in vec4 aCol; in float aRad; in vec4 aMat;
@@ -2566,10 +2594,48 @@ void main() {
 precision highp float;
 in vec4 vCol; in vec3 vC; in float vR; in vec2 vD; out vec4 oCol;
 uniform mat4 uP; uniform float uSphere;
-const float FLATPTS = ${__FLATPTS__ ? "1.0" : "0.0"};
+uniform float uCutOn; uniform vec4 uCutP[3]; uniform vec2 uVP;
 // a light from the upper left, in front ( view space )
 const vec3 L = vec3(-0.45, 0.55, 0.70);
+// THE CUT of a sphere, exact, by its ray: the removed corner is convex ( three half-spaces of the view space, dot( n, q )
+// > k ), so the ray is in it over one interval [ a, b ]. The first point seen of what is left is the sphere's entry,
+// unless it falls in that interval: then it is where the ray leaves the corner -- the SECTION, a disc on a cut face. The
+// ray is that of the PIXEL, not of the quad: all the spheres find the same depth on a cut face, with no flicker.
+void cutSphere() {
+  vec2 ndc = gl_FragCoord.xy / uVP * 2.0 - 1.0;
+  vec3 o, d;
+  if (uP[2][3] != 0.0) { o = vec3(0.0); d = normalize(vec3(ndc.x / uP[0][0], ndc.y / uP[1][1], -1.0)); }
+  else { o = vec3((ndc.x - uP[3][0]) / uP[0][0], (ndc.y - uP[3][1]) / uP[1][1], 0.0); d = vec3(0.0, 0.0, -1.0); }
+  vec3 oc = o - vC;
+  float b = dot(d, oc), disc = b * b - (dot(oc, oc) - vR * vR);
+  if (disc < 0.0) discard;
+  float t0 = -b - sqrt(disc), t1 = -b + sqrt(disc), lo = -1e30, hi = 1e30;
+  vec3 face = vec3(0.0);                               // the normal of the face the ray leaves the corner by
+  for (int i = 0; i < 3; i++) {
+    float dn = dot(uCutP[i].xyz, d), h = dot(uCutP[i].xyz, o) - uCutP[i].w;
+    if (abs(dn) < 1e-7) { if (h <= 0.0) hi = -1e30; }
+    else if (dn > 0.0) lo = max(lo, -h / dn);
+    else if (-h / dn < hi) { hi = -h / dn; face = uCutP[i].xyz; }
+  }
+  float t = t0;
+  bool section = lo < hi && t0 >= lo && t0 < hi;
+  if (section) { if (hi >= t1) discard; t = hi; }
+  vec3 q = o + t * d;
+  vec4 c = uP * vec4(q, 1.0);
+  gl_FragDepth = 0.5 * c.z / c.w + 0.5;
+  if (section) {                                       // flat, lit like a face, with a darker rim: one disc per ball
+    float l = 0.8 + 0.25 * abs(dot(face, normalize(vec3(0.25, 0.45, 1.0))));
+    float e = length(q - vC) / vR;
+    oCol = vec4(vCol.rgb * l * (e > 1.0 - 1.2 * fwidth(e) ? 0.7 : 1.0), vCol.a);
+  } else {
+    vec3 n = (q - vC) / vR, l = normalize(L);
+    float diff = max(dot(n, l), 0.0), spec = pow(max(dot(reflect(-l, n), -d), 0.0), 24.0);
+    oCol = vec4(vCol.rgb * (0.32 + 0.68 * diff) + 0.28 * spec, vCol.a);
+  }
+}
+const float FLATPTS = ${__FLATPTS__ ? "1.0" : "0.0"};
 void main() {
+  if (uCutOn > 0.5 && uSphere > 0.5) { cutSphere(); return; }
   vec2 d = vec2(vD.x, -vD.y);
   float q = dot(d, d);
   if (q > 1.0) discard;                                // disc, not square
@@ -2739,6 +2805,69 @@ ui.r.value = Math.log(R0 / RMIN) / Math.log(RMAX / RMIN);      // ( the start: R
 // every point has its own radius: the slider is a factor on them
 const PNT_SIZED = PNT_R.length > 0 && PNT_R.every(r => r > 0);
 
+// THE CUT ( see `Visualizer.set_cut` ): 3D only. `s`: the side of the removed corner on each axis, `c`: the corner
+const CUT = (() => {
+  const conf = __CUT__, mid = a => D >= 3 ? 0.5 * (TIGHT[a][0] + TIGHT[a][1]) : 0;
+  const cut = { on: !!conf, s: [1, 1, 1], c: [mid(0), mid(1), mid(2)] };
+  if (conf) {
+    cut.s = [...conf.octant].map(v => v === "-" ? -1 : 1);
+    if (conf.corner) cut.c = conf.corner.slice();
+  }
+  const url = new URLSearchParams(location.search).get("cut");
+  if (url !== null) {
+    const v = url.split(",");
+    cut.on = url !== "0";
+    if (v.length >= 3) cut.c = v.slice(0, 3).map(Number);
+    if (v.length === 4) cut.s = [...v[3]].map(c => c === "-" ? -1 : 1);       // ( a "+" of a URL reads as a space )
+  }
+  if (D < 3) cut.on = false;
+  return cut;
+})();
+// is a point in the removed corner ?
+function cutOut(x, y, z) {
+  return CUT.on && (x - CUT.c[0]) * CUT.s[0] > 0 && (y - CUT.c[1]) * CUT.s[1] > 0 && (z - CUT.c[2]) * CUT.s[2] > 0;
+}
+function applyCut(V, w, h) {                           // the uniforms of the programs, for this view
+  for (const p of [pFace, pShadow, pLine]) {
+    gl.useProgram(p);
+    gl.uniform1f(gl.getUniformLocation(p, "uCutOn"), CUT.on ? 1 : 0);
+    gl.uniform3fv(gl.getUniformLocation(p, "uCutS"), CUT.s);
+    gl.uniform3fv(gl.getUniformLocation(p, "uCutC"), CUT.c);
+  }
+  // for the spheres, the three planes in VIEW space ( V: column-major, a rigid motion )
+  const planes = [], c = CUT.c;
+  const q = [0, 1, 2].map(r => V[r] * c[0] + V[4 + r] * c[1] + V[8 + r] * c[2] + V[12 + r]);
+  for (let i = 0; i < 3; i++) {
+    const n = [0, 1, 2].map(r => CUT.s[i] * V[4 * i + r]);
+    planes.push(n[0], n[1], n[2], n[0] * q[0] + n[1] * q[1] + n[2] * q[2]);
+  }
+  gl.useProgram(pPoint);
+  gl.uniform1f(gl.getUniformLocation(pPoint, "uCutOn"), CUT.on ? 1 : 0);
+  gl.uniform4fv(gl.getUniformLocation(pPoint, "uCutP"), planes);
+  gl.uniform2f(gl.getUniformLocation(pPoint, "uVP"), w, h);
+}
+if (D >= 3) {                                          // its controls, in the Display panel
+  const box = document.getElementById("cbCut"), rows = document.getElementById("cutRows");
+  document.getElementById("cutBox").style.display = "flex";
+  const sync = () => { box.checked = CUT.on; rows.style.display = CUT.on ? "flex" : "none"; };
+  box.addEventListener("change", () => { CUT.on = box.checked; sync(); draw(); });
+  for (let a = 0; a < 3; a++) {
+    const row = document.createElement("div"), side = document.createElement("button"), range = document.createElement("input");
+    row.className = "row";
+    side.className = "btn"; side.title = "the side removed on this axis";
+    const label = () => { side.textContent = "xyz"[a] + (CUT.s[a] > 0 ? " >" : " <"); };
+    side.addEventListener("click", () => { CUT.s[a] = -CUT.s[a]; label(); draw(); });
+    range.type = "range"; range.min = TIGHT[a][0]; range.max = TIGHT[a][1]; range.step = "any"; range.value = CUT.c[a];
+    range.addEventListener("input", () => { CUT.c[a] = parseFloat(range.value); draw(); });
+    label(); row.append(side, range); rows.appendChild(row);
+  }
+  document.addEventListener("keydown", e => {
+    if ((e.key === "x" || e.key === "X") && !e.ctrlKey && !e.metaKey && e.target.tagName !== "SELECT" &&
+        !(e.target.tagName === "INPUT" && e.target.type !== "range")) { CUT.on = !CUT.on; sync(); draw(); }
+  });
+  sync();
+}
+
 function draw() {
   if (typeof renderStale === "function") renderStale();   // ( a Blender picture over an older view: hidden )
   const w = canvas.width, h = canvas.height;
@@ -2769,6 +2898,7 @@ function draw() {
 
   gl.enable(gl.BLEND);
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  applyCut(V, w, h);
 
   // (0) the STUDIO: the floor under what the screen shows, then the shadow of the faces on it; no depth ( below all )
   FLOOR = floorOn && D >= 3 && !FLAT ? studioFrame(bg, dark) : null;
@@ -4587,7 +4717,7 @@ async function storeOpen() {
     FR_PNT: fr(sc.SHARED.pnt, sc.PNT_V.length), FR_HP: fr(0, sc.HPOLY.length),
     R0: r0, RMIN: r0 / 30, RMAX: r0 * 60, BG: o.bg || [null, null], WHEEL: true, TOUCH: true,
     DEPTHCOL: !!o.depth_colors, FACE_OP: o.face_opacity === undefined ? 1 : o.face_opacity, MORPH: o.morph || 0,
-    LOOP: !!o.loop, FLATPTS: !!o.flat_points, AUTOPLAY: !!o.autoplay,
+    LOOP: !!o.loop, FLATPTS: !!o.flat_points, AUTOPLAY: !!o.autoplay, CUT: o.cut || null,
   });
   return S;
 }
