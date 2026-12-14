@@ -231,6 +231,8 @@ class Iterative:
     * `on_failure`: `"raise"` an `OtNotConverged`, or `"ignore"` and read `converged`.
     * `differentiable`: attach the derivatives of the outputs -- `"auto"` when an input is traced ( `jax.grad`... ).
     * `tuning`: the settings of the benchmarks -- unstable, not for use.
+    * `potential_integrals`: ask the solve for what `plan.potential_integrals()` returns ( a dedicated 2D grid solver on an
+      `Image( degree = 1 )` then computes it from its own cells, without a second diagram ).
 
     = Internals
 
@@ -310,7 +312,7 @@ class Iterative:
 
     def __init__( self, tol = 1e-8, max_iter = 100, ot_plan = None, weights0 = None,
                   continuation = "auto", precision = "auto", aggregate = True, keep_weights = False,
-                  tuning = None, on_failure = "raise", differentiable = "auto", duplicates = "split" ):
+                  tuning = None, on_failure = "raise", differentiable = "auto", duplicates = "split", potential_integrals = False ):
         if on_failure not in ( "raise", "ignore" ):
             raise ValueError( f"unknown on_failure : { on_failure !r } ( 'raise' or 'ignore' )" )
         if differentiable not in ( "auto", True, False ):
@@ -336,6 +338,7 @@ class Iterative:
         self.aggregate    = bool( aggregate )
         self.keep_weights = bool( keep_weights )
         self.tuning       = tuning or Tuning()
+        self.potential_integrals = bool( potential_integrals )
 
     @property
     def kernel_dtype( self ):

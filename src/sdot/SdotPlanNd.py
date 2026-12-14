@@ -374,6 +374,22 @@ def _card_grid( problem, settings ):
     return g
 
 
+def _potential_pixels( dst, settings ):
+    """`( x0, y0, hx, hy, nx, ny )`, the pixels on which a dedicated 2D grid solve writes the potential integrals
+    ( `Iterative( potential_integrals = True )`, `grid/PotentialPixels.h` ): an `Image( degree = 1 )` with uniform knots. `nx = 0`
+    otherwise -- not asked, or left to `SdotPlanNd.potential_integrals` to compute afterwards"""
+    none = [ 0.0, 0.0, 1.0, 1.0, 0, 0 ]
+    q1 = _image_of_degree_1( dst ) if settings.potential_integrals else None
+    if q1 is None:
+        return none
+    nx, ny, prm = q1
+    kx, ky = prm[ : nx + 1 ], prm[ nx + 1 : nx + ny + 2 ]
+    hx, hy = ( kx[ -1 ] - kx[ 0 ] ) / nx, ( ky[ -1 ] - ky[ 0 ] ) / ny
+    if not ( np.allclose( np.diff( kx ), hx, rtol = 1e-12, atol = 0 ) and np.allclose( np.diff( ky ), hy, rtol = 1e-12, atol = 0 ) ):
+        return none
+    return [ float( kx[ 0 ] ), float( ky[ 0 ] ), float( hx ), float( hy ), nx, ny ]
+
+
 def _image_of_degree_1( dst ):
     """`( nx, ny, prm )` of an `Image( degree = 1 )` along the axes ( `SplineGrid( degree = 1 )`: the bilinear interpolation of pixel
     values ) readable on the host -- `prm` its physical knots ( `nx + 1`, `ny + 1` ) then its Bernstein coefficients `[ nx, ny, 4 ]`
@@ -938,7 +954,17 @@ class SdotPlanNd( Displayable ):
 
     # -- what the call does -------------------------------------------------------------------
 
+    def potential_integrals( self ):
+        """per Bernstein coefficient of the target ( an `Image` ), the integral against its basis function of the Kantorovich
+        potential `|x - p_i|^2 - w_i`, at the weights of the plan ( `PowerDiagram.potential_integrals` ): the derivative of the cost
+        with respect to the image's values, for an image of fixed mass. From the solve itself when it was asked
+        ( `Iterative( potential_integrals = True )`, a dedicated 2D grid solver on an `Image( degree = 1 )` ), else one more diagram"""
+        if self._potentials is not None:
+            return self._potentials
+        return self.power_diagram().potential_integrals()
+
     def _build( self, problem, settings, verbose, warm = None ):
+        self._potentials = None
         # two solvers: the CPU's ( `sdotplan/Solve.h`, host code on the CPU queue ) and, on a CUDA device, the card's
         # ( `gpu/Newton2D.cuh`: 2D or 3D, a box -- see `_build_card` ); any other device is refused
         on_card = bool( getattr( loom.resolved_device(), "is_cuda_gpu", False ) )
@@ -1290,6 +1316,10 @@ class SdotPlanNd( Displayable ):
         opts = [ N, origin[ 0 ], origin[ 1 ], h, float( settings.tol ), float( tun.mass_rtol ), tun.grid_ctol, tun.grid_n0, int( settings.max_iter ),
                  tun.grid_cg_rtol, 0.0 if w0 is None else 1.0,
                  0.0 if settings.continuation == "never" else float( tun.conv_threshold ), Nb, *_grid_robust_options( tun, self._grid_step ) ]
+        pot = _potential_pixels( dst_dist, settings )
+        opts += pot
+        nv = pot[ 4 ] * pot[ 5 ] * 4
+        potential = RealTensor[ axis( max( nv, 1 ), "num_potential" ) ]()
         # ( `dp`: the parameters of the density, physical; `Sh2 = n^2 h_n^2`, the factor of the densities in index units )
         kind, dist_kwargs, dom_kwargs = g[ "kind" ], {}, {}
         prm = g[ "prm" ] if g[ "prm" ] is not None else np.zeros( 1 )
@@ -1320,11 +1350,14 @@ class SdotPlanNd( Displayable ):
                 "for ( SI i = 0; i < n; ++i ) nu[ i ] = double( inputs.nu( i ) );",
                 "double s = 0; for ( double v : nu ) s += v; for ( double &v : nu ) v /= s;",
                 "if ( op( 10 ) != 0 ) { w0v.resize( n ); for ( SI i = 0; i < n; ++i ) w0v[ i ] = double( inputs.w0( i ) ); }",
+                "std::vector<double> pv; if ( op( 20 ) != 0 ) { o.pot = { int( op( 20 ) ), int( op( 21 ) ), op( 16 ), op( 17 ), op( 18 ), op( 19 ), nullptr }; "
+                "pv.resize( size_t( o.pot.nx ) * o.pot.ny * 4 ); o.pot.out = pv.data(); }",
                 "double c = 0;",
                 f"auto st = sdot::grid::solve( queue, N, Nb, ox, oy, h, { integ }, nu.data(), w0v.empty() ? nullptr : w0v.data(), o, w.data(), m.data(), b.data(), c );",
                 "for ( SI i = 0; i < n; ++i ) { outputs.weights( i ) = w[ i ]; outputs.cell_masses( i ) = m[ i ]; "
                 "outputs.barycenters( i, 0 ) = b[ 2 * i ]; outputs.barycenters( i, 1 ) = b[ 2 * i + 1 ]; }",
                 "outputs.cost = c;",
+                "for ( SI k = 0; k < SI( outputs.potential.shape( 0 ) ); ++k ) outputs.potential( k ) = k < SI( pv.size() ) ? pv[ k ] : 0.0;",
                 "for ( SI k = 0; k < SI( outputs.stats.shape( 0 ) ); ++k ) outputs.stats( k ) = 0;",
                 "auto put = [&]( int k, double v ) { outputs.stats( k ) = v; };",
                 f"put( { _STATS.index( 'status' ) }, st.status ); put( { _STATS.index( 'residual' ) }, st.residual ); "
@@ -1339,7 +1372,7 @@ class SdotPlanNd( Displayable ):
             options = RealTensor[ axis( len( opts ), "num_grid_opt" ) ]( np.asarray( opts, dtype = np.float64 ) ),
             dens_prm = RealTensor[ axis( len( prm ), "num_dens_prm" ) ]( np.asarray( prm, dtype = np.float64 ) ),
             weights = loom.out( weights ), cell_masses = loom.out( cell_masses ), barycenters = loom.out( barycenters ),
-            cost = loom.out( cost ), stats = loom.out( stats ),
+            cost = loom.out( cost ), stats = loom.out( stats ), potential = loom.out( potential ),
             has_dynamic_capacity = False,
             w0 = w0 if w0 is not None else RealTensor[ pd.num_point ]( np.zeros( N * Nb ) ), **dom_kwargs, **dist_kwargs,
         )
@@ -1350,6 +1383,7 @@ class SdotPlanNd( Displayable ):
         self.barycenters = barycenters
         self.cost = cost
         self._clusters = None
+        self._potentials = potential.value.reshape( pot[ 4 ], pot[ 5 ], 4 ) if nv else None
         self._read_stats( stats, settings )
         self.stats[ "grid_solver" ] = { "unit": "dedicated ( uniform density )", "image": "dedicated ( image )", "gauss": "dedicated ( gaussians )" }.get( kind, "dedicated ( sdot cells )" )
         self.history = []
@@ -1483,18 +1517,22 @@ class SdotPlanNd( Displayable ):
         opts = [ N, origin[ 0 ], origin[ 1 ], h, float( settings.tol ), float( tun.mass_rtol ), tun.grid_ctol, tun.grid_n0, int( settings.max_iter ),
                  tun.grid_cg_rtol, 0.0 if w0 is None else 1.0, { "unit": 0, "image": 1, "gauss": 2, "image1": 3 }[ kind ], *g.get( "geom", [ 0.0 ] * 6 ),
                  float( bool( verbose ) ), Nb, 1.0, 0.0 if settings.continuation == "never" else float( tun.conv_threshold ), *_grid_robust_options( tun, self._grid_step ) ]
+        pot = _potential_pixels( dst_dist, settings )
+        opts += pot
+        nv = pot[ 4 ] * pot[ 5 ] * 4
+        potential = RealTensor[ axis( max( nv, 1 ), "num_potential" ) ]()
         prm = g[ "prm" ] if g[ "prm" ] is not None else np.zeros( 1 )
         loom.ffi_call(
             "sdot_grid_solve_2d_card",
             FfiCode.inline( "sdot::gpu2d::grid::solve_call( queue, args.allocator, args.inputs.nu, args.inputs.w0, args.inputs.options, args.inputs.dens_prm, "
-                            "args.outputs.weights, args.outputs.cell_masses, args.outputs.barycenters, args.outputs.cost, args.outputs.stats );",
+                            "args.outputs.weights, args.outputs.cell_masses, args.outputs.barycenters, args.outputs.cost, args.outputs.stats, args.outputs.potential );",
                             includes = [ "sdot/gpu/GridNewton2D.cuh" ], allocator = True ),
             nu = self._masses,
             options = RealTensor[ axis( len( opts ), "num_grid_opt" ) ]( np.asarray( opts, dtype = np.float64 ) ),
             dens_prm = RealTensor[ axis( len( prm ), "num_dens_prm" ) ]( np.asarray( prm, dtype = np.float64 ) ),
             w0 = w0 if w0 is not None else RealTensor[ pd.num_point ]( np.zeros( N * Nb ) ),
             weights = loom.out( weights ), cell_masses = loom.out( cell_masses ), barycenters = loom.out( barycenters ),
-            cost = loom.out( cost ), stats = loom.out( stats ),
+            cost = loom.out( cost ), stats = loom.out( stats ), potential = loom.out( potential ),
             has_dynamic_capacity = False,
         )
         self.weights = weights
@@ -1503,6 +1541,7 @@ class SdotPlanNd( Displayable ):
         self.barycenters = barycenters
         self.cost = cost
         self._clusters = None
+        self._potentials = potential.value.reshape( pot[ 4 ], pot[ 5 ], 4 ) if nv else None
         self._read_stats( stats, settings )
         self.stats[ "grid_solver" ] = { "unit": "dedicated card ( uniform density )", "image": "dedicated card ( image )", "gauss": "dedicated card ( gaussians )",
                                         "image1": "dedicated card ( image of degree 1 )" }[ kind ]

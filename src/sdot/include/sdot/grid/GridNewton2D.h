@@ -23,6 +23,7 @@
 //              one by one ( `newton` )
 //   threads    those of the CPU queue ( `Par` ): contiguous slices of rows or of cells, the sums combined in thread order
 
+#include "PotentialPixels.h"
 #include "StencilKernel.h"
 #include "Ring1Reg.h"
 #include "Ring2Clip.h"
@@ -2027,6 +2028,35 @@ struct Evaluator {
         }
     }
 
+    /// the potential integrals of the cells of the last `run` on the pixels of `pot` ( physical, gauge `psi[ 0 ] = 0` )
+    void potential( const std::vector<T> &psi, double ox, double oy, double h, const PixelPotential &pot ) {
+        const size_t nv = size_t( pot.nx ) * pot.ny * 4;
+        std::vector<std::vector<double>> sums( std::max( par.nt, 1 ) );
+        par.slices( Na * Nb, SI( Na ) * Nb * 1024, [&]( int i0, int i1, int t ) {
+            std::vector<double> &sum = sums[ t ];
+            if( sum.empty() ) sum.assign( nv, 0.0 );
+            T px[ ExactKernel<T>::C ], py[ ExactKernel<T>::C ];
+            int nbr[ ExactKernel<T>::C ];
+            double qx[ ExactKernel<T>::C ], qy[ ExactKernel<T>::C ];
+            bool ex = false;
+            for( int i = i0; i < i1; ++i ) {
+                const int n = polygon( i, px, py, nbr, ex );
+                for( int e = 0; e < n; ++e ) { qx[ e ] = double( px[ e ] ); qy[ e ] = double( py[ e ] ); }
+                // ( the pixels in the index units of the seeds, relative to this one )
+                potential_of_cell( n, qx, qy, double( psi[ i ] - psi[ 0 ] ), ( pot.x0 - ox ) / h - ( i / Nb ) - 0.5, ( pot.y0 - oy ) / h - ( i % Nb ) - 0.5,
+                                   pot.hx / h, pot.hy / h, pot.nx, pot.ny, [&]( int a, int b, const double *v ) {
+                    for( int k = 0; k < 4; ++k ) sum[ ( size_t( a ) * pot.ny + b ) * 4 + k ] += v[ k ];
+                } );
+            }
+        } );
+        const double h4 = h * h * h * h;
+        for( size_t q = 0; q < nv; ++q ) {
+            double s = 0;
+            for( const auto &sum : sums ) if( ! sum.empty() ) s += sum[ q ];
+            pot.out[ q ] = h4 * s;
+        }
+    }
+
     // barycenters ( index units, relative to the seed ) and the second moments about the seed, at the last `run`
     void moments( const std::vector<T> &psi, std::vector<T> &bx, std::vector<T> &by, std::vector<T> &m2 ) {
         bx.assign( Na * Nb, 0 ); by.assign( Na * Nb, 0 ); m2.assign( Na * Nb, 0 );
@@ -2515,6 +2545,7 @@ struct Options {
     int    residual = RES_LOG;                           ///< the residual asked for ( `GridSteps.h`: in the iterations that crush a cell only )
     int    robust = R_ALL;                               ///< `GridSteps.h::Robust`
     int    step = sdotplan::STEP_OPTIMAL;                ///< `GridSteps.h::GridStep` ( `sdotplan/NewtonRules.h::StepKind` )
+    PixelPotential pot;                                  ///< the potential integrals on a P1 image, at the solution ( `PotentialPixels.h` )
 };
 
 struct Stats {
@@ -3067,6 +3098,11 @@ Stats solve( const CpuQueue &queue, int Na, int Nb, double ox, double oy, double
         const double tm0 = now_ms();
         ev.moments( psi, bx, by, m2 );
         if( trace ) std::printf( "  moments %.3f s\n", ( now_ms() - tm0 ) / 1e3 );
+        if( o.pot.out ) {
+            const double tp0 = now_ms();
+            ev.potential( psi, ox, oy, h, o.pot );
+            if( trace ) std::printf( "  potential integrals %.3f s\n", ( now_ms() - tp0 ) / 1e3 );
+        }
         cost = par.template sum<double>( Na, nn, [&]( int a0, int a1 ) {
             double c = 0;
             for( SI i = SI( a0 ) * Nb; i < SI( a1 ) * Nb; ++i ) {

@@ -37,6 +37,7 @@
 #include <cub/cub.cuh>
 #include "../grid/StencilTables.h"
 #include "../grid/GridSteps.h"
+#include "../grid/PotentialPixels.h"
 #include "../grid/BlurValues.h"
 #include "../ZoneCertificate.h"
 #include "../sdotplan/Report.h"
@@ -1268,6 +1269,32 @@ __global__ void __launch_bounds__( BLOCK ) zones_moments_kernel( Dims G, Dn dens
     m2[ i ] = r.m2;
 }
 
+/// the potential integrals of every cell, built again at its level, added to the pixels of the image ( `PotentialPixels.h` )
+__global__ void __launch_bounds__( BLOCK ) zones_potential_kernel( Dims G, const double *psi, const double *pmax_, ExactOffsets eo, int rb,
+                                                                   const unsigned char *lvl, double ox, double oy, double h, sdot::grid::PixelPotential pot ) {
+    const SI nn = G.nn(), i = SI( blockIdx.x ) * BLOCK + threadIdx.x;
+    if ( i >= nn )
+        return;
+    constexpr int CR = 64;
+    double px[ CR ], py[ CR ];
+    int nbr[ CR ], n;
+    const int lv = lvl[ i ];
+    build_cell<CR>( G, psi, lv == 255 ? *pmax_ : 0.0, eo, rb, int( i ), lv, px, py, nbr, n );
+    if ( lv <= 1 ) {                                     // ( an inverted ring-1 cell is empty )
+        double sc = 1;
+        bool inv = false;
+        for ( int e = 0; e < 8; ++e ) sc = fmax( sc, fabs( px[ e ] ) + fabs( py[ e ] ) );
+        for ( int e = 0; e < 8; ++e ) { const int f = ( e + 1 ) & 7; inv |= -c_tab1.dir_y[ e ] * ( px[ f ] - px[ e ] ) + c_tab1.dir_x[ e ] * ( py[ f ] - py[ e ] ) < -1e-9 * sc; }
+        if ( inv ) n = 0;
+    }
+    const double h4 = h * h * h * h;
+    sdot::grid::potential_of_cell( n, px, py, psi[ i ] - psi[ 0 ], ( pot.x0 - ox ) / h - double( int( i ) / G.nb ) - 0.5,
+                                   ( pot.y0 - oy ) / h - double( int( i ) % G.nb ) - 0.5, pot.hx / h, pot.hy / h, pot.nx, pot.ny,
+                                   [&]( int a, int b, const double *v ) {
+        for ( int k = 0; k < 4; ++k ) atomicAdd( &pot.out[ ( SI( a ) * pot.ny + b ) * 4 + k ], h4 * v[ k ] );
+    } );
+}
+
 // ================================================================================================
 // the image of a level: its prefix sums ( `DensityHost2D.cuh::image_prefix`, the input read where it is, C order x the slowest )
 // ================================================================================================
@@ -1956,6 +1983,7 @@ struct Options {
     int    residual = sdot::grid::RES_LOG;               ///< the residual asked for ( `grid/GridSteps.h`: in the iterations that crush a cell only )
     int    robust = sdot::grid::R_ALL;                   ///< `grid/GridSteps.h::Robust`
     int    step = sdot::sdotplan::STEP_OPTIMAL;          ///< `grid/GridSteps.h::GridStep`
+    sdot::grid::PixelPotential pot;                      ///< the potential integrals on a P1 image, at the solution ( `pot.out` on the card )
 };
 
 struct Stats {
@@ -2873,6 +2901,18 @@ struct Solver {
         st.status = sdot::grid::level_status( done( e ), stuck, exhausted, st.residual, st.residual_rel, tol_abs, tol_rel );
     }
 
+    /// the potential integrals of the last diagram ( zones only: the former certificates keep their cells elsewhere -- NaN,
+    /// said by the output )
+    void potential( const Dims &G, double ox, double oy, double h, const sdot::grid::PixelPotential &pot ) {
+        const SI nv = SI( pot.nx ) * pot.ny * 4;
+        zero_fill( queue, pot.out, SI( sizeof( double ) ) * nv );
+        if ( zones )
+            launch_kernel( queue, &zones_potential_kernel, blocks_for( G.nn() ), BLOCK, 0, G, ( const double * ) psi, ( const double * ) pmax, eo, rb,
+                           ( const unsigned char * ) lvl, ox, oy, h, pot );
+        else
+            cuda_check( cudaMemsetAsync( pot.out, 0xff, sizeof( double ) * size_t( nv ), queue.stream ), "potential integrals: not available" );
+    }
+
     /// the moments of the last diagram ( level n ) into `dx` ( bx ), `rhs` ( by ), `trial` ( m2 )
     void moments( const Dims &G ) {
         const SI nn = G.nn();
@@ -3081,6 +3121,7 @@ Stats solve( const CudaQueue &queue, Alloc &allocator, int Na, int Nb, double ox
         st.domain_mass = sl.domain_mass;
         // the outputs, physical
         sv.moments( G );
+        if ( o.pot.out ) sv.potential( G, ox, oy, h, o.pot );
         launch_kernel( queue, &outputs_kernel<TFO>, blocks_for( nnf ), BLOCK, 0, G, ox, oy, h, S, ( const double * ) sv.psi, ( const double * ) sv.mass,
                        ( const double * ) sv.dx, ( const double * ) sv.rhs, ( const double * ) sv.trial, weights, masses, bary, sv.q );
         sv.red( nnf, SumOf{ sv.q }, sv.s1a );
@@ -3098,7 +3139,7 @@ Stats solve( const CudaQueue &queue, Alloc &allocator, int Na, int Nb, double ox
 /// THE HANDLER'S BODY ( `SdotPlanNd._build_grid_card` ): the options and the density read back, the solve, the stats written
 template<class Alloc>
 void solve_call( const CudaQueue &queue, Alloc &allocator, const auto &nu, const auto &w0, const auto &opts_in, const auto &dens_prm,
-                 auto &&weights, auto &&masses, auto &&bary, auto &&cost, auto &&stats ) {
+                 auto &&weights, auto &&masses, auto &&bary, auto &&cost, auto &&stats, auto &&potential ) {
     using TFO = std::remove_const_t<typename std::decay_t<decltype( weights )>::TF>;
     if constexpr ( requires { allocator.why; } )
         allocator.why = "It was the card's grid solve of " + std::to_string( SI( nu.shape( 0 ) ) ) + " diracs ( `SdotPlanNd._build_grid_card`, "
@@ -3106,7 +3147,7 @@ void solve_call( const CudaQueue &queue, Alloc &allocator, const auto &nu, const
                         "on the CPU ( LOOM_DEVICE=cpu )";
     // the options ( `SdotPlanNd._build_grid_card` ): N, ox, oy, h, tol_abs, tol_rel, ctol, n0, max_iter, cg_rtol, has_w0, kind, the
     // image's x0, y0, hx, hy, nx, ny, trace, Nb ( the grid is N x Nb; N x N without it ), then ( experiment ) zones, then conv_threshold,
-    // residual, robust, step ( `grid/GridSteps.h` )
+    // residual, robust, step ( `grid/GridSteps.h` ), then the pixels of the potential integrals: x0, y0, hx, hy, nx, ny ( nx = 0: not asked )
     const SI no = SI( opts_in.shape( 0 ) ), np = SI( dens_prm.shape( 0 ) );
     std::vector<double> op( no );
     {
@@ -3151,11 +3192,20 @@ void solve_call( const CudaQueue &queue, Alloc &allocator, const auto &nu, const
         read_back( queue, h.data(), ( const double * ) tmp, np );
         din.g.assign( h.begin() + 1, h.begin() + 1 + 4 * SI( h[ 0 ] ) );   // ( `prm`: k, then cx, cy, sigma, mass for each )
     }
+    const SI nv = no > 30 ? SI( op[ 29 ] ) * SI( op[ 30 ] ) * 4 : 0;
+    if ( nv > 0 ) {
+        double *out = static_cast<double *>( take( allocator, SI( sizeof( double ) ) * nv ) );
+        if ( ! out ) return;
+        zero_fill( queue, out, SI( sizeof( double ) ) * nv );
+        o.pot = { int( op[ 29 ] ), int( op[ 30 ] ), op[ 25 ], op[ 26 ], op[ 27 ], op[ 28 ], out };
+    }
     const Stats st = solve( queue, allocator, N, Nb, op[ 1 ], op[ 2 ], op[ 3 ], din, strided( dens_prm ), strided( nu ), strided( w0 ), op[ 10 ] != 0, o,
                             strided_out<TFO,1>( weights ), strided_out<TFO,1>( masses ), strided_out<TFO,2>( bary ),
                             const_cast<TFO *>( cost.data().raw ) );
     if ( st.failed && ! st.nb_diag )
         return;                                          // ( the pool said no: loom reports it )
+    if ( nv > 0 )
+        launch_kernel( queue, &write_values<TFO>, blocks_for( nv ), BLOCK, 0, nv, ( const double * ) o.pot.out, strided_out<TFO,1>( potential ) );
     std::vector<double> s( sp::NB_STATS, 0.0 );
     s[ sp::STATUS ] = st.status;
     s[ sp::RESIDUAL ] = st.residual;
