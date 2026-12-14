@@ -262,14 +262,19 @@ class Visualizer:
 
     `views`: names of VIEWS drawn side by side in the page, with one camera, one cut and one frame. What is added with
     `view = name` ( points, edges, images ) shows in that view only; without it, in all of them ( faces always do ).
+
+    In the page, each view, each window of images and each chart is a FRAME: tiled or floating, moved by its title, its
+    content chosen in it. `layout`: the tiles at the start, as rows of names ( views, windows, charts ), say
+    `[ [ "objet", "nuage" ], [ "radio", "gap" ] ]`; what is not named floats. The page keeps what one moves.
     """
 
     def __init__( self, title = "sdot", background = None, frame_axis = "time",
                   playable = True, fps = 5.0, frame_value = 0.0, depth_colors = False, morph = 0, loop = False,
                   autoplay = False, face_opacity = 1.0, flat_points = False , field = None, compact = False,
-                  store = None, on_frame = None, viewer = "auto", ao = False, views = None ):
+                  store = None, on_frame = None, viewer = "auto", ao = False, views = None, layout = None ):
         self.title      = title
         self.views      = [ str( v ) for v in views ] if views else [ ]       # side by side ( see the docstring )
+        self.layout     = [ [ str( c ) for c in r ] for r in layout ] if layout else None
         self.ao         = ao              # baked occlusion of the faces ( 3D ): False, True, or the options of `ambient_occlusion`
         self.face_opacity = float( face_opacity )
         self.flat_points = flat_points
@@ -1176,6 +1181,7 @@ class Visualizer:
             "__VIEWS__"   : json.dumps( self.views ),
             "__WINDOWS__" : json.dumps( self._windows ),
             "__DENSITY__" : json.dumps( self.density ),
+            "__LAYOUT__"  : json.dumps( self.layout ),
             "__FR_VAL__"  : _b64( np.array( [ f[ "values" ] for f in self._frames ], np.float32 ) ),
             "__FR_POLY__" : _b64( self._frame_ranges( "poly" ) ),
             "__FR_EDG__"  : _b64( self._frame_ranges( "edge" ) ),
@@ -1409,32 +1415,50 @@ _HTML = r"""<!DOCTYPE html>
   /* the CURVES: one window per chart, see-through, moved by its title, resized by its corner */
   #curves { position: fixed; inset: 0; z-index: 3; pointer-events: none; font-size: 11px; }
   #curves.off { visibility: hidden; }
-  #curves .chart { position: absolute; display: flex; flex-direction: column; box-sizing: border-box; min-width: 200px; min-height: 30px;
+  .chart { position: absolute; display: flex; flex-direction: column; box-sizing: border-box; min-width: 200px; min-height: 30px;
                    pointer-events: auto; resize: both; overflow: hidden; border-radius: 10px; background: var(--chart);
                    backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); border: 1px solid var(--line); }
-  .imgwin { position: fixed; z-index: 4; display: flex; flex-direction: column; box-sizing: border-box; width: 220px; min-width: 90px;
-            resize: both; overflow: hidden; border-radius: 10px; background: var(--chart); border: 1px solid var(--line);
-            backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
-  .imgwin .ttl { flex: none; height: 24px; line-height: 24px; padding: 0 10px; font-size: 12px; font-weight: 600; cursor: grab; user-select: none; touch-action: none; }
-  .imgwin img { flex: 1 1 auto; min-height: 0; width: 100%; object-fit: contain; image-rendering: pixelated; }
-  #curves .chart.folded { resize: none; height: 30px !important; }
-  #curves .chart.folded .plot, #curves .chart.folded .axes { display: none; }
-  #curves .ttl { display: flex; align-items: center; gap: 7px; height: 28px; flex: none; padding: 0 4px 0 10px; cursor: grab; user-select: none; touch-action: none; font-size: 12px; }
-  #curves .ttl .mk { width: 10px; height: 3px; border-radius: 2px; flex: none; }
-  #curves .ttl .nm { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #curves .ttl .v { font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
-  #curves .ttl button { height: 20px; min-width: 20px; padding: 0 5px; border-radius: 4px; border: none; background: transparent;
+  #frames { position: fixed; inset: 0; z-index: 3; pointer-events: none; font-size: 12px; }
+  .frame { position: absolute; box-sizing: border-box; display: flex; flex-direction: column; min-width: 90px; min-height: 30px; }
+  .frame.image, .frame.curve { pointer-events: auto; background: var(--bg); border: 1px solid var(--line); overflow: hidden; }
+  .frame.floating { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; box-shadow: var(--shadow); }
+  .frame.floating.image, .frame.floating.curve { resize: both; background: var(--chart); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
+  .frame.floating.scene { resize: both; pointer-events: none; }
+  .frame.floating.scene::-webkit-resizer { pointer-events: auto; }
+  .ft { display: flex; align-items: center; gap: 2px; flex: none; height: 24px; padding: 0 6px; cursor: grab; user-select: none; touch-action: none; pointer-events: auto; }
+  .frame.scene .ft { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); background: var(--pane); border: 1px solid var(--line); border-radius: 8px; white-space: nowrap; max-width: calc(100% - 4px); box-sizing: border-box; }
+  .ft select { border: none; background: transparent; color: var(--text); font: inherit; font-weight: 600; max-width: 160px; min-width: 0; flex: 0 1 auto; text-overflow: ellipsis; }
+  .ft button { flex: none; height: 20px; min-width: 20px; border: none; border-radius: 4px; background: transparent; color: var(--muted); font-size: 11px; cursor: pointer; }
+  .ft button:hover { background: var(--sel); color: var(--text); }
+  .fb { flex: 1 1 auto; min-height: 0; position: relative; }
+  .frame.image img { width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; display: block; }
+  .fb .chart { position: absolute !important; left: 0 !important; top: 0 !important; width: 100% !important; height: 100% !important;
+               display: flex; flex-direction: column; resize: none; border: none; min-width: 0; font-size: 11px; }
+  .fb .chart .ttl .nm, .fb .chart .ttl button:not(.log) { display: none; }
+  #frames.solo .ft { display: none; }
+  .gutter { position: absolute; z-index: 2; pointer-events: auto; }
+  .gutter.row { cursor: col-resize; }
+  .gutter.col { cursor: row-resize; }
+  .gutter:hover { background: var(--accent-soft); }
+  .drop { position: absolute; z-index: 9; background: var(--accent-soft); border: 2px solid var(--accent-ink); pointer-events: none; }
+  .chart.folded { resize: none; height: 30px !important; }
+  .chart.folded .plot, .chart.folded .axes { display: none; }
+  .chart .ttl { display: flex; align-items: center; gap: 7px; height: 28px; flex: none; padding: 0 4px 0 10px; cursor: grab; user-select: none; touch-action: none; font-size: 12px; }
+  .chart .ttl .mk { width: 10px; height: 3px; border-radius: 2px; flex: none; }
+  .chart .ttl .nm { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chart .ttl .v { font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+  .chart .ttl button { height: 20px; min-width: 20px; padding: 0 5px; border-radius: 4px; border: none; background: transparent;
                         color: var(--muted); font-size: 11px; display: flex; align-items: center; justify-content: center; flex: none; }
-  #curves .ttl button.log { border: 1px solid var(--line); color: var(--text); }
-  #curves .ttl button.log.on { border-color: var(--accent-ink); background: var(--accent-soft); }
-  #curves .ttl button svg { width: 11px; height: 11px; }
-  #curves .plot { position: relative; flex: 1 1 auto; min-height: 30px; margin: 2px 10px 0 50px; }
-  #curves svg { display: block; width: 100%; height: 100%; overflow: visible; cursor: crosshair; }
-  #curves .ylab { position: absolute; left: -48px; width: 44px; text-align: right; font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
-  #curves .axes { display: flex; justify-content: space-between; margin: 2px 10px 5px 50px; font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
-  #curves svg .grid { stroke: var(--line); stroke-width: 1; }
-  #curves svg .cur { stroke: var(--text); stroke-width: 1; }
-  #curves svg .hov { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; }
+  .chart .ttl button.log { border: 1px solid var(--line); color: var(--text); }
+  .chart .ttl button.log.on { border-color: var(--accent-ink); background: var(--accent-soft); }
+  .chart .ttl button svg { width: 11px; height: 11px; }
+  .chart .plot { position: relative; flex: 1 1 auto; min-height: 30px; margin: 2px 10px 0 50px; }
+  .chart svg { display: block; width: 100%; height: 100%; overflow: visible; cursor: crosshair; }
+  .chart .ylab { position: absolute; left: -48px; width: 44px; text-align: right; font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .chart .axes { display: flex; justify-content: space-between; margin: 2px 10px 5px 50px; font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .chart svg .grid { stroke: var(--line); stroke-width: 1; }
+  .chart svg .cur { stroke: var(--text); stroke-width: 1; }
+  .chart svg .hov { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; }
   #curveTip { position: fixed; z-index: 9; display: none; padding: 5px 8px; border-radius: 6px; background: var(--text); color: var(--bg);
               font-size: 12px; font-variant-numeric: tabular-nums; pointer-events: none; white-space: nowrap; }
 
@@ -1454,7 +1478,6 @@ _HTML = r"""<!DOCTYPE html>
 </head>
 <body data-theme="light">
 <div id="view">
-  <div id="viewNames" style="position: absolute; bottom: 14px; left: 0; right: 0; display: flex; pointer-events: none; z-index: 1"></div>
   <canvas id="c"></canvas>
   <img id="renderImg" alt="">
 </div>
@@ -1538,6 +1561,7 @@ _HTML = r"""<!DOCTYPE html>
       <label class="chk"><input type="checkbox" id="cbCut"> cut a corner out ( x )</label>
       <div id="cutRows" style="display: none; flex-direction: column; gap: 6px"></div>
     </div>
+    <div><button class="btn" id="layoutBtn" title="the frames as they were at the start">Original layout</button></div>
     <label class="chk"><input type="checkbox" id="cbWheel"> the wheel moves / zooms the view</label>
     <label class="chk"><input type="checkbox" id="cbTouch"> touch drives the view</label>
   </section>
@@ -1611,6 +1635,7 @@ _HTML = r"""<!DOCTYPE html>
   <button class="ibtn" id="closeRenderBtn" aria-label="Close the picture" style="width: 26px; height: 26px"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 5l10 10M15 5 5 15"/></svg></button>
 </div>
 <div id="curves"></div>
+<div id="frames"></div>
 <div id="curveTip"></div>
 <div class="pop menu" id="renderMenu" role="menu" style="display: none"></div>
 <div class="pop" id="help">
@@ -1702,6 +1727,8 @@ const LAYERS = __LAYERS__, layerOn = [true].concat(LAYERS.map(l => l[1]));
 // the VIEWS side by side ( see `Visualizer( views = )` ): one camera, one cut, one frame. `layerView[ layer ]`: 0 = all
 const VIEWS = __VIEWS__, NV = Math.max(1, VIEWS.length);
 const layerView = i => i ? (LAYERS[i - 1][2] || 0) : 0;
+const LAYOUT = __LAYOUT__;                             // the tiles at the start ( see `Visualizer( layout = )` )
+var PANE = null;                                       // the scene frame the gestures are in ( `FR` below )
 // the SUM of densities ( see `Visualizer.set_density` ). `k`: the slider on the top of the scale, `auto`: the largest seen
 const SUM = (() => {
   const conf = __DENSITY__ || { show: "spheres", field: null, power: 1, vmax: null };
@@ -2360,7 +2387,7 @@ function resetView() {
                  : qNorm(qMul(qAxis([0, 1, 0], 0.6), qAxis([1, 0, 0], -0.35)));
   // FIT THE BOX, not its sphere: its corners in the screen frame of that orientation, the target at their middle, and the
   // distance at which the farthest one touches the border ( the field of view is vertical, `asp` widens it )
-  const asp = canvas.width / NV / Math.max(canvas.height, 1);
+  const asp = viewWidth() / Math.max(viewHeight(), 1);
   const b = camBasis(), corners = [];
   for (let m = 0; m < 8; m++) {
     const p = [0, 1, 2].map(a => AX[a] >= 0 ? TIGHT[AX[a]][(m >> a) & 1] : 0);
@@ -2405,7 +2432,19 @@ function viewMatrix() {                                // world -> camera, taken
       f[0] * e[0] + f[1] * e[1] + f[2] * e[2], 1,
   ]);
 }
-function viewWidth() { return canvas.clientWidth / NV; }   // ( CSS pixels of one view )
+function viewWidth() { return PANE ? PANE.w : canvas.clientWidth; }      // ( CSS pixels of the active scene frame )
+function viewHeight() { return PANE ? PANE.h : canvas.clientHeight; }
+// the CAMERAS: one common, and that of a frame that has its own; `cam` is the one in use
+var camHolder = null, commonCam = null;                // ( the frame whose camera is in `cam`, null: the common one )
+const camCopy = c => ({ target: c.target.slice(), dist: c.dist, rot: c.rot.slice(), pivotZ: c.pivotZ, ortho: c.ortho });
+function useCam(f) {
+  const holder = f && f.cam ? f : null;
+  if (holder === camHolder) return;
+  if (camHolder) camHolder.cam = camCopy(cam); else commonCam = camCopy(cam);
+  Object.assign(cam, camCopy(holder ? holder.cam : commonCam || cam));
+  camHolder = holder;
+}
+function usePane(p) { PANE = p; if (p) useCam(p.f); pivotDirty = true; }
 function orthoHalfH() { return cam.dist * Math.tan(FOV / 2); }
 
 // ============================================================================================
@@ -2419,7 +2458,7 @@ function orthoHalfH() { return cam.dist * Math.tan(FOV / 2); }
 
 function aimPlane(sx, sy) {                            // aimed point, in the target's plane
   const b = camBasis(), hh = orthoHalfH();
-  const w = Math.max(viewWidth(), 1), h = Math.max(canvas.clientHeight, 1);
+  const w = Math.max(viewWidth(), 1), h = Math.max(viewHeight(), 1);
   const u = (2 * sx / w - 1) * hh * (w / h), v = (1 - 2 * sy / h) * hh;
   return [cam.target[0] + u * b.right[0] + v * b.up[0],
           cam.target[1] + u * b.right[1] + v * b.up[1],
@@ -2439,7 +2478,7 @@ const AIM_PX = 18;                                     // aiming tolerance, in p
 
 function pickWorld(sx, sy) {
   const r = screenRay(sx, sy), o = r.o, d = r.d;
-  const h = Math.max(canvas.clientHeight, 1);
+  const h = Math.max(viewHeight(), 1);
   // width of a pixel, in world units, at distance `t` along the ray
   const wpx = cam.ortho ? () => 2 * orthoHalfH() / h
                         : t => 2 * Math.tan(FOV / 2) * t / h;
@@ -2564,7 +2603,7 @@ function pivotDepth(record) {
     const e = camEye(), f = camBasis().fwd;
     const zt = triangulateDepth(e, f);
     if (record) recordCenterRay(e, f);
-    cam.pivotZ = zt !== null ? zt : depthAt(viewWidth() / 2, canvas.clientHeight / 2);
+    cam.pivotZ = zt !== null ? zt : depthAt(viewWidth() / 2, viewHeight() / 2);
   }
   return cam.pivotZ;
 }
@@ -3039,11 +3078,6 @@ const CUT = (() => {
 function cutOut(x, y, z) {
   return CUT.on && (x - CUT.c[0]) * CUT.s[0] > 0 && (y - CUT.c[1]) * CUT.s[1] > 0 && (z - CUT.c[2]) * CUT.s[2] > 0;
 }
-for (const name of VIEWS) {
-  const t = document.createElement("div");
-  t.textContent = name; t.style.cssText = "flex: 1; text-align: center; font-weight: 600; opacity: 0.75";
-  document.getElementById("viewNames").appendChild(t);
-}
 function viewPlanes(V) {                               // the three planes of the corner, `dot( n, q ) > k` in view space
   const planes = [], c = CUT.c;
   const q = [0, 1, 2].map(r => V[r] * c[0] + V[4 + r] * c[1] + V[8 + r] * c[2] + V[12 + r]);
@@ -3104,7 +3138,7 @@ function sumBuffer(w, h) {
   return sumTarget = { tex, fb, w, h };
 }
 function sumTop() { return (SUM.vmax !== null ? SUM.vmax : SUM.auto || 1) * Math.pow(10, SUM.k); }
-const sumMode = () => SUM.show === "spheres" || (D >= 3 && SUM.show === "cut" && !CUT.on) ? "spheres" : SUM.show;
+const sumMode = m => (m || SUM.show) === "spheres" || (D >= 3 && (m || SUM.show) === "cut" && !CUT.on) ? "spheres" : (m || SUM.show);
 if (PNT_R.length || D >= 2) {
   const box = document.getElementById("sumBox"), scale = document.getElementById("sumScale"), slider = document.getElementById("sumK");
   const buttons = [...document.querySelectorAll("#sumSeg button")];
@@ -3114,7 +3148,7 @@ if (PNT_R.length || D >= 2) {
   for (const b of buttons) b.addEventListener("click", () => {
     SUM.show = b.dataset.d; SUM.auto = null;
     if (D >= 3 && SUM.show === "cut" && !CUT.on) document.getElementById("cbCut").click();
-    sync(); draw();
+    sync(); if (FR) FR.allModes(SUM.show); else draw();
   });
   slider.addEventListener("input", () => { SUM.k = parseFloat(slider.value); draw(); });
   sync();
@@ -3122,11 +3156,11 @@ if (PNT_R.length || D >= 2) {
 
 function draw() {
   if (typeof renderStale === "function") renderStale();   // ( a Blender picture over an older view: hidden )
-  const w = canvas.width, h = canvas.height;
+  const cw = canvas.width, ch = canvas.height, px = cw / Math.max(canvas.clientWidth, 1);
   const dark = document.body.classList.contains("dark");
-  const useEdl = D >= 3 && (ui.edl.checked || ui.ao.checked) && sumMode() === "spheres";   // ( a value is not shaded )   // the post pass: eye-dome lighting and / or occlusion
-  if (useEdl) { edlTargets(w, h); gl.bindFramebuffer(gl.FRAMEBUFFER, edl.fb); }
-  gl.viewport(0, 0, w, h);
+  const useEdl = D >= 3 && (ui.edl.checked || ui.ao.checked);   // the post pass: eye-dome lighting and / or occlusion
+  if (useEdl) { edlTargets(cw, ch); gl.bindFramebuffer(gl.FRAMEBUFFER, edl.fb); }
+  gl.viewport(0, 0, cw, ch);
   const bg = BG[dark ? 1 : 0] !== null ? BG[dark ? 1 : 0] : (dark ? [0.10, 0.10, 0.10] : [1, 1, 1]);
   gl.clearColor(bg[0], bg[1], bg[2], 1);
   gl.clearDepth(1);
@@ -3135,27 +3169,36 @@ function draw() {
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
   const s = sceneSphere();
+  const alpha = parseFloat(ui.op.value);
+  const showFaces = ui.faces.checked, mode = ui.edgeMode.value;
+  // the scene frames, each in its rectangle of the canvas ( `x0, y0` from the bottom ), with its camera
+  const panes = (FR ? FR.scenes() : []).map(p => Object.assign(p, { x0: Math.round(p.x * px), y0: ch - Math.round((p.y + p.h) * px),
+                                                                    W: Math.max(1, Math.round(p.w * px)), H: Math.max(1, Math.round(p.h * px)) }));
+  const active = camHolder;
+  for (const pn of panes) {
+  useCam(pn.f);
+  const w = pn.W, h = pn.H, x0 = pn.x0, y0 = pn.y0;
   // The clipping planes follow the DEPTH OF THE SCENE, not `cam.dist`: after an orbit (re-pivoting)
   // or a pan, the target no longer sits at the scene's center, and planes centered on it would cut the scene.
   const eye = camEye(), fw = camBasis().fwd;
   const dc = (s.c[0] - eye[0]) * fw[0] + (s.c[1] - eye[1]) * fw[1] + (s.c[2] - eye[2]) * fw[2];
   const near = Math.max(dc - 1.5 * s.r, 1e-3 * s.r), far = Math.max(dc, 0) + 1.5 * s.r;
-  const vw = Math.floor(w / NV), asp = vw / Math.max(h, 1);
+  const asp = w / h;
   const P = cam.ortho ? ortho(orthoHalfH() * asp, orthoHalfH(), -far, far)
                       : perspective(FOV, asp, near, far);
   const V = viewMatrix();
   const MVP = mul(P, V);
-  const alpha = parseFloat(ui.op.value);
-  const showFaces = ui.faces.checked, mode = ui.edgeMode.value;
+  Object.assign(pn, { near, far, ortho: cam.ortho, sizeK: cam.ortho ? (h / 2) / orthoHalfH() : (h / 2) / Math.tan(FOV / 2) });
 
+  gl.viewport(x0, y0, w, h);
+  gl.enable(gl.SCISSOR_TEST); gl.scissor(x0, y0, w, h);
+  gl.clearColor(bg[0], bg[1], bg[2], 1); gl.depthMask(true); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);   // ( over a frame below )
   gl.enable(gl.BLEND);
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-  applyCut(V, vw, h);
-  for (const p of [pLine, pPoint]) { gl.useProgram(p); gl.uniform1f(gl.getUniformLocation(p, "uView"), 0); }
-  for (let iv = 0; iv < NV; iv++) {                     // one column per view
-  gl.viewport(iv * vw, 0, vw, h);
-  for (const p of [pLine, pPoint]) { gl.useProgram(p); gl.uniform1f(gl.getUniformLocation(p, "uView"), iv + 1); }
-  gl.useProgram(pPoint); gl.uniform2f(gl.getUniformLocation(pPoint, "uVO"), iv * vw, 0);
+  applyCut(V, w, h);
+  for (const p of [pLine, pPoint]) { gl.useProgram(p); gl.uniform1f(gl.getUniformLocation(p, "uView"), pn.view); }
+  gl.useProgram(pPoint); gl.uniform2f(gl.getUniformLocation(pPoint, "uVO"), x0, y0);
+  const iv = pn.view - 1;
 
   // (0) the STUDIO: the floor under what the screen shows, then the shadow of the faces on it; no depth ( below all )
   FLOOR = floorOn && D >= 3 && !FLAT ? studioFrame(bg, dark) : null;
@@ -3190,7 +3233,7 @@ function draw() {
   }
 
   // (0) the images, under everything: no depth
-  const shown = m => layerOn[m.layer] && (!layerView(m.layer) || layerView(m.layer) === iv + 1);
+  const shown = m => layerOn[m.layer] && (!layerView(m.layer) || layerView(m.layer) === pn.view);
   if (IMAGES.some(shown)) {
     gl.useProgram(pImage); gl.bindVertexArray(vaoImage);
     gl.disable(gl.DEPTH_TEST); gl.depthMask(false);
@@ -3243,7 +3286,7 @@ function draw() {
   if (mode !== "none" && LIN.n > 0) {
     gl.useProgram(pLine); gl.bindVertexArray(vaoLine);
     gl.uniformMatrix4fv(gl.getUniformLocation(pLine, "uMVP"), false, MVP);
-    gl.uniform2f(gl.getUniformLocation(pLine, "uHalfVP"), vw / 2, h / 2);
+    gl.uniform2f(gl.getUniformLocation(pLine, "uHalfVP"), w / 2, h / 2);
     gl.uniform1f(gl.getUniformLocation(pLine, "uW"), 1.6 * (window.devicePixelRatio || 1));
     gl.depthMask(false);
     if (mode === "ghost" || mode === "all") {
@@ -3261,8 +3304,8 @@ function draw() {
   }
 
   // (4) points
-  let mode4 = sumMode();
-  const sum = mode4 !== "spheres" && ui.points.checked && PNT.n > 0 ? sumBuffer(w, h) : null;
+  let mode4 = sumMode(pn.mode);
+  const sum = mode4 !== "spheres" && ui.points.checked && PNT.n > 0 ? sumBuffer(cw, ch) : null;
   if (!sum) mode4 = "spheres";
   if (ui.points.checked && PNT.n > 0 && mode4 === "spheres") {
     gl.useProgram(pPoint); gl.bindVertexArray(vaoPoint);
@@ -3271,7 +3314,7 @@ function draw() {
     gl.uniform1f(gl.getUniformLocation(pPoint, "uOrtho"), cam.ortho ? 1 : 0);
     gl.uniform1f(gl.getUniformLocation(pPoint, "uSizeK"),
       cam.ortho ? (h / 2) / orthoHalfH() : (h / 2) / Math.tan(FOV / 2));
-    gl.uniform2f(gl.getUniformLocation(pPoint, "uHalfVP"), vw / 2, h / 2);
+    gl.uniform2f(gl.getUniformLocation(pPoint, "uHalfVP"), w / 2, h / 2);
     gl.uniform1f(gl.getUniformLocation(pPoint, "uR"), pointRadius());
     gl.uniform1f(gl.getUniformLocation(pPoint, "uRScale"), pointRadius() / R0);
     gl.uniform1f(gl.getUniformLocation(pPoint, "uDepthCol"), D >= 3 && ui.depth.checked ? 1 : 0);
@@ -3286,7 +3329,7 @@ function draw() {
     const main = useEdl ? edl.fb : null;
     const pad = 0.5 * s.r * 0, lo = [0, 1, 2].map(a => a < D ? TIGHT[a][0] - pad : -1e30), hi = [0, 1, 2].map(a => a < D ? TIGHT[a][1] + pad : 1e30);
     gl.bindFramebuffer(gl.FRAMEBUFFER, sum.fb);
-    gl.enable(gl.SCISSOR_TEST); gl.scissor(iv * vw, 0, vw, h); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.disable(gl.SCISSOR_TEST);
+    gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
     gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
     gl.useProgram(pAccum); gl.bindVertexArray(vaoAccum);
     gl.uniformMatrix4fv(gl.getUniformLocation(pAccum, "uMVP"), false, MVP);
@@ -3294,35 +3337,26 @@ function draw() {
     gl.uniform1f(gl.getUniformLocation(pAccum, "uOrtho"), cam.ortho ? 1 : 0);
     gl.uniform1f(gl.getUniformLocation(pAccum, "uSizeK"),
       cam.ortho ? (h / 2) / orthoHalfH() : (h / 2) / Math.tan(FOV / 2));
-    gl.uniform2f(gl.getUniformLocation(pAccum, "uHalfVP"), vw / 2, h / 2);
+    gl.uniform2f(gl.getUniformLocation(pAccum, "uHalfVP"), w / 2, h / 2);
     gl.uniform1f(gl.getUniformLocation(pAccum, "uR"), pointRadius());
     gl.uniform1f(gl.getUniformLocation(pAccum, "uRScale"), pointRadius() / R0);
     gl.uniform1f(gl.getUniformLocation(pAccum, "uDepthCol"), D >= 3 && ui.depth.checked ? 1 : 0);
     gl.uniformMatrix4fv(gl.getUniformLocation(pAccum, "uP"), false, P);
     gl.uniform1f(gl.getUniformLocation(pAccum, "uSphere"), D >= 3 ? 1 : 0);
     gl.uniform2f(gl.getUniformLocation(pAccum, "uDepthRange"), dc - s.r, dc + s.r);   // ( the scene's sphere, along the view )
-    gl.uniform1f(U(pAccum, "uView"), iv + 1);
+    gl.uniform1f(U(pAccum, "uView"), pn.view);
     gl.uniform1f(U(pAccum, "uGrow"), 0.15);
     for (const p of [pAccum, pSum]) {
       gl.useProgram(p);
       gl.uniformMatrix4fv(U(p, "uP"), false, P); gl.uniformMatrix4fv(U(p, "uMV"), false, V);
       gl.uniform1f(U(p, "uCutOn"), CUT.on && D >= 3 ? 1 : 0); gl.uniform4fv(U(p, "uCutP"), viewPlanes(V));
-      gl.uniform2f(U(p, "uVP"), vw, h); gl.uniform2f(U(p, "uVO"), iv * vw, 0);
+      gl.uniform2f(U(p, "uVP"), w, h); gl.uniform2f(U(p, "uVO"), x0, y0);
       gl.uniform1f(U(p, "uFlat"), D < 3 ? 1 : 0); gl.uniform1f(U(p, "uThrough"), through);
       gl.uniform3fv(U(p, "uBoxLo"), lo); gl.uniform3fv(U(p, "uBoxHi"), hi);
     }
     gl.useProgram(pAccum); gl.uniform1f(U(pAccum, "uPow"), SUM.power);
     gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, PNT.n);
-    if (SUM.vmax === null && SUM.auto === null && iv === NV - 1) {      // the top of the scale: the largest seen at first
-      const px = new Float32Array(w * h * 4);
-      let top = 0;
-      for (let v = 0; v < NV; v++) {                                    // ( the other views were summed before this one )
-        gl.readPixels(v * vw, 0, vw, h, gl.RGBA, gl.FLOAT, px);
-        for (let q = 0; q < vw * h * 4; q += 4) if (px[q] > top) top = px[q];
-      }
-      SUM.auto = top || 1;
-      requestAnimationFrame(draw);                                      // ( the views before, coloured again )
-    }
+    pn.summed = true;
     gl.bindFramebuffer(gl.FRAMEBUFFER, main);
     gl.useProgram(pSum); gl.bindVertexArray(vaoStudio);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, sum.tex);
@@ -3337,28 +3371,51 @@ function draw() {
       : "linear-gradient(90deg, transparent, #fca50a, #dd513a, #932667, #420a68, #25004a)";
   }
 
-  }                                                     // ( end of the views )
-  gl.viewport(0, 0, w, h);
+  }                                                     // ( end of the scene frames )
+  gl.disable(gl.SCISSOR_TEST);
+  useCam(active);
+  gl.viewport(0, 0, cw, ch);
+  // the top of the colour scale of the sums: the largest seen at first, over the frames that sum
+  if (SUM.vmax === null && SUM.auto === null && panes.some(p => p.summed)) {
+    let top = 0;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, sumTarget.fb);
+    for (const p of panes) if (p.summed) {
+      const v = new Float32Array(p.W * p.H * 4);
+      gl.readPixels(p.x0, p.y0, p.W, p.H, gl.RGBA, gl.FLOAT, v);
+      for (let q = 0; q < v.length; q += 4) if (v[q] > top) top = v[q];
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, useEdl ? edl.fb : null);
+    SUM.auto = top || 1;
+    requestAnimationFrame(draw);                        // ( coloured again )
+  }
 
-  // (5) eye-dome lighting: the texture to the screen, darkened where the neighbours are in front
+  // (5) eye-dome lighting: the texture to the screen, darkened where the neighbours are in front -- frame by frame,
+  // each with its depths ( a sum is copied as it is: a value is not shaded )
   if (useEdl) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND);
+    gl.clearColor(bg[0], bg[1], bg[2], 1); gl.clear(gl.COLOR_BUFFER_BIT);
     gl.useProgram(pEdl); gl.bindVertexArray(edl.vao);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, edl.col);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, edl.dep);
     gl.uniform1i(gl.getUniformLocation(pEdl, "uCol"), 0);
     gl.uniform1i(gl.getUniformLocation(pEdl, "uDep"), 1);
-    gl.uniform1f(gl.getUniformLocation(pEdl, "uNear"), near);
-    gl.uniform1f(gl.getUniformLocation(pEdl, "uFar"), far);
-    gl.uniform1f(gl.getUniformLocation(pEdl, "uOrtho"), cam.ortho ? 1 : 0);
-    gl.uniform1f(gl.getUniformLocation(pEdl, "uRef"), s.r);
-    gl.uniform1f(gl.getUniformLocation(pEdl, "uK"), ui.edl.checked ? edlStrength() : 0);
-    gl.uniform1f(gl.getUniformLocation(pEdl, "uAo"), ui.ao.checked ? parseFloat(ui.aoK.value) : 0);
-    gl.uniform1f(gl.getUniformLocation(pEdl, "uAoRad"), aoRadius());
-    gl.uniform1f(gl.getUniformLocation(pEdl, "uSizeK"), cam.ortho ? (h / 2) / orthoHalfH() : (h / 2) / Math.tan(FOV / 2));
-    gl.uniform1f(gl.getUniformLocation(pEdl, "uRad"), 1.5 * (window.devicePixelRatio || 1));
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.enable(gl.SCISSOR_TEST);
+    for (const p of panes) {
+      const shade = sumMode(p.mode) === "spheres";
+      gl.scissor(p.x0, p.y0, p.W, p.H);
+      gl.uniform1f(gl.getUniformLocation(pEdl, "uNear"), p.near);
+      gl.uniform1f(gl.getUniformLocation(pEdl, "uFar"), p.far);
+      gl.uniform1f(gl.getUniformLocation(pEdl, "uOrtho"), p.ortho ? 1 : 0);
+      gl.uniform1f(gl.getUniformLocation(pEdl, "uRef"), s.r);
+      gl.uniform1f(gl.getUniformLocation(pEdl, "uK"), shade && ui.edl.checked ? edlStrength() : 0);
+      gl.uniform1f(gl.getUniformLocation(pEdl, "uAo"), shade && ui.ao.checked ? parseFloat(ui.aoK.value) : 0);
+      gl.uniform1f(gl.getUniformLocation(pEdl, "uAoRad"), aoRadius());
+      gl.uniform1f(gl.getUniformLocation(pEdl, "uSizeK"), p.sizeK);
+      gl.uniform1f(gl.getUniformLocation(pEdl, "uRad"), 1.5 * (window.devicePixelRatio || 1));
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    gl.disable(gl.SCISSOR_TEST);
     gl.activeTexture(gl.TEXTURE0);
     gl.enable(gl.DEPTH_TEST);
   }
@@ -3407,6 +3464,7 @@ function resize() {
   canvas.height = Math.round(h * dpr * motion.scale);
   canvas.style.width = w + "px";
   canvas.style.height = h + "px";
+  if (typeof FR !== "undefined" && FR) FR.apply();
   if (viewUntouched && typeof resetView === "function") resetView();   // ( the page resized before anyone moved the view: refit )
   else draw();
 }
@@ -3429,7 +3487,7 @@ function panBy(dxPix, dyPix, z) {
   // that of the target: in perspective the two differ, and it is the former that makes the
   // scenery follow the cursor exactly. In orthographic the scale does not depend on depth.
   const d = cam.ortho ? cam.dist : (z === undefined ? pivotDepth() : z);
-  const k = 2 * d * Math.tan(FOV / 2) / Math.max(canvas.clientHeight, 1);
+  const k = 2 * d * Math.tan(FOV / 2) / Math.max(viewHeight(), 1);
   for (let i = 0; i < 3; i++)
     cam.target[i] += -dxPix * k * b.right[i] + dyPix * k * b.up[i];
   pivotDirty = true;
@@ -3454,7 +3512,7 @@ function zoomBy(f, sx, sy, z) {
   return g;
 }
 function zoomAtCenter(f) {                             // keyboard: no cursor, we aim at the center
-  zoomBy(f, viewWidth() / 2, canvas.clientHeight / 2, pivotDepth());
+  zoomBy(f, viewWidth() / 2, viewHeight() / 2, pivotDepth());
 }
 function orbitBy(dx, dy) {
   if (FLAT) { panBy(dx, dy); return; }                 // in 2D there is nothing to rotate
@@ -3479,7 +3537,14 @@ function orbitBy(dx, dy) {
 }
 
 // Coordinates of an event WITHIN the canvas -- it fills the window, but we do not assume it.
-function evPos(e) { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) % viewWidth(), e.clientY - r.top]; }
+function evPos(e) { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left - (PANE ? PANE.x : 0), e.clientY - r.top - (PANE ? PANE.y : 0)]; }
+// before anything else: a gesture that starts is that of the scene frame under it
+for (const kind of ["mousedown", "wheel", "touchstart", "dblclick"]) window.addEventListener(kind, e => {
+  if (e.target !== canvas || !FR) return;
+  const r = canvas.getBoundingClientRect(), t = e.touches ? e.touches[0] : e;
+  const p = FR.paneAt(t.clientX - r.left, t.clientY - r.top);
+  if (p) usePane(p);
+}, true);
 
 let drag = null;
 canvas.style.cursor = FLAT ? "grab" : "move";
@@ -3530,7 +3595,7 @@ canvas.addEventListener("touchstart", e => {
     const r = canvas.getBoundingClientRect();
     // depth of the pinched point, frozen for the gesture -- as for the mouse move
     touch = { mode: "pinch", d: Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY),
-              x: cx, y: cy, z: depthAt((cx - r.left) % viewWidth(), cy - r.top) };
+              x: cx, y: cy, z: depthAt(cx - r.left - (PANE ? PANE.x : 0), cy - r.top - (PANE ? PANE.y : 0)) };
   }
 }, { passive: false });
 canvas.addEventListener("touchmove", e => {
@@ -3547,7 +3612,7 @@ canvas.addEventListener("touchmove", e => {
     const r = canvas.getBoundingClientRect();
     // the pinch zooms on what it HOLDS, then moves at the depth of that same point --
     // which we moved closer to by the factor `zoomBy` actually applied.
-    touch.z *= zoomBy(touch.d / Math.max(d, 1), (mx - r.left) % viewWidth(), my - r.top, touch.z);
+    touch.z *= zoomBy(touch.d / Math.max(d, 1), mx - r.left - (PANE ? PANE.x : 0), my - r.top - (PANE ? PANE.y : 0), touch.z);
     panBy(mx - touch.x, my - touch.y, touch.z);
     touch.d = d; touch.x = mx; touch.y = my;
   }
@@ -3749,31 +3814,17 @@ function syncBar() {
       '<span class="cnt">' + (r + 1) + " / " + AX_VALS[a].length + "</span>";
   }
 }
-// the WINDOWS of images ( see `add_image( window = )` ): each shows the image of the displayed frame, or the last before
-const imgWindows = new Map();
+// the images of the WINDOWS ( see `add_image( window = )` ): that of the displayed frame, or the last one before
+function imageSources() { return (STORED ? STORE.m.windows : __WINDOWS__) || {}; }
 function updateWindows() {
-  const all = (STORED ? STORE.m.windows : __WINDOWS__) || {};
+  const all = imageSources(), srcs = {};
   for (const name in all) {
-    let w = imgWindows.get(name);
-    if (!w) {
-      const div = document.createElement("div"), ttl = document.createElement("div"), img = document.createElement("img");
-      div.className = "imgwin"; ttl.className = "ttl"; ttl.textContent = name; div.append(ttl, img);
-      div.style.left = 12 + imgWindows.size * 232 + "px"; div.style.bottom = "52px";
-      ttl.addEventListener("pointerdown", e => {
-        const r = div.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top;
-        ttl.setPointerCapture(e.pointerId);
-        ttl.onpointermove = m => { div.style.left = m.clientX - dx + "px"; div.style.top = m.clientY - dy + "px"; div.style.bottom = "auto"; };
-        ttl.onpointerup = () => { ttl.onpointermove = null; };
-      });
-      document.body.appendChild(div);
-      w = { div, img }; imgWindows.set(name, w);
-      addLayer(name, () => div.style.display !== "none", on => { div.style.display = on ? "flex" : "none"; }, null, "var(--muted)");
-    }
-    let src = null;
-    for (const [f, s] of all[name]) if (f <= frameIdx) src = s;
-    if (src !== null && w.img.getAttribute("src") !== src) w.img.src = src;
+    for (const [f, src] of all[name]) if (f <= frameIdx) srcs[name] = src;
+    if (FR && !imageItems.has(name)) { imageItems.add(name); frameItem("image", name); }
   }
+  if (FR) FR.images(srcs);
 }
+var imageItems = new Set();
 function setFrame(i) {
   frameIdx = Math.max(0, Math.min(NB_FRAMES - 1, i));
   updateWindows();
@@ -3800,6 +3851,12 @@ const CW = 300, CH = 80;                               // ( the svg's units: it 
 const fmtY = v => v === 0 ? "0" : (Math.abs(v) >= 1e4 || Math.abs(v) < 1e-3 ? v.toExponential(2) : String(parseFloat(v.toPrecision(4))));
 const logOf = {};                                      // a chart's log scale, as switched by its button ( name -> bool )
 const cssCol = c => "rgb(" + c.map(v => Math.round(255 * v)).join(",") + ")";
+const curveVisible = name => CURVES.some(c => c.name === name && c.visible !== false);
+var layerItems = [];                                   // ( the items of the frames in the menu, to be synced )
+function syncItems() { for (const it of layerItems.concat(charts.map(c => c.item))) if (it && it.sync) it.sync(); }
+function frameItem(kind, name) {
+  layerItems.push(addLayer(name, () => !!FR && FR.has(kind + ":" + name), on => { if (FR) FR.show(kind + ":" + name, on); }, null, "var(--muted)"));
+}
 function curveNames() {
   const names = [];
   for (const c of CURVES) if (c.x.length && !names.includes(c.name)) names.push(c.name);
@@ -3949,8 +4006,7 @@ function syncCurvesBtn() {
   const box = document.getElementById("curveList"), dark = document.body.classList.contains("dark");
   box.innerHTML = "";
   for (const ch of charts) {
-    ch.item = addLayer(ch.name, () => ch.div.style.display !== "none" && !curveBox.classList.contains("off"),
-      on => { if (on) curveBox.classList.remove("off"); ch.div.style.display = on ? "flex" : "none"; },
+    ch.item = addLayer(ch.name, () => !!FR && FR.has("curve:" + ch.name), on => { if (FR) FR.show("curve:" + ch.name, on); },
       () => ch.val.textContent, cssCol(ch.cs[0].color[dark ? 1 : 0]), pane => {
         const r = document.createElement("div"); r.className = "row";
         const l = document.createElement("span"); l.textContent = "scale";
@@ -3964,8 +4020,8 @@ function syncCurvesBtn() {
   }
 }
 function toggleCurves() {
-  const off = curveBox.classList.contains("off") || charts.every(c => c.div.style.display === "none");
-  curveBox.classList.toggle("off", !off);
+  const off = !charts.some(c => FR && FR.has("curve:" + c.name));
+  for (const c of charts) if (FR) FR.show("curve:" + c.name, off);
   if (off) for (const ch of charts) ch.div.style.display = "flex";
   for (const ch of charts) if (ch.item) ch.item.sync();
 }
@@ -4903,8 +4959,292 @@ canvas.addEventListener("touchstart", () => { if (touchEnabled) viewUntouched = 
 window.addEventListener("keydown", () => { viewUntouched = false; });
 window.addEventListener("resize", resize);
 projectPool();
+// ============================================================================================
+// the FRAMES: every content of the page -- a 3D scene ( a view ), an image that follows the iteration, a chart -- is
+// shown in a frame, and every frame is the same: a title with what it shows, tiled or floating. The WebGL canvas lies
+// under all of them: a scene frame is a hole in which it draws, the others cover it.
+// ============================================================================================
+var FR = (() => {
+  const layer = document.getElementById("frames");
+  // ( what one moves is kept for this page: its place, its title, the layout Python asked for )
+  const store = "sdot.frames." + location.pathname.split("/").slice(-2).join("/") + " " + document.title + " " + JSON.stringify(LAYOUT);
+  const key = (kind, name) => kind + ":" + name;
+  const sceneNames = () => VIEWS.length ? VIEWS : [""];
+  const contents = () => sceneNames().map(n => key("scene", n))
+    .concat(Object.keys(imageSources()).map(n => key("image", n)), curveNames().map(n => key("curve", n)));
+  const kindOf = c => c.slice(0, c.indexOf(":")), nameOf = c => c.slice(c.indexOf(":") + 1);
+  const label = c => nameOf(c) || "scene";
+  let nextId = 1, tree = null, floats = [], closed = [], frames = new Map(), rects = [];
+  const imgSrc = {};                                   // name -> the image of the displayed frame
+
+  function make(content, more) {
+    const f = Object.assign({ id: nextId++, content, mode: SUM.show, cam: null, el: null }, more || {});
+    frames.set(f.id, f);
+    return f;
+  }
+  const leaf = f => ({ frame: f.id });
+  const row = (dir, kids) => kids.length === 1 ? kids[0] : { dir, kids, w: kids.map(() => 1 / kids.length) };
+  function floatPlace(kind, k) {                        // where a new floating frame goes
+    if (kind === "curve") return { x: 12, y: 48 + k * 164, w: 300, h: 156 };
+    return { x: 12 + k * 232, y: Math.max(48, layer.clientHeight - 270), w: 220, h: 220 };
+  }
+  function addFloat(content) {
+    const kind = kindOf(content), k = floats.filter(f => kindOf(frames.get(f.id).content) === kind).length;
+    const f = make(content);
+    floats.push(Object.assign({ id: f.id }, floatPlace(kind, k)));
+    return f;
+  }
+
+  // ---- the layout at the start: that of Python ( rows of names ), else the views in a row and the rest floating
+  function original() {
+    frames = new Map(); floats = []; closed = []; nextId = 1;
+    const all = contents(), used = new Set();
+    const find = name => all.find(c => nameOf(c) === name) || (name === "scene" ? key("scene", sceneNames()[0]) : null);
+    const rows = (LAYOUT || []).map(names => names.map(find).filter(c => c).map(c => { used.add(c); return c; })).filter(r => r.length);
+    const scenes = sceneNames().map(n => key("scene", n)).filter(c => !used.has(c));
+    if (scenes.length) { if (rows.length) rows[0].push(...scenes); else rows.push(scenes); scenes.forEach(c => used.add(c)); }
+    tree = row("col", rows.map(r => row("row", r.map(c => leaf(make(c))))));
+    for (const c of all) if (!used.has(c) && !(kindOf(c) === "curve" && !curveVisible(nameOf(c)))) addFloat(c);
+  }
+  function save() {
+    const pack = n => n.frame !== undefined ? Object.assign({}, frames.get(n.frame), { el: undefined, id: undefined })
+                                            : { dir: n.dir, w: n.w, kids: n.kids.map(pack) };
+    const s = { tree: tree && pack(tree), closed, floats: floats.map(p => Object.assign({}, frames.get(p.id), p, { el: undefined, id: undefined })) };
+    try { localStorage.setItem(store, JSON.stringify(s)); } catch (e) {}
+  }
+  function load() {
+    let s = null;
+    try { s = JSON.parse(localStorage.getItem(store)); } catch (e) {}
+    if (!s || !s.tree) return false;
+    const scenes = new Set(sceneNames().map(n => key("scene", n)));
+    const known = c => kindOf(c) !== "scene" || scenes.has(c);                  // ( the page was written again )
+    frames = new Map(); floats = []; closed = s.closed || []; nextId = 1;
+    let bad = false;
+    const unpack = n => {
+      if (n.kids) return { dir: n.dir, w: n.w, kids: n.kids.map(unpack) };
+      if (!known(n.content)) bad = true;
+      return leaf(make(n.content, { mode: n.mode, cam: n.cam || null }));
+    };
+    tree = unpack(s.tree);
+    for (const p of s.floats || []) { const f = make(p.content, { mode: p.mode, cam: p.cam || null }); floats.push({ id: f.id, x: p.x, y: p.y, w: p.w, h: p.h }); }
+    return !bad;
+  }
+
+  // ---- changes of the layout
+  const has = content => [...frames.values()].some(f => f.content === content);
+  function detach(id) {                                  // out of the tree or of the floats ( the frame itself kept )
+    floats = floats.filter(p => p.id !== id);
+    const prune = n => {
+      if (n.frame !== undefined) return n.frame === id ? null : n;
+      const kept = n.kids.map((k, i) => [prune(k), n.w[i]]).filter(([k]) => k);
+      if (!kept.length) return null;
+      if (kept.length === 1) return kept[0][0];
+      const sum = kept.reduce((a, [, w]) => a + w, 0);
+      return { dir: n.dir, kids: kept.map(([k]) => k), w: kept.map(([, w]) => w / sum) };
+    };
+    tree = tree && prune(tree);
+  }
+  function remove(id) {
+    const f = frames.get(id);
+    if (kindOf(f.content) === "scene" && [...frames.values()].filter(g => kindOf(g.content) === "scene").length === 1) return;   // ( one stays )
+    detach(id); if (f.el) f.el.remove(); frames.delete(id);
+    if (!has(f.content)) closed.push(f.content);
+    apply();
+  }
+  function show(content, on) {
+    if (on && !has(content)) { closed = closed.filter(c => c !== content); addFloat(content); apply(); }
+    else if (!on) for (const f of [...frames.values()]) { if (f.content === content) remove(f.id); }
+  }
+  function dock(id, target, side) {                      // the frame `id` beside the tile `target`: left, right, top, bottom
+    detach(id);
+    const dir = side === "left" || side === "right" ? "row" : "col", first = side === "left" || side === "top";
+    const put = n => {
+      if (n.frame !== undefined) return n.frame !== target ? n : { dir, w: [0.5, 0.5], kids: first ? [{ frame: id }, n] : [n, { frame: id }] };
+      return { dir: n.dir, w: n.w, kids: n.kids.map(put) };
+    };
+    tree = tree ? put(tree) : { frame: id };
+  }
+  function swap(a, b) {
+    const fa = frames.get(a), fb = frames.get(b);
+    for (const k of ["content", "mode", "cam"]) { const t = fa[k]; fa[k] = fb[k]; fb[k] = t; }
+  }
+  function choose(f, content) {                          // another content in this frame
+    const other = [...frames.values()].find(g => g !== f && g.content === content);
+    if (other && kindOf(content) !== "scene") other.content = f.content;      // ( a chart is in one frame: they change places )
+    f.content = content; f.cam = null;
+  }
+
+  // ---- the DOM of a frame
+  function button(text, title, on) {
+    const b = document.createElement("button");
+    b.textContent = text; b.title = title; b.addEventListener("click", e => { e.stopPropagation(); on(); });
+    return b;
+  }
+  function options(values, texts, current, on) {
+    const s = document.createElement("select");
+    values.forEach((v, i) => { const o = document.createElement("option"); o.value = v; o.textContent = texts[i]; s.appendChild(o); });
+    s.value = current; s.addEventListener("change", () => on(s.value));
+    return s;
+  }
+  function fill(f) {
+    if (!f.el) {
+      f.el = document.createElement("div"); f.bar = document.createElement("div"); f.body = document.createElement("div");
+      f.bar.className = "ft"; f.body.className = "fb"; f.el.append(f.bar, f.body);
+      f.bar.addEventListener("pointerdown", e => drag(f, e));
+      f.el.addEventListener("pointerup", () => { const p = floats.find(q => q.id === f.id);        // ( resized by its corner )
+        if (p && (Math.abs(f.el.offsetWidth - p.w) > 1 || Math.abs(f.el.offsetHeight - p.h) > 1)) { p.w = f.el.offsetWidth; p.h = f.el.offsetHeight; apply(); } });
+      layer.appendChild(f.el);
+    }
+    const kind = kindOf(f.content), all = contents(), floating = floats.some(p => p.id === f.id);
+    f.el.className = "frame " + kind + (floating ? " floating" : "");
+    const parts = [options(all.includes(f.content) ? all : all.concat(f.content), (all.includes(f.content) ? all : all.concat(f.content)).map(label),
+                           f.content, v => { choose(f, v); apply(); })];
+    if (kind === "scene") {
+      const modes = D >= 3 ? ["spheres", "cut", "through"] : ["spheres", "cut"];
+      const texts = D >= 3 ? ["spheres", "sum on cut", "sum through"] : ["spheres", "sum"];
+      if (PNT_R.length || STORED) parts.push(options(modes, texts, f.mode, v => {
+        f.mode = v; SUM.auto = null;
+        if (D >= 3 && v === "cut" && !CUT.on) document.getElementById("cbCut").click();
+        apply();
+      }));
+      if (D >= 3) parts.push(button(f.cam ? "own camera" : "⛓", f.cam ? "its own camera ( click: the common one )" : "the common camera ( click: its own )", () => {
+        useCam(null); f.cam = f.cam ? null : camCopy(cam); apply();
+      }));
+      parts.push(button("◫", "another frame beside, on the same content", () => { const g = make(f.content, { mode: f.mode }); if (floating) floats.push({ id: g.id, x: 40, y: 80, w: 320, h: 260 }); else dock(g.id, f.id, "right"); apply(); }));
+    }
+    parts.push(button(floating ? "▣" : "⧉", floating ? "back among the tiles" : "float", () => {
+      if (floating) { const t = firstLeaf(tree); if (t !== null) dock(f.id, t, "right"); }
+      else { const r = rects.find(q => q.f === f); detach(f.id); floats.push({ id: f.id, x: r.x + 24, y: r.y + 48, w: Math.min(r.w, 420), h: Math.min(r.h, 320) }); }
+      apply();
+    }));
+    parts.push(button("×", "close", () => remove(f.id)));
+    f.bar.replaceChildren(...parts);
+    // the content
+    if (kind === "image") {
+      let img = f.body.querySelector(":scope > img");
+      if (!img) { img = document.createElement("img"); f.body.replaceChildren(img); }
+      img.dataset.name = nameOf(f.content);
+      if (imgSrc[nameOf(f.content)] !== undefined && img.getAttribute("src") !== imgSrc[nameOf(f.content)]) img.src = imgSrc[nameOf(f.content)];
+    } else if (kind === "curve") {
+      const ch = charts.find(c => c.name === nameOf(f.content));
+      if (ch && ch.div.parentNode !== f.body) { f.body.replaceChildren(ch.div); ch.div.style.display = "flex"; }
+    } else f.body.replaceChildren();
+  }
+  const firstLeaf = n => !n ? null : n.frame !== undefined ? n.frame : firstLeaf(n.kids[0]);
+
+  // ---- the places
+  function place() {
+    const W = layer.clientWidth, H = layer.clientHeight;
+    rects = [];
+    // ( the bars of the page are at the top: tiles that cover the canvas start under them )
+    const covers = n => !n ? false : n.frame !== undefined ? kindOf(frames.get(n.frame).content) !== "scene" : n.dir === "row" ? n.kids.some(covers) : covers(n.kids[0]);
+    const top = covers(tree) ? 44 : 0, gutters = [];
+    const walk = (n, x, y, w, h) => {
+      if (n.frame !== undefined) { rects.push({ f: frames.get(n.frame), x, y, w, h, floating: false }); return; }
+      let at = 0;
+      n.kids.forEach((k, i) => {
+        const along = n.w[i] * (n.dir === "row" ? w : h);
+        if (n.dir === "row") walk(k, x + at, y, along, h); else walk(k, x, y + at, w, along);
+        at += along;
+        if (i + 1 < n.kids.length) gutters.push({ n, i, x: n.dir === "row" ? x + at - 3 : x, y: n.dir === "row" ? y : y + at - 3,
+                                                   w: n.dir === "row" ? 6 : w, h: n.dir === "row" ? h : 6, size: n.dir === "row" ? w : h });
+      });
+    };
+    if (tree) walk(tree, 0, top, W, H - top);
+    for (const p of floats) {
+      const x = Math.max(0, Math.min(p.x, W - 60)), y = Math.max(0, Math.min(p.y, H - 30));
+      rects.push({ f: frames.get(p.id), x, y, w: p.w, h: p.h, floating: true });
+    }
+    for (const r of rects) Object.assign(r.f.el.style, { left: r.x + "px", top: r.y + "px", width: r.w + "px", height: r.h + "px", zIndex: r.floating ? 3 : 1 });
+    layer.querySelectorAll(".gutter").forEach(g => g.remove());
+    for (const g of gutters) {
+      const d = document.createElement("div");
+      d.className = "gutter " + g.n.dir;
+      Object.assign(d.style, { left: g.x + "px", top: g.y + "px", width: g.w + "px", height: g.h + "px" });
+      d.addEventListener("pointerdown", e => {
+        const start = g.n.dir === "row" ? e.clientX : e.clientY, a = g.n.w[g.i], b = g.n.w[g.i + 1];
+        const move = m => {
+          const by = Math.max(0.05 - a, Math.min(b - 0.05, ((g.n.dir === "row" ? m.clientX : m.clientY) - start) / g.size));
+          g.n.w[g.i] = a + by; g.n.w[g.i + 1] = b - by; moving(); place(); draw();
+        };
+        const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); save(); };
+        window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
+        e.preventDefault();
+      });
+      layer.appendChild(d);
+    }
+    const scenes = rects.filter(r => kindOf(r.f.content) === "scene");
+    layer.classList.toggle("solo", frames.size === 1 && !VIEWS.length);
+    if (PANE && !scenes.some(r => r.f.id === PANE.id)) PANE = null;
+    if (!PANE && scenes.length) usePane(pane(scenes[0]));
+    else if (PANE) PANE = pane(scenes.find(r => r.f.id === PANE.id));
+  }
+  function apply() {
+    for (const f of frames.values()) fill(f);
+    for (const ch of charts) if (!has(key("curve", ch.name))) { ch.div.remove(); }
+    place(); save(); syncItems(); draw();
+  }
+
+  // ---- dragging a title: onto the edge of a tile ( beside it ), its middle ( they change places ); floating: moved
+  function drag(f, e) {
+    if (e.target.tagName === "SELECT" || e.target.tagName === "BUTTON") return;
+    const p = floats.find(q => q.id === f.id), sx = e.clientX, sy = e.clientY, x0 = p ? p.x : 0, y0 = p ? p.y : 0;
+    const hint = document.createElement("div");
+    hint.className = "drop";
+    let target = null;
+    const move = m => {
+      if (p && !m.altKey) { p.x = x0 + m.clientX - sx; p.y = y0 + m.clientY - sy; place(); draw(); return; }
+      const b = layer.getBoundingClientRect(), x = m.clientX - b.left, y = m.clientY - b.top;
+      const r = rects.find(q => !q.floating && q.f !== f && x >= q.x && x < q.x + q.w && y >= q.y && y < q.y + q.h);
+      target = null; hint.remove();
+      if (!r) return;
+      const u = (x - r.x) / r.w, v = (y - r.y) / r.h;
+      const side = u < 0.25 ? "left" : u > 0.75 ? "right" : v < 0.25 ? "top" : v > 0.75 ? "bottom" : "middle";
+      target = { id: r.f.id, side };
+      const box = { left: [0, 0, 0.5, 1], right: [0.5, 0, 0.5, 1], top: [0, 0, 1, 0.5], bottom: [0, 0.5, 1, 0.5], middle: [0, 0, 1, 1] }[side];
+      Object.assign(hint.style, { left: r.x + box[0] * r.w + "px", top: r.y + box[1] * r.h + "px", width: box[2] * r.w + "px", height: box[3] * r.h + "px" });
+      layer.appendChild(hint);
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); hint.remove();
+      if (target) { if (target.side === "middle") swap(f.id, target.id); else dock(f.id, target.id, target.side); apply(); }
+      else save();
+    };
+    window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
+    e.preventDefault();
+  }
+
+  // ---- what the drawing and the gestures ask
+  const pane = r => r && ({ id: r.f.id, x: r.x, y: r.y, w: r.w, h: r.h, mode: r.f.mode, cam: r.f.cam, f: r.f,
+                            view: VIEWS.length ? VIEWS.indexOf(nameOf(r.f.content)) + 1 : 0 });
+  const scenes = () => rects.filter(r => kindOf(r.f.content) === "scene").map(pane);
+  const paneAt = (x, y) => { const all = scenes(); for (let i = all.length - 1; i >= 0; i--) { const p = all[i];
+    if (x >= p.x && x < p.x + p.w && y >= p.y && y < p.y + p.h) return p; } return null; };
+
+  return {
+    scenes, paneAt, has, show, apply,
+    init() { if (!load()) original(); apply(); },
+    reset() { try { localStorage.removeItem(store); } catch (e) {} useCam(null); for (const f of frames.values()) if (f.el) f.el.remove(); original(); apply(); },
+    contentsChanged() {                                   // a store that grows: new windows, new charts
+      let added = false;
+      for (const c of contents()) if (!has(c) && !closed.includes(c) && !(kindOf(c) === "curve" && !curveVisible(nameOf(c)))) { addFloat(c); added = true; }
+      if (added) apply(); else for (const f of frames.values()) fill(f);
+    },
+    images(srcs) {
+      Object.assign(imgSrc, srcs);
+      for (const img of layer.querySelectorAll(".frame.image img")) {
+        const s = imgSrc[img.dataset.name];
+        if (s !== undefined && img.getAttribute("src") !== s) img.src = s;
+      }
+    },
+    allModes(mode) { for (const f of frames.values()) f.mode = mode; apply(); },
+  };
+})();
 buildCurves();
-setFrame(NB_FRAMES - 1);          // the final state first -- it is what we want to see first
+setFrame(NB_FRAMES - 1);
+FR.init(); updateWindows(); resetView();
+SUM.auto = null; draw();                               // ( the top of the sums: read on the views as they are now )
+document.getElementById("layoutBtn").addEventListener("click", () => { FR.reset(); resetView(); });          // the final state first -- it is what we want to see first
 // a store whose run goes on: its manifest asked again every second; new frames stretch the bar ( the view follows them
 // when it shows the last one and does not play ), a new base or new curves are taken as they come
 if (STORED && !STORE.m.complete) (function follow() {
@@ -4920,7 +5260,7 @@ if (STORED && !STORE.m.complete) (function follow() {
     }
     if (ch.base) { curScene = null; setFrame(frameIdx); }
     if (ch.curves) { CURVES = STORE.m.curves; refreshCurves(); }
-    updateWindows();
+    FR.contentsChanged(); updateWindows();
     if (!STORE.m.complete) setTimeout(follow, 1000); else syncStatus();
   }, () => setTimeout(follow, 2000));
 })();
@@ -5096,7 +5436,7 @@ async function storeOpen() {
     FR_PNT: fr(sc.SHARED.pnt, sc.PNT_V.length), FR_HP: fr(0, sc.HPOLY.length),
     R0: r0, RMIN: r0 / 30, RMAX: r0 * 60, BG: o.bg || [null, null], WHEEL: true, TOUCH: true,
     DEPTHCOL: !!o.depth_colors, FACE_OP: o.face_opacity === undefined ? 1 : o.face_opacity, MORPH: o.morph || 0,
-    LOOP: !!o.loop, FLATPTS: !!o.flat_points, AUTOPLAY: !!o.autoplay, CUT: o.cut || null, VIEWS: o.views || [], DENSITY: o.density || null,
+    LOOP: !!o.loop, FLATPTS: !!o.flat_points, AUTOPLAY: !!o.autoplay, CUT: o.cut || null, VIEWS: o.views || [], DENSITY: o.density || null, LAYOUT: o.layout || null,
   });
   return S;
 }
