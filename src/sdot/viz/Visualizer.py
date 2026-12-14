@@ -259,13 +259,17 @@ class Visualizer:
 
     `face_opacity`: the starting value of the opacity slider of the faces ( `?opacity=` in the URL wins ) -- below 1 for a
     density drawn under diracs.
+
+    `views`: names of VIEWS drawn side by side in the page, with one camera, one cut and one frame. What is added with
+    `view = name` ( points, edges, images ) shows in that view only; without it, in all of them ( faces always do ).
     """
 
     def __init__( self, title = "sdot", background = None, frame_axis = "time",
                   playable = True, fps = 5.0, frame_value = 0.0, depth_colors = False, morph = 0, loop = False,
                   autoplay = False, face_opacity = 1.0, flat_points = False , field = None, compact = False,
-                  store = None, on_frame = None, viewer = "auto", ao = False ):
+                  store = None, on_frame = None, viewer = "auto", ao = False, views = None ):
         self.title      = title
+        self.views      = [ str( v ) for v in views ] if views else [ ]       # side by side ( see the docstring )
         self.ao         = ao              # baked occlusion of the faces ( 3D ): False, True, or the options of `ambient_occlusion`
         self.face_opacity = float( face_opacity )
         self.flat_points = flat_points
@@ -335,6 +339,7 @@ class Visualizer:
             self._writer = StoreWriter( store, on_frame = on_frame )
             b = self._base_viz = Visualizer( title = title, compact = compact, ao = ao )
             b._colors, b._colors_dark, b._col_ids, b._layers, b._images = self._colors, self._colors_dark, self._col_ids, self._layers, self._images
+            b.views = self.views
             self._base_dirty = False
             self._closed = False
             from .bundle import write_store_page                                 # ( a bootstrap naming a pinned viewer, sdot ADR 0001 )
@@ -673,7 +678,7 @@ class Visualizer:
         return self
 
     def add_points( self, positions, radius = 0.0, color = None, opacity = 1.0, frames = True, matrices = None, shared = False,
-                    fields = None, layer = None ):
+                    fields = None, layer = None, view = None ):
         """`positions`: `[n, d]`. `radius`: the WORLD radius of the points (a scalar, or one radius
         per point). `0` (default) = the point has no size of its own (a Dirac): it is the page's
         slider that sets its display radius -- same convention as `points_html`.
@@ -709,13 +714,13 @@ class Visualizer:
                 raise ValueError( f"fields: { len( v ) } values of { k } for { n } points" )
         self._store( "pnt", ( self._pnt_v, self._pnt_r, self._pnt_c, self._pnt_m, self._pnt_f, self._pnt_l ),
                      ( np.arange( base, base + n, dtype = np.int32 ), rad, np.full( n, ci, dtype = np.uint16 ), mat, ( n, flds ),
-                       np.full( n, self._layer_id( layer ), dtype = np.uint8 ) ), n, shared )
+                       np.full( n, self._layer_id( layer, view ), dtype = np.uint8 ) ), n, shared )
         if not shared:
             self._nb_points += n
         return self
 
     def add_edges( self, positions, edges = None, color = None, opacity = 1.0, closed = False,
-                   dashed = False, nb_dashes = 7, frames = True, shared = False, layer = None ):
+                   dashed = False, nb_dashes = 7, frames = True, shared = False, layer = None, view = None ):
         """`positions`: `[n, d]`. `edges`: `[m, 2]` of indices, or `None` to connect
         consecutive points (`closed` then closes the loop -- the case of a polygon given in
         cyclic order, which is what a 2D cell yields).
@@ -732,7 +737,7 @@ class Visualizer:
         """
         if shared and self._writer is not None:
             return self._to_base( "add_edges", positions, edges, color = color, opacity = opacity, closed = closed, dashed = dashed,
-                                  nb_dashes = nb_dashes, frames = frames, layer = layer )
+                                  nb_dashes = nb_dashes, frames = frames, layer = layer, view = view )
         base = self._pool( positions, frames )
         n = self._pool_len( base )
         if edges is None:
@@ -749,12 +754,12 @@ class Visualizer:
             return self._add_dashes( positions, idx, color, opacity, nb_dashes, frames, shared, layer )
         ci = self._color_id( color, opacity )
         self._store( "edge", ( self._edge_v, self._edge_c, self._edge_l ), ( idx.astype( np.int32 ) + base, np.full( len( idx ), ci, dtype = np.uint16 ),
-                                                                            np.full( len( idx ), self._layer_id( layer ), dtype = np.uint8 ) ), len( idx ), shared )
+                                                                            np.full( len( idx ), self._layer_id( layer, view ), dtype = np.uint8 ) ), len( idx ), shared )
         if not shared:
             self._nb_edges += len( idx )
         return self
 
-    def _add_dashes( self, positions, idx, color, opacity, nb_dashes, frames = True, shared = False, layer = None ):
+    def _add_dashes( self, positions, idx, color, opacity, nb_dashes, frames = True, shared = False, layer = None, view = None ):
         """The `idx` segments of `positions`, dotted: a SEPARATE vertex pool, holding the
         ends of the dashes, and ordinary edges on it (see `add_edges( dashed = True )`).
         """
@@ -773,27 +778,34 @@ class Visualizer:
                  + np.arange( 0, k, 2 )[ None, : ] )
         seg = np.stack( [ starts, starts + 1 ], axis = -1 ).reshape( -1, 2 )
         return self.add_edges( pts.reshape( -1, p.shape[ 1 ] ), seg, color = color,
-                               opacity = opacity, frames = frames, shared = shared, layer = layer )
+                               opacity = opacity, frames = frames, shared = shared, layer = layer, view = view )
 
-    def add_layer( self, name, visible = True ):
+    def add_layer( self, name, visible = True, view = None ):
         """A LAYER: what is added with `layer = name` ( points, edges, images ) is shown or hidden at once, from a box of
         the page's menu. `visible`: at the start. A layer named in an addition without this call is visible."""
-        self._layer_id( name )
-        self._layers[ self._layer_id( name ) - 1 ][ 1 ] = bool( visible )
+        self._layers[ self._layer_id( name, view ) - 1 ][ 1 ] = bool( visible )
         return self
 
-    def _layer_id( self, name ):
+    def _layer_id( self, name, view = None ):
+        """the layer `name` of the view `view` ( None: all of them ); 0: no layer, every view"""
+        v = 0
+        if view is not None:
+            if view not in self.views:
+                raise ValueError( f"Visualizer: no view { view !r} ( `views =` : { self.views } )" )
+            v = self.views.index( view ) + 1
+            if name is None:
+                name = view
         if name is None:
             return 0
-        for i, ( n, _ ) in enumerate( self._layers ):
-            if n == name:
+        for i, layer in enumerate( self._layers ):
+            if layer[ 0 ] == name and layer[ 2 ] == v:
                 return i + 1
         if len( self._layers ) >= 255:
             raise ValueError( "Visualizer: 255 layers at most" )
-        self._layers.append( [ str( name ), True ] )
+        self._layers.append( [ str( name ), True, v ] )
         return len( self._layers )
 
-    def add_image( self, values, lo, hi, layer = None, opacity = 1.0, vmin = None, vmax = None ):
+    def add_image( self, values, lo, hi, layer = None, opacity = 1.0, vmin = None, vmax = None, view = None ):
         """An IMAGE in the plane of the first two viewed axes ( 2D scenes ), under everything else and in every frame:
         `values [ nx, ny ]` ( `values[ i, j ]` at the i-th column along x, the j-th row along y ) over the rectangle from
         `lo` to `hi`, in grey from `vmin` ( black ) to `vmax` ( white ) -- by default the 0.5 and 99.5 percentiles. Stored
@@ -805,7 +817,7 @@ class Visualizer:
         b = np.percentile( v, 99.5 ) if vmax is None else float( vmax )
         g = np.clip( ( v - a ) / ( b - a if b > a else 1.0 ), 0, 1 )
         self._images.append( dict( nx = v.shape[ 0 ], ny = v.shape[ 1 ], lo = [ float( x ) for x in lo[ :2 ] ], hi = [ float( x ) for x in hi[ :2 ] ],
-                                   layer = self._layer_id( layer ), opacity = float( opacity ), vmin = float( a ), vmax = float( b ),
+                                   layer = self._layer_id( layer, view ), opacity = float( opacity ), vmin = float( a ), vmax = float( b ),
                                    data = _b64( np.ascontiguousarray( np.round( 255 * g ).astype( np.uint8 ).T ) ) ) )
         if self._writer is not None:
             self._base_dirty = True                            # ( an image is in the base: drawn in every frame )
@@ -1107,6 +1119,7 @@ class Visualizer:
             "__HPOLY__"   : json.dumps( self._hpolys ),
             "__CURVES__"  : json.dumps( self._curves ),
             "__CUT__"     : json.dumps( self.cut ),
+            "__VIEWS__"   : json.dumps( self.views ),
             "__FR_VAL__"  : _b64( np.array( [ f[ "values" ] for f in self._frames ], np.float32 ) ),
             "__FR_POLY__" : _b64( self._frame_ranges( "poly" ) ),
             "__FR_EDG__"  : _b64( self._frame_ranges( "edge" ) ),
@@ -1370,6 +1383,7 @@ _HTML = r"""<!DOCTYPE html>
 </head>
 <body data-theme="light">
 <div id="view">
+  <div id="viewNames" style="position: absolute; top: 8px; left: 0; right: 0; display: flex; pointer-events: none; z-index: 1"></div>
   <canvas id="c"></canvas>
   <img id="renderImg" alt="">
 </div>
@@ -1607,6 +1621,9 @@ let PNT_M  = decF32("__PNT_M__");    // a matrix per point, row by row: an ELLIP
 // LAYERS ( `add_layer` ): the layer of each point and edge, 0 for none; `LAYERS[ l - 1 ] = [ name, visible ]`
 let PNT_L = new Uint8Array(b64bytes("__PNT_L__")), EDG_L = new Uint8Array(b64bytes("__EDG_L__"));
 const LAYERS = __LAYERS__, layerOn = [true].concat(LAYERS.map(l => l[1]));
+// the VIEWS side by side ( see `Visualizer( views = )` ): one camera, one cut, one frame. `layerView[ layer ]`: 0 = all
+const VIEWS = __VIEWS__, NV = Math.max(1, VIEWS.length);
+const layerView = i => i ? (LAYERS[i - 1][2] || 0) : 0;
 // FIELDS ( `add_points( fields = )` ): values per point, NaN where a point does not have the field
 const FIELD0 = __FIELD0__;            // the field shown at the start ( null: none )
 const FIELDS = __FIELDS__.map(f => ({ name: f.name, data: decField(f), all: f.all || null }));
@@ -1909,15 +1926,17 @@ function buildScene() {
   const nLin = (e1 - e0) + SHARED.edge + hl.length / 6;
   LIN = { a: new Float32Array(nLin * 3), b: new Float32Array(nLin * 3),
           col: new Float32Array(nLin * 4), n: nLin };
+  LIN.view = new Float32Array(LIN.col.length / 4);
   let e = 0;
-  function putLin(a, b, col) {
+  function putLin(a, b, col, view = 0) {
+    LIN.view[e] = view;
     LIN.a[e * 3] = a[0]; LIN.a[e * 3 + 1] = a[1]; LIN.a[e * 3 + 2] = a[2];
     LIN.b[e * 3] = b[0]; LIN.b[e * 3 + 1] = b[1]; LIN.b[e * 3 + 2] = b[2];
     for (let q = 0; q < 4; q++) LIN.col[e * 4 + q] = col[q];
     e++;
   }
   for (const [a, b] of edgs) for (let i = a; i < b; i++)
-    if (layerOn[EDG_L[i]]) putLin(at(EDG_V[2 * i]), at(EDG_V[2 * i + 1]), PAL[EDG_C[i]]);
+    if (layerOn[EDG_L[i]]) putLin(at(EDG_V[2 * i]), at(EDG_V[2 * i + 1]), PAL[EDG_C[i]], layerView(EDG_L[i]));
   for (let i = 0; i + 5 < hl.length; i += 6)
     putLin(hl.slice(i, i + 3), hl.slice(i + 3, i + 6), hlc[i / 6]);
   LIN.n = e;
@@ -1925,7 +1944,7 @@ function buildScene() {
   // 5. points
   const nPnt = (v1 - v0) + SHARED.pnt;
   PNT = { pos: new Float32Array(nPnt * 3), col: new Float32Array(nPnt * 4),
-          rad: new Float32Array(nPnt), mat: new Float32Array(nPnt * 4), n: nPnt };
+          rad: new Float32Array(nPnt), mat: new Float32Array(nPnt * 4), view: new Float32Array(nPnt), n: nPnt };
   let i = 0;
   const fld = fieldIdx >= 0 ? FIELDS[fieldIdx].data : null, rng = fld ? fieldRange(pnts) : null;
   for (const [a, b] of pnts) for (let j = a; j < b; j++) {
@@ -1935,6 +1954,7 @@ function buildScene() {
     PNT.pos[i * 3] = PR[3 * v]; PNT.pos[i * 3 + 1] = PR[3 * v + 1]; PNT.pos[i * 3 + 2] = PR[3 * v + 2];
     for (let q = 0; q < 4; q++) { PNT.col[i * 4 + q] = col[q]; PNT.mat[i * 4 + q] = PNT_M[j * 4 + q]; }
     PNT.rad[i] = PNT_R[j];
+    PNT.view[i] = layerView(PNT_L[j]);
     i++;
   }
   PNT.n = i;
@@ -2139,7 +2159,7 @@ function initTools() {                                 // ( called once `ui` exi
       }
       if (D >= 3) { const c = document.createElement("label"); c.className = "chk"; c.append(ui.depth, document.createTextNode(" coloured by depth")); pane.appendChild(c); }
     });
-  LAYERS.forEach((l, k) => addLayer(l[0], () => layerOn[k + 1], on => { layerOn[k + 1] = on; buildScene(); draw(); }, null, "var(--accent)"));
+  LAYERS.forEach((l, k) => addLayer(l[2] && l[0] !== VIEWS[l[2] - 1] ? l[0] + " · " + VIEWS[l[2] - 1] : l[0], () => layerOn[k + 1], on => { layerOn[k + 1] = on; buildScene(); draw(); }, null, "var(--accent)"));
   if (D >= 3 && !FLAT)                                  // a floor under the scene ( z down ), for its shadow in pictures
     addLayer("floor", () => floorOn, on => { floorOn = on; sceneVersion++; draw(); }, () => floorOn ? "studio" : "",
              "linear-gradient(180deg, transparent 55%, var(--muted) 55%)");
@@ -2254,7 +2274,7 @@ function resetView() {
                  : qNorm(qMul(qAxis([0, 1, 0], 0.6), qAxis([1, 0, 0], -0.35)));
   // FIT THE BOX, not its sphere: its corners in the screen frame of that orientation, the target at their middle, and the
   // distance at which the farthest one touches the border ( the field of view is vertical, `asp` widens it )
-  const asp = canvas.width / Math.max(canvas.height, 1);
+  const asp = canvas.width / NV / Math.max(canvas.height, 1);
   const b = camBasis(), corners = [];
   for (let m = 0; m < 8; m++) {
     const p = [0, 1, 2].map(a => AX[a] >= 0 ? TIGHT[AX[a]][(m >> a) & 1] : 0);
@@ -2299,6 +2319,7 @@ function viewMatrix() {                                // world -> camera, taken
       f[0] * e[0] + f[1] * e[1] + f[2] * e[2], 1,
   ]);
 }
+function viewWidth() { return canvas.clientWidth / NV; }   // ( CSS pixels of one view )
 function orthoHalfH() { return cam.dist * Math.tan(FOV / 2); }
 
 // ============================================================================================
@@ -2312,7 +2333,7 @@ function orthoHalfH() { return cam.dist * Math.tan(FOV / 2); }
 
 function aimPlane(sx, sy) {                            // aimed point, in the target's plane
   const b = camBasis(), hh = orthoHalfH();
-  const w = Math.max(canvas.clientWidth, 1), h = Math.max(canvas.clientHeight, 1);
+  const w = Math.max(viewWidth(), 1), h = Math.max(canvas.clientHeight, 1);
   const u = (2 * sx / w - 1) * hh * (w / h), v = (1 - 2 * sy / h) * hh;
   return [cam.target[0] + u * b.right[0] + v * b.up[0],
           cam.target[1] + u * b.right[1] + v * b.up[1],
@@ -2457,7 +2478,7 @@ function pivotDepth(record) {
     const e = camEye(), f = camBasis().fwd;
     const zt = triangulateDepth(e, f);
     if (record) recordCenterRay(e, f);
-    cam.pivotZ = zt !== null ? zt : depthAt(canvas.clientWidth / 2, canvas.clientHeight / 2);
+    cam.pivotZ = zt !== null ? zt : depthAt(viewWidth() / 2, canvas.clientHeight / 2);
   }
   return cam.pivotZ;
 }
@@ -2539,11 +2560,13 @@ uniform float uCutOn; uniform vec3 uCutS; uniform vec3 uCutC;` + STUDIO_FLOOR + 
 void main() { if (uCutOn > 0.5 && all(greaterThan((vO - uCutC) * uCutS, vec3(0.0)))) discard; oCol = vec4(floorAt(vW) * uShade, 1.0); }`);
 
 const pLine = prog(`#version 300 es
-in vec2 aCorner; in vec3 aA; in vec3 aB; in vec4 aCol;
+in vec2 aCorner; in vec3 aA; in vec3 aB; in vec4 aCol; in float aView;
+uniform float uView;
 uniform mat4 uMVP; uniform vec2 uHalfVP; uniform float uW;
 out vec4 vCol; out vec3 vW;
 void main() {
   vW = mix(aA, aB, aCorner.x);
+  if (aView > 0.5 && abs(aView - uView) > 0.5) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }   // ( another view's )
   // an edge = one INSTANCE widened into a quadrilateral on SCREEN (gl.lineWidth does not exceed 1px
   // on most drivers).
   vec4 ca = uMVP * vec4(aA, 1.0), cb = uMVP * vec4(aB, 1.0);
@@ -2561,7 +2584,8 @@ in vec4 vCol; out vec4 oCol; uniform float uAlpha;` + CUT_AWAY + `
 void main() { if (cutAway(vW)) discard; oCol = vec4(vCol.rgb, vCol.a * uAlpha); }`);
 
 const pPoint = prog(`#version 300 es
-in vec3 aPos; in vec4 aCol; in float aRad; in vec4 aMat;
+in vec3 aPos; in vec4 aCol; in float aRad; in vec4 aMat; in float aView;
+uniform float uView;
 uniform mat4 uMVP; uniform mat4 uMV; uniform float uSizeK; uniform float uOrtho; uniform float uR; uniform float uRScale;
 uniform float uDepthCol; uniform vec2 uDepthRange; uniform vec2 uHalfVP;
 out vec4 vCol; out vec3 vC; out float vR; out vec2 vD;
@@ -2574,6 +2598,7 @@ vec3 depthRamp(float t) {
   return t < 1.0 / 3.0 ? mix(c0, c1, 3.0 * t) : t < 2.0 / 3.0 ? mix(c1, c2, 3.0 * t - 1.0) : mix(c2, c3, 3.0 * t - 2.0);
 }
 void main() {
+  if (aView > 0.5 && abs(aView - uView) > 0.5) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }   // ( another view's )
   vec4 c = uMVP * vec4(aPos, 1.0);
   // a zero radius = a point with no size of its own (a Dirac): the slider sizes it.
   // A point with its own radius keeps it at the slider's start, and the slider scales it.
@@ -2594,7 +2619,7 @@ void main() {
 precision highp float;
 in vec4 vCol; in vec3 vC; in float vR; in vec2 vD; out vec4 oCol;
 uniform mat4 uP; uniform float uSphere;
-uniform float uCutOn; uniform vec4 uCutP[3]; uniform vec2 uVP;
+uniform float uCutOn; uniform vec4 uCutP[3]; uniform vec2 uVP; uniform vec2 uVO;
 // a light from the upper left, in front ( view space )
 const vec3 L = vec3(-0.45, 0.55, 0.70);
 // THE CUT of a sphere, exact, by its ray: the removed corner is convex ( three half-spaces of the view space, dot( n, q )
@@ -2602,7 +2627,7 @@ const vec3 L = vec3(-0.45, 0.55, 0.70);
 // unless it falls in that interval: then it is where the ray leaves the corner -- the SECTION, a disc on a cut face. The
 // ray is that of the PIXEL, not of the quad: all the spheres find the same depth on a cut face, with no flicker.
 void cutSphere() {
-  vec2 ndc = gl_FragCoord.xy / uVP * 2.0 - 1.0;
+  vec2 ndc = (gl_FragCoord.xy - uVO) / uVP * 2.0 - 1.0;
   vec3 o, d;
   if (uP[2][3] != 0.0) { o = vec3(0.0); d = normalize(vec3(ndc.x / uP[0][0], ndc.y / uP[1][1], -1.0)); }
   else { o = vec3((ndc.x - uP[3][0]) / uP[0][0], (ndc.y - uP[3][1]) / uP[1][1], 0.0); d = vec3(0.0, 0.0, -1.0); }
@@ -2751,7 +2776,7 @@ for (const m of IMAGES) {
 const vaoImage = gl.createVertexArray();
 
 const buf = {};
-["triPos", "triNrm", "triCol", "triAo", "linA", "linB", "linCol", "linCorner", "pntPos", "pntCol", "pntRad", "pntMat"]
+["triPos", "triNrm", "triCol", "triAo", "linA", "linB", "linCol", "linCorner", "pntPos", "pntCol", "pntRad", "pntMat", "linView", "pntView"]
   .forEach(k => buf[k] = gl.createBuffer());
 
 gl.bindBuffer(gl.ARRAY_BUFFER, buf.linCorner);
@@ -2774,9 +2799,10 @@ attr(pFace, "aAo", buf.triAo, 1);
 gl.bindVertexArray(vaoLine);
 attr(pLine, "aCorner", buf.linCorner, 2);
 attr(pLine, "aA", buf.linA, 3, 1); attr(pLine, "aB", buf.linB, 3, 1); attr(pLine, "aCol", buf.linCol, 4, 1);
+attr(pLine, "aView", buf.linView, 1, 1);
 gl.bindVertexArray(vaoPoint);
 attr(pPoint, "aPos", buf.pntPos, 3, 1); attr(pPoint, "aCol", buf.pntCol, 4, 1); attr(pPoint, "aRad", buf.pntRad, 1, 1);
-attr(pPoint, "aMat", buf.pntMat, 4, 1);
+attr(pPoint, "aMat", buf.pntMat, 4, 1); attr(pPoint, "aView", buf.pntView, 1, 1);
 gl.bindVertexArray(vaoShadow);
 attr(pShadow, "aPos", buf.triPos, 3);
 gl.bindVertexArray(null);
@@ -2786,6 +2812,7 @@ function upload() {
   up(buf.triPos, TRI.pos); up(buf.triNrm, TRI.nrm); up(buf.triCol, TRI.col); up(buf.triAo, TRI.ao);
   up(buf.linA, LIN.a); up(buf.linB, LIN.b); up(buf.linCol, LIN.col);
   up(buf.pntPos, PNT.pos); up(buf.pntCol, PNT.col); up(buf.pntRad, PNT.rad); up(buf.pntMat, PNT.mat);
+  up(buf.linView, LIN.view); up(buf.pntView, PNT.view);
 }
 
 // ============================================================================================
@@ -2826,6 +2853,11 @@ const CUT = (() => {
 // is a point in the removed corner ?
 function cutOut(x, y, z) {
   return CUT.on && (x - CUT.c[0]) * CUT.s[0] > 0 && (y - CUT.c[1]) * CUT.s[1] > 0 && (z - CUT.c[2]) * CUT.s[2] > 0;
+}
+for (const name of VIEWS) {
+  const t = document.createElement("div");
+  t.textContent = name; t.style.cssText = "flex: 1; text-align: center; font-weight: 600; opacity: 0.75";
+  document.getElementById("viewNames").appendChild(t);
 }
 function applyCut(V, w, h) {                           // the uniforms of the programs, for this view
   for (const p of [pFace, pShadow, pLine]) {
@@ -2888,7 +2920,7 @@ function draw() {
   const eye = camEye(), fw = camBasis().fwd;
   const dc = (s.c[0] - eye[0]) * fw[0] + (s.c[1] - eye[1]) * fw[1] + (s.c[2] - eye[2]) * fw[2];
   const near = Math.max(dc - 1.5 * s.r, 1e-3 * s.r), far = Math.max(dc, 0) + 1.5 * s.r;
-  const asp = w / Math.max(h, 1);
+  const vw = Math.floor(w / NV), asp = vw / Math.max(h, 1);
   const P = cam.ortho ? ortho(orthoHalfH() * asp, orthoHalfH(), -far, far)
                       : perspective(FOV, asp, near, far);
   const V = viewMatrix();
@@ -2898,7 +2930,12 @@ function draw() {
 
   gl.enable(gl.BLEND);
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-  applyCut(V, w, h);
+  applyCut(V, vw, h);
+  for (const p of [pLine, pPoint]) { gl.useProgram(p); gl.uniform1f(gl.getUniformLocation(p, "uView"), 0); }
+  for (let iv = 0; iv < NV; iv++) {                     // one column per view
+  gl.viewport(iv * vw, 0, vw, h);
+  for (const p of [pLine, pPoint]) { gl.useProgram(p); gl.uniform1f(gl.getUniformLocation(p, "uView"), iv + 1); }
+  gl.useProgram(pPoint); gl.uniform2f(gl.getUniformLocation(pPoint, "uVO"), iv * vw, 0);
 
   // (0) the STUDIO: the floor under what the screen shows, then the shadow of the faces on it; no depth ( below all )
   FLOOR = floorOn && D >= 3 && !FLAT ? studioFrame(bg, dark) : null;
@@ -2933,13 +2970,14 @@ function draw() {
   }
 
   // (0) the images, under everything: no depth
-  if (IMAGES.some(m => layerOn[m.layer])) {
+  const shown = m => layerOn[m.layer] && (!layerView(m.layer) || layerView(m.layer) === iv + 1);
+  if (IMAGES.some(shown)) {
     gl.useProgram(pImage); gl.bindVertexArray(vaoImage);
     gl.disable(gl.DEPTH_TEST); gl.depthMask(false);
     gl.uniformMatrix4fv(gl.getUniformLocation(pImage, "uMVP"), false, MVP);
     gl.uniform1i(gl.getUniformLocation(pImage, "uTex"), 0);
     gl.activeTexture(gl.TEXTURE0);
-    for (const m of IMAGES) if (layerOn[m.layer]) {
+    for (const m of IMAGES) if (shown(m)) {
       gl.bindTexture(gl.TEXTURE_2D, m.tex);
       gl.uniform2f(gl.getUniformLocation(pImage, "uLo"), m.lo[0], m.lo[1]);
       gl.uniform2f(gl.getUniformLocation(pImage, "uHi"), m.hi[0], m.hi[1]);
@@ -2985,7 +3023,7 @@ function draw() {
   if (mode !== "none" && LIN.n > 0) {
     gl.useProgram(pLine); gl.bindVertexArray(vaoLine);
     gl.uniformMatrix4fv(gl.getUniformLocation(pLine, "uMVP"), false, MVP);
-    gl.uniform2f(gl.getUniformLocation(pLine, "uHalfVP"), w / 2, h / 2);
+    gl.uniform2f(gl.getUniformLocation(pLine, "uHalfVP"), vw / 2, h / 2);
     gl.uniform1f(gl.getUniformLocation(pLine, "uW"), 1.6 * (window.devicePixelRatio || 1));
     gl.depthMask(false);
     if (mode === "ghost" || mode === "all") {
@@ -3010,7 +3048,7 @@ function draw() {
     gl.uniform1f(gl.getUniformLocation(pPoint, "uOrtho"), cam.ortho ? 1 : 0);
     gl.uniform1f(gl.getUniformLocation(pPoint, "uSizeK"),
       cam.ortho ? (h / 2) / orthoHalfH() : (h / 2) / Math.tan(FOV / 2));
-    gl.uniform2f(gl.getUniformLocation(pPoint, "uHalfVP"), w / 2, h / 2);
+    gl.uniform2f(gl.getUniformLocation(pPoint, "uHalfVP"), vw / 2, h / 2);
     gl.uniform1f(gl.getUniformLocation(pPoint, "uR"), pointRadius());
     gl.uniform1f(gl.getUniformLocation(pPoint, "uRScale"), pointRadius() / R0);
     gl.uniform1f(gl.getUniformLocation(pPoint, "uDepthCol"), D >= 3 && ui.depth.checked ? 1 : 0);
@@ -3020,6 +3058,9 @@ function draw() {
     gl.depthFunc(gl.LEQUAL);
     gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, PNT.n);
   }
+
+  }                                                     // ( end of the views )
+  gl.viewport(0, 0, w, h);
 
   // (5) eye-dome lighting: the texture to the screen, darkened where the neighbours are in front
   if (useEdl) {
@@ -3102,7 +3143,7 @@ function zoomBy(f, sx, sy, z) {
   return g;
 }
 function zoomAtCenter(f) {                             // keyboard: no cursor, we aim at the center
-  zoomBy(f, canvas.clientWidth / 2, canvas.clientHeight / 2, pivotDepth());
+  zoomBy(f, viewWidth() / 2, canvas.clientHeight / 2, pivotDepth());
 }
 function orbitBy(dx, dy) {
   if (FLAT) { panBy(dx, dy); return; }                 // in 2D there is nothing to rotate
@@ -3127,7 +3168,7 @@ function orbitBy(dx, dy) {
 }
 
 // Coordinates of an event WITHIN the canvas -- it fills the window, but we do not assume it.
-function evPos(e) { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+function evPos(e) { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) % viewWidth(), e.clientY - r.top]; }
 
 let drag = null;
 canvas.style.cursor = FLAT ? "grab" : "move";
@@ -3178,7 +3219,7 @@ canvas.addEventListener("touchstart", e => {
     const r = canvas.getBoundingClientRect();
     // depth of the pinched point, frozen for the gesture -- as for the mouse move
     touch = { mode: "pinch", d: Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY),
-              x: cx, y: cy, z: depthAt(cx - r.left, cy - r.top) };
+              x: cx, y: cy, z: depthAt((cx - r.left) % viewWidth(), cy - r.top) };
   }
 }, { passive: false });
 canvas.addEventListener("touchmove", e => {
@@ -3195,7 +3236,7 @@ canvas.addEventListener("touchmove", e => {
     const r = canvas.getBoundingClientRect();
     // the pinch zooms on what it HOLDS, then moves at the depth of that same point --
     // which we moved closer to by the factor `zoomBy` actually applied.
-    touch.z *= zoomBy(touch.d / Math.max(d, 1), mx - r.left, my - r.top, touch.z);
+    touch.z *= zoomBy(touch.d / Math.max(d, 1), (mx - r.left) % viewWidth(), my - r.top, touch.z);
     panBy(mx - touch.x, my - touch.y, touch.z);
     touch.d = d; touch.x = mx; touch.y = my;
   }
@@ -4717,7 +4758,7 @@ async function storeOpen() {
     FR_PNT: fr(sc.SHARED.pnt, sc.PNT_V.length), FR_HP: fr(0, sc.HPOLY.length),
     R0: r0, RMIN: r0 / 30, RMAX: r0 * 60, BG: o.bg || [null, null], WHEEL: true, TOUCH: true,
     DEPTHCOL: !!o.depth_colors, FACE_OP: o.face_opacity === undefined ? 1 : o.face_opacity, MORPH: o.morph || 0,
-    LOOP: !!o.loop, FLATPTS: !!o.flat_points, AUTOPLAY: !!o.autoplay, CUT: o.cut || null,
+    LOOP: !!o.loop, FLATPTS: !!o.flat_points, AUTOPLAY: !!o.autoplay, CUT: o.cut || null, VIEWS: o.views || [],
   });
   return S;
 }

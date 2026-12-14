@@ -264,7 +264,7 @@ class StoreWriter:
                   colors = [ list( c ) for c in viz._colors ], colors_dark = [ list( c ) for c in viz._colors_dark ],
                   layers = viz._layers, field = viz.field, compact = viz.compact, curves = viz._curves, base = self.base,
                   options = dict( fps = viz.fps, background = viz.background, depth_colors = viz.depth_colors, morph = viz.morph,
-                                  loop = viz.loop, autoplay = viz.autoplay, face_opacity = viz.face_opacity, flat_points = viz.flat_points, cut = viz.cut,
+                                  loop = viz.loop, autoplay = viz.autoplay, face_opacity = viz.face_opacity, flat_points = viz.flat_points, cut = viz.cut, views = viz.views,
                                   bg = [ None if c is None else list( _rgb( c ) ) for c in bg ] ),
                   frames = self.frames )
         _atomic( self.path / "manifest.json", json.dumps( m, separators = ( ",", ":" ), default = _json_default ).encode() )
