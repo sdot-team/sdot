@@ -684,17 +684,18 @@ class Visualizer:
         self.cut = dict( corner = corner, octant = str( octant ) )
         return self
 
-    def set_density( self, show = "cut", field = None, power = 1.0, vmax = None ):
+    def set_density( self, show = "cut", field = None, power = 1.0, vmax = None, outline = False ):
         """What the page shows of points WITH A RADIUS seen as particles of density `rho ( 1 - r^2 / R^2 )^power` inside
         each one -- the SUM of them, computed exactly, pixel by pixel ( no grid ).
 
         `show`: `"cut"`, painted on the faces of the cut ( 3D, see `set_cut` ) or on the plane ( 2D ); `"through"`, its
         integral along each line of sight, as a radiograph ( 3D; `power = 1` only ); `"spheres"`, the balls ( the other
         two stay one click away in the Display panel ). `field`: the field of `add_points( fields = )` that is `rho`
-        ( None: 1 ). `vmax`: the value of the top of the colour scale ( None: the largest seen at first )."""
+        ( None: 1 ). `vmax`: the value of the top of the colour scale ( None: the largest seen at first ). `outline`: the
+        circle of each particle drawn over the sum ( a box of the Display panel )."""
         if show not in ( "cut", "through", "spheres" ):
             raise ValueError( 'set_density: show is "cut", "through" or "spheres"' )
-        self.density = dict( show = show, field = field, power = float( power ), vmax = None if vmax is None else float( vmax ) )
+        self.density = dict( show = show, field = field, power = float( power ), vmax = None if vmax is None else float( vmax ), outline = bool( outline ) )
         return self
 
     def add_points( self, positions, radius = 0.0, color = None, opacity = 1.0, frames = True, matrices = None, shared = False,
@@ -1555,6 +1556,7 @@ _HTML = r"""<!DOCTYPE html>
       <div id="sumScale" style="display: none; flex-direction: column; gap: 4px">
         <div class="row"><span>top of scale</span><input id="sumK" type="range" min="-2" max="2" step="0.02" value="0"><span class="val" id="sumVal"></span></div>
         <div id="sumBar" style="height: 8px; border-radius: 2px"></div>
+        <label class="chk"><input type="checkbox" id="cbRim"> outline the particles</label>
       </div>
     </div>
     <div id="cutBox" style="display: none; flex-direction: column; gap: 6px">
@@ -1733,7 +1735,7 @@ var PANE = null;                                       // the scene frame the ge
 const SUM = (() => {
   const conf = __DENSITY__ || { show: "spheres", field: null, power: 1, vmax: null };
   const url = new URLSearchParams(location.search).get("sum");
-  return { show: url || conf.show, field: conf.field, power: conf.power, vmax: conf.vmax, k: 0, auto: null };
+  return { show: url || conf.show, field: conf.field, power: conf.power, vmax: conf.vmax, outline: !!conf.outline, k: 0, auto: null };
 })();
 // FIELDS ( `add_points( fields = )` ): values per point, NaN where a point does not have the field
 const FIELD0 = __FIELD0__;            // the field shown at the start ( null: none )
@@ -2871,6 +2873,35 @@ void main() {
   }
   oCol = vec4(v, 0.0, 0.0, 1.0);
 }`);
+// the OUTLINES of the particles over a sum: a line of about a pixel inside each disc -- the section circle on the face,
+// the silhouette through ( not for the balls that the removed corner takes whole )
+const pRim = prog(POINT_VS, `#version 300 es
+precision highp float;
+in vec3 vC; in float vR; in float vAmp; out vec4 oCol;
+uniform float uThrough; uniform float uDark;` + RAY + FACE + `
+void main() {
+  vec3 o, d;
+  pixelRay(o, d);
+  float dist, depth;
+  if (uThrough > 0.5) {
+    vec3 oc = o - vC;
+    float b = dot(d, oc), rho2 = max(dot(oc, oc) - b * b, 0.0);
+    dist = sqrt(rho2); depth = -vC.z;
+    if (dist > vR) discard;
+    float h = sqrt(vR * vR - rho2), lo, hi; int by;
+    corner(o, d, lo, hi, by);
+    if (lo <= -b - h && hi >= -b + h) discard;
+  } else {
+    float t;
+    if (!facePoint(o, d, t)) discard;
+    vec3 q = o + t * d;
+    dist = length(q - vC); depth = -q.z;
+  }
+  float px = (uP[2][3] != 0.0 ? depth : 1.0) * 2.0 / (uP[1][1] * uVP.y);       // ( the size of a pixel there )
+  float in_ = vR - dist;
+  if (in_ < 0.0 || in_ > 1.5 * px) discard;
+  oCol = uDark > 0.5 ? vec4(1.0, 1.0, 1.0, 0.4) : vec4(0.0, 0.0, 0.0, 0.3);
+}`);
 // the sum, coloured: over the scene where the face is the first thing seen ( a sphere in front hides it )
 const pSum = prog(`#version 300 es
 void main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }`,
@@ -3027,6 +3058,10 @@ const vaoAccum = gl.createVertexArray();
 gl.bindVertexArray(vaoAccum);
 attr(pAccum, "aPos", buf.pntPos, 3, 1); attr(pAccum, "aRad", buf.pntRad, 1, 1); attr(pAccum, "aMat", buf.pntMat, 4, 1);
 attr(pAccum, "aView", buf.pntView, 1, 1); attr(pAccum, "aAmp", buf.pntAmp, 1, 1);
+const vaoRim = gl.createVertexArray();
+gl.bindVertexArray(vaoRim);
+attr(pRim, "aPos", buf.pntPos, 3, 1); attr(pRim, "aRad", buf.pntRad, 1, 1); attr(pRim, "aMat", buf.pntMat, 4, 1);
+attr(pRim, "aView", buf.pntView, 1, 1);
 gl.bindVertexArray(vaoShadow);
 attr(pShadow, "aPos", buf.triPos, 3);
 gl.bindVertexArray(null);
@@ -3139,12 +3174,17 @@ function sumBuffer(w, h) {
 }
 function sumTop() { return (SUM.vmax !== null ? SUM.vmax : SUM.auto || 1) * Math.pow(10, SUM.k); }
 const sumMode = m => (m || SUM.show) === "spheres" || (D >= 3 && (m || SUM.show) === "cut" && !CUT.on) ? "spheres" : (m || SUM.show);
+var syncSumScale = null;
 if (PNT_R.length || D >= 2) {
   const box = document.getElementById("sumBox"), scale = document.getElementById("sumScale"), slider = document.getElementById("sumK");
   const buttons = [...document.querySelectorAll("#sumSeg button")];
   box.style.display = "flex";
   if (D < 3) { buttons[1].textContent = "sum"; buttons[2].style.display = "none"; }
   const sync = () => { for (const b of buttons) b.classList.toggle("on", b.dataset.d === SUM.show); scale.style.display = SUM.show === "spheres" ? "none" : "flex"; };
+  syncSumScale = some => { scale.style.display = some || SUM.show !== "spheres" ? "flex" : "none"; };
+  const rim = document.getElementById("cbRim");
+  rim.checked = SUM.outline;
+  rim.addEventListener("change", () => { SUM.outline = rim.checked; draw(); });
   for (const b of buttons) b.addEventListener("click", () => {
     SUM.show = b.dataset.d; SUM.auto = null;
     if (D >= 3 && SUM.show === "cut" && !CUT.on) document.getElementById("cbCut").click();
@@ -3366,6 +3406,21 @@ function draw() {
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    if (SUM.outline) {                                   // the particles' circles, over it
+      gl.disable(gl.DEPTH_TEST);
+      gl.useProgram(pRim); gl.bindVertexArray(vaoRim);
+      gl.uniformMatrix4fv(U(pRim, "uMVP"), false, MVP); gl.uniformMatrix4fv(U(pRim, "uMV"), false, V); gl.uniformMatrix4fv(U(pRim, "uP"), false, P);
+      gl.uniform1f(U(pRim, "uOrtho"), cam.ortho ? 1 : 0); gl.uniform1f(U(pRim, "uSizeK"), pn.sizeK);
+      gl.uniform2f(U(pRim, "uHalfVP"), w / 2, h / 2); gl.uniform1f(U(pRim, "uR"), pointRadius()); gl.uniform1f(U(pRim, "uRScale"), pointRadius() / R0);
+      gl.uniform1f(U(pRim, "uView"), pn.view); gl.uniform1f(U(pRim, "uGrow"), 0.15);
+      gl.uniform1f(U(pRim, "uCutOn"), CUT.on && D >= 3 ? 1 : 0); gl.uniform4fv(U(pRim, "uCutP"), viewPlanes(V));
+      gl.uniform2f(U(pRim, "uVP"), w, h); gl.uniform2f(U(pRim, "uVO"), x0, y0);
+      gl.uniform1f(U(pRim, "uFlat"), D < 3 ? 1 : 0); gl.uniform1f(U(pRim, "uThrough"), through);
+      gl.uniform3fv(U(pRim, "uBoxLo"), lo); gl.uniform3fv(U(pRim, "uBoxHi"), hi);
+      gl.uniform1f(U(pRim, "uDark"), dark ? 1 : 0);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, PNT.n);
+      gl.enable(gl.DEPTH_TEST);
+    }
     document.getElementById("sumVal").textContent = sumTop().toPrecision(3);
     document.getElementById("sumBar").style.background = dark ? "linear-gradient(90deg, transparent, #932667, #dd513a, #fca50a, #fcffa4)"
       : "linear-gradient(90deg, transparent, #fca50a, #dd513a, #932667, #420a68, #25004a)";
@@ -4923,7 +4978,16 @@ let sceneBuilt = false;
   try { if (window.parent !== window) host = window.parent.document.documentElement; } catch (e) { host = null; }
   let mode = asked || "auto", cur = false;
   if (!asked && !EMBED) try { mode = localStorage.getItem("sviz.theme") || "auto"; } catch (e) {}
-  const autoDark = () => host ? host.classList.contains("dark") : ml.matches;
+  // ( the embedding page: its `dark` class, else what one sees -- the colour of its background; without one, the system )
+  const hostDark = () => {
+    if (host.classList.contains("dark")) return true;
+    for (const el of [host.ownerDocument.body, host]) {
+      const c = el && (window.parent.getComputedStyle(el).backgroundColor.match(/[0-9.]+/g) || []).map(Number);
+      if (c && c.length >= 3 && (c.length < 4 || c[3] > 0.5)) return 0.3 * c[0] + 0.6 * c[1] + 0.1 * c[2] < 128;
+    }
+    return false;
+  };
+  const autoDark = () => host ? hostDark() : ml.matches;
   function setTheme(on) {
     cur = on;
     document.body.classList.toggle("dark", on);
@@ -5182,6 +5246,7 @@ var FR = (() => {
   function apply() {
     for (const f of frames.values()) fill(f);
     for (const ch of charts) if (!has(key("curve", ch.name))) { ch.div.remove(); }
+    if (syncSumScale) syncSumScale([...frames.values()].some(f => kindOf(f.content) === "scene" && f.mode !== "spheres"));
     place(); save(); syncItems(); draw();
   }
 
