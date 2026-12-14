@@ -10,6 +10,16 @@ from .Distribution import Distribution
 from .Distribution import batch_item
 
 
+def _contiguous( values ):
+    """`values` in C order, copied if they are not ( `a.T`, a slice... ): the continuation of the solver rebuilds blurred images
+    of the SAME C++ type on buffers of its own, contiguous ones"""
+    if isinstance( values, numpy.ndarray ) and not values.flags.c_contiguous:
+        return numpy.ascontiguousarray( values )
+    if hasattr( values, "is_contiguous" ) and not values.is_contiguous():          # torch
+        return values.contiguous()
+    return values
+
+
 class Image( Distribution ):
     """
         Piecewise function on a grid: a constant per pixel ( `degree = 0` ), or a polynomial of degree `degree` along each axis.
@@ -116,6 +126,9 @@ class Image( Distribution ):
             kwargs[ "frame" ] = pixel_frame
         if values is not None:
             kwargs[ "values" ] = values
+        for name in ( "values", "coeffs" ):
+            if name in kwargs:
+                kwargs[ name ] = _contiguous( kwargs[ name ] )
         if "coeffs" in kwargs and kwargs.get( "knots" ) is None:
             # ( a polynomial image always has its knots: the continuation builds coarser grids in buffers of its own, of the same
             # C++ type, `sdotplan/convolved/Image.h` )

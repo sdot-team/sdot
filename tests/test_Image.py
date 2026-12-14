@@ -180,3 +180,17 @@ if test( "seeds_outside_the_support_of_an_image_converge" ):
         plan = OtProblem( SumOfDiracs( pos ), img ).solve( Iterative() )
         m = numpy.asarray( plan.cell_masses ).reshape( -1 )
         assert plan.converged and numpy.abs( m * n - 1 ).max() < 1e-5, ( name, plan.stats[ "status" ], plan.stats[ "start" ] )
+
+
+if test( "values_in_any_memory_order" ):
+    # `a.T` ( Fortran order ) did not compile with the continuation, which rebuilds blurred images of the same C++ type on
+    # contiguous buffers ( `sdotplan/convolved/Image.h` )
+    import numpy
+    from sdot import Image, Iterative, OtProblem, SumOfDiracs
+    x, y = numpy.mgrid[ 0:32, 0:24 ] / 32
+    g = 1e-3 + numpy.exp( -( ( x - 0.3 )**2 + ( y - 0.3 )**2 ) / 0.01 )
+    pos = numpy.random.default_rng( 0 ).uniform( 0, 1, ( 50, 2 ) ) * [ 1, 0.75 ]
+    def weights( values ):
+        pb = OtProblem( SumOfDiracs( pos ), Image( values, frame = [ 1, 0.75 ] ) )
+        return numpy.asarray( pb.solve( Iterative( continuation = "always" ) ).weights )
+    assert numpy.allclose( weights( numpy.asfortranarray( g ) ), weights( g ) )
