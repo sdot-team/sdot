@@ -76,7 +76,7 @@ autonomy (data in base64 in the HTML, no side file, no server -- opens as `file:
 - the NAVIGATION switch, top right ( a four-arrow icon, outlined when on ): whether the wheel, the pinch and the touch gestures drive the view
   or scroll the host page ( off in the doc's iframes, `?wheel=0&touch=0` ); a wheel over the view while it is off makes it
   pulse, so that one finds it without opening the menu;
-- the point RADIUS slider: the display radius of bare points (Diracs), and a factor on the points that carry their own
+- the point RADIUS slider: the radius of bare points (Diracs), and a display factor on the spheres that carry their own
   radius ( 1 at the start );
 - FIELDS ( `add_points( fields = { name: values } )` ): the points coloured by one of them, chosen in the menu, its
   range over the displayed frame, over all of them, or typed ( robust: the 1st and 99th percentiles ); a sequential
@@ -1492,7 +1492,12 @@ _HTML = r"""<!DOCTYPE html>
   .grow { position: absolute; right: 0; bottom: 0; width: 16px; height: 16px; z-index: 5; cursor: nwse-resize; pointer-events: auto; touch-action: none;
           background: linear-gradient(135deg, transparent 50%, var(--muted) 50%, var(--muted) 58%, transparent 58%, transparent 72%, var(--muted) 72%, var(--muted) 80%, transparent 80%); }
   .fb { flex: 1 1 auto; min-height: 0; position: relative; }
-  .frame.image img { width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; display: block; }
+  .frame.image img { width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; display: block; transform-origin: 0 0; }
+  .frame.image .fb { overflow: hidden; }
+  .frame.image img.zoomed { cursor: grab; touch-action: none; }
+  .rr { position: absolute; left: 6px; bottom: 4px; display: flex; align-items: center; gap: 6px; pointer-events: auto; z-index: 4;
+        font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .rr input { width: 90px; margin: 0; }
   .fb .chart { position: absolute !important; left: 0 !important; top: 0 !important; width: 100% !important; height: 100% !important;
                display: flex; flex-direction: column; resize: none; border: none; min-width: 0; font-size: 11px; }
   .fb .chart .ttl .nm, .fb .chart .ttl button:not(.log) { display: none; }
@@ -3226,6 +3231,29 @@ const ui = {
 };
 { const b = new URLSearchParams(location.search).get("bake"); if (b !== null) ui.bake.value = b; }   // ( before the first draw )
 function pointRadius() { return RMIN * Math.pow(RMAX / RMIN, parseFloat(ui.r.value)); }
+function setRadiusRatio(k) {                                  // every radius, times `k`
+  ui.r.value = Math.max(0, Math.min(1, Math.log(R0 * k / RMIN) / Math.log(RMAX / RMIN)));
+  ui.r.dispatchEvent(new Event("input"));
+}
+function syncRatios() {                                       // the small sliders of the frames that show spheres
+  const k = pointRadius() / R0;
+  for (const d of document.querySelectorAll(".rr")) {
+    d.querySelector("input").value = Math.log10(k);
+    d.querySelector("span").textContent = "\u00d7 " + k.toPrecision(2);
+  }
+}
+function ratioControl() {
+  const d = document.createElement("div"); d.className = "rr";
+  d.title = "radius of the spheres, times this ( double click: as given )";
+  d.append("radius");
+  const i = document.createElement("input"), v = document.createElement("span");
+  i.type = "range"; i.min = -1; i.max = 1; i.step = 0.01;
+  i.addEventListener("input", () => setRadiusRatio(Math.pow(10, parseFloat(i.value))));
+  i.addEventListener("dblclick", () => setRadiusRatio(1));
+  for (const kind of ["pointerdown", "mousedown", "touchstart", "dblclick"]) d.addEventListener(kind, e => e.stopPropagation());
+  d.append(i, v);
+  return d;
+}
 ui.r.value = Math.log(R0 / RMIN) / Math.log(RMAX / RMIN);      // ( the start: R0, i.e. the given radii as they are )
 // every point has its own radius: the slider is a factor on them
 const PNT_SIZED = PNT_R.length > 0 && PNT_R.every(r => r > 0);
@@ -3606,7 +3634,7 @@ function draw() {
       cam.ortho ? (h / 2) / orthoHalfH() : (h / 2) / Math.tan(FOV / 2));
     gl.uniform2f(gl.getUniformLocation(pAccum, "uHalfVP"), w / 2, h / 2);
     gl.uniform1f(gl.getUniformLocation(pAccum, "uR"), pointRadius());
-    gl.uniform1f(gl.getUniformLocation(pAccum, "uRScale"), pointRadius() / R0);
+    gl.uniform1f(gl.getUniformLocation(pAccum, "uRScale"), 1);       // ( a sum takes the radii as given: the ratio is for the spheres )
     gl.uniform1f(gl.getUniformLocation(pAccum, "uDepthCol"), D >= 3 && ui.depth.checked ? 1 : 0);
     gl.uniformMatrix4fv(gl.getUniformLocation(pAccum, "uP"), false, P);
     gl.uniform1f(gl.getUniformLocation(pAccum, "uSphere"), D >= 3 ? 1 : 0);
@@ -3650,7 +3678,7 @@ function draw() {
       gl.useProgram(pRim); gl.bindVertexArray(vaoRim);
       gl.uniformMatrix4fv(U(pRim, "uMVP"), false, MVP); gl.uniformMatrix4fv(U(pRim, "uMV"), false, V); gl.uniformMatrix4fv(U(pRim, "uP"), false, P);
       gl.uniform1f(U(pRim, "uOrtho"), cam.ortho ? 1 : 0); gl.uniform1f(U(pRim, "uSizeK"), pn.sizeK);
-      gl.uniform2f(U(pRim, "uHalfVP"), w / 2, h / 2); gl.uniform1f(U(pRim, "uR"), pointRadius()); gl.uniform1f(U(pRim, "uRScale"), pointRadius() / R0);
+      gl.uniform2f(U(pRim, "uHalfVP"), w / 2, h / 2); gl.uniform1f(U(pRim, "uR"), pointRadius()); gl.uniform1f(U(pRim, "uRScale"), 1);
       gl.uniform1f(U(pRim, "uView"), pn.view); gl.uniform1f(U(pRim, "uGrow"), 0.15);
       gl.uniform1f(U(pRim, "uCutOn"), CUT.on && D >= 3 ? 1 : 0); gl.uniform4fv(U(pRim, "uCutP"), viewPlanes(V));
       gl.uniform2f(U(pRim, "uVP"), w, h); gl.uniform2f(U(pRim, "uVO"), x0, y0);
@@ -4211,6 +4239,7 @@ function nearest(c, x) {
   while (hi - lo > 1) { const m = (lo + hi) >> 1; if (c.x[m] <= x) lo = m; else hi = m; }
   return Math.abs(c.x[hi] - x) < Math.abs(c.x[lo] - x) ? hi : lo;
 }
+const zoomX = {};                                      // chart name -> the abscissas shown, when zoomed
 function makeChart(name) {
     const NS = "http://www.w3.org/2000/svg";
     const cs = CURVES.filter(c => c.name === name && c.x.length);
@@ -4223,6 +4252,17 @@ function makeChart(name) {
       const y = ty(c.y[i]); if (y === y && isFinite(y)) { y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
     }
     if (x1 <= x0) x1 = x0 + 1;
+    const full = [x0, x1], zoom = zoomX[name];
+    if (zoom) {
+      [x0, x1] = zoom; y0 = Infinity; y1 = -Infinity;
+      for (const c of cs) for (let i = 0; i < c.x.length; i++) {
+        // ( the samples seen, and those next to them: the line enters and leaves the plot )
+        if (!(c.x[i] >= x0 && c.x[i] <= x1) && !(c.x[i + 1] >= x0 && c.x[i] < x0) && !(c.x[i - 1] <= x1 && c.x[i] > x1)) continue;
+        const inside = c.x[i] >= x0 && c.x[i] <= x1, y = ty(c.y[i]);
+        if (inside && y === y && isFinite(y)) { y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+      }
+      if (!isFinite(y0)) { y0 = 0; y1 = 1; }
+    }
     if (!(y1 > y0)) { const m = Math.abs(y0) * 0.05 || 1; y0 -= m; y1 += m; }
     const pad = 0.06 * (y1 - y0); y0 -= pad; y1 += pad;
     const sx = x => (x - x0) / (x1 - x0) * CW, sy = y => CH - (ty(y) - y0) / (y1 - y0) * CH;
@@ -4239,6 +4279,8 @@ function makeChart(name) {
     ttl.append(nm, val, logB, fold, close);
     const svg = document.createElementNS(NS, "svg");
     svg.setAttribute("viewBox", "0 0 " + CW + " " + CH); svg.setAttribute("preserveAspectRatio", "none");
+    if (zoom) svg.style.overflow = "hidden";
+    svg.addEventListener("dblclick", () => { if (zoomX[name]) { delete zoomX[name]; refreshCurves(); } });
     const mk = (tag, at) => { const e = document.createElementNS(NS, tag); for (const k in at) e.setAttribute(k, at[k]); svg.appendChild(e); return e; };
     const plot = document.createElement("div"); plot.className = "plot";
     plot.appendChild(svg);
@@ -4301,7 +4343,7 @@ function makeChart(name) {
       const up = () => { ttl.style.cursor = ""; ttl.removeEventListener("pointermove", mv); ttl.removeEventListener("pointerup", up); };
       ttl.addEventListener("pointermove", mv); ttl.addEventListener("pointerup", up);
     });
-    const ch = { cs, paths, areas, marks, dots, cur, val, sx, sy, div, name, close, log };
+    const ch = { cs, paths, areas, marks, dots, cur, val, sx, sy, div, name, close, log, x0, x1, full };
     fold.addEventListener("click", () => {
       const f = !div.classList.contains("folded");
       div.classList.toggle("folded", f);
@@ -4309,6 +4351,24 @@ function makeChart(name) {
     });
     logB.addEventListener("click", () => { logOf[name] = !log; refreshCurves(); });
     return ch;
+}
+// the wheel on a chart: the pinch ( or Ctrl+wheel ) narrows the abscissas around the cursor, a sideways scroll moves them
+function wheelChart(name, e) {
+  const ch = charts.find(c => c.name === name), plot = ch && ch.div.querySelector(".plot");
+  if (!plot) return false;
+  const pinch = e.ctrlKey || e.metaKey, zoomed = !!zoomX[name];
+  if (!pinch && !(zoomed && Math.abs(e.deltaX) > Math.abs(e.deltaY))) return false;
+  const r = plot.getBoundingClientRect(), [a, b] = [ch.x0, ch.x1], [lo, hi] = ch.full;
+  let w = b - a, x0 = a;
+  if (pinch) {
+    const t = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+    w = Math.max((hi - lo) * 1e-3, Math.min(hi - lo, w * Math.exp(e.deltaY * 0.01)));
+    x0 = a + t * (b - a - w);
+  } else x0 = a + e.deltaX / r.width * w;
+  x0 = Math.max(lo, Math.min(hi - w, x0));
+  if (w > (hi - lo) * 0.999) delete zoomX[name]; else zoomX[name] = [x0, x0 + w];
+  refreshCurves();
+  return true;
 }
 function chartItem(ch) {
   ch.close.addEventListener("click", () => { ch.div.style.display = "none"; if (ch.item) ch.item.sync(); });
@@ -4393,7 +4453,7 @@ function curveCursors() {
       vals.push(fmtY(c.y[i]));
       const d = ch.dots[k];
       d.style.left = (100 * ch.sx(c.x[i]) / CW) + "%"; d.style.top = (100 * ch.sy(c.y[i]) / CH) + "%"; d.style.borderColor = col;
-      d.style.display = c.y[i] === c.y[i] ? "" : "none";
+      d.style.display = c.y[i] === c.y[i] && c.x[i] >= ch.x0 && c.x[i] <= ch.x1 ? "" : "none";
     });
     ch.val.textContent = vals.join(" · ");
     if (ch.item) ch.item.sync();
@@ -4660,7 +4720,9 @@ function syncStatus() {
 // ============================================================================================
 function syncLabels() {
   document.getElementById("opVal").textContent = parseFloat(ui.op.value).toFixed(2);
-  document.getElementById("rVal").textContent = PNT_SIZED ? "\u00d7 " + (pointRadius() / R0).toPrecision(3) : pointRadius().toPrecision(3);
+  const sized = PNT_SIZED || (PNT.n > 0 && PNT.rad.every(r => r > 0));       // ( a store: the radii come with the frames )
+  document.getElementById("rVal").textContent = sized ? "\u00d7 " + (pointRadius() / R0).toPrecision(3) : pointRadius().toPrecision(3);
+  syncRatios();
   document.getElementById("edlVal").textContent = edlStrength().toFixed(0);
   document.getElementById("aoKVal").textContent = parseFloat(ui.aoK.value).toFixed(2);
   document.getElementById("aoRVal").textContent = parseFloat(ui.aoR.value).toFixed(1);
@@ -5493,12 +5555,20 @@ var FR = (() => {
     if (kind === "image") {
       let img = f.body.querySelector(":scope > img");
       if (!img) { img = document.createElement("img"); f.body.replaceChildren(img); }
+      if (img.dataset.name !== nameOf(f.content)) f.zoom = null;
       img.dataset.name = nameOf(f.content);
+      zoomable(f, img);
       if (imgSrc[nameOf(f.content)] !== undefined && img.getAttribute("src") !== imgSrc[nameOf(f.content)]) img.src = imgSrc[nameOf(f.content)];
     } else if (kind === "curve") {
       const ch = charts.find(c => c.name === nameOf(f.content));
       if (ch && ch.div.parentNode !== f.body) { f.body.replaceChildren(ch.div); ch.div.style.display = "flex"; }
-    } else f.body.replaceChildren();
+    } else {
+      f.body.replaceChildren();
+      const view = VIEWS.length ? VIEWS.indexOf(nameOf(f.content)) + 1 : 0, source = sourceOf(f.source, view);
+      if ((PNT_R.length || STORED) && !bare(f) && source === "particles" && sumMode(f.mode, source) === "spheres") {
+        f.body.appendChild(ratioControl()); syncRatios();
+      }
+    }
   }
   const BAR = 24;
   const bare = f => !VIEWS.length && !!tree && tree.frame === f.id && kindOf(f.content) === "scene";
@@ -5588,6 +5658,52 @@ var FR = (() => {
     if (syncSumScale) syncSumScale([...frames.values()].some(f => kindOf(f.content) === "scene" && sumMode(f.mode, sourceOf(f.source, VIEWS.indexOf(nameOf(f.content)) + 1)) !== "spheres"));
     place(); save(); syncItems(); draw();
   }
+
+  // ---- zoom of the images: the pinch ( or Ctrl+wheel ) towards the cursor, then the wheel or a drag move
+  function showZoom(f, img) {
+    const z = f.zoom, W = f.body.clientWidth, H = f.body.clientHeight;
+    if (z) {
+      z.x = Math.min(0, Math.max(W * (1 - z.k), z.x)); z.y = Math.min(0, Math.max(H * (1 - z.k), z.y));
+    }
+    img.style.transform = z ? `translate(${z.x}px,${z.y}px) scale(${z.k})` : "";
+    img.classList.toggle("zoomed", !!z);
+  }
+  function zoomable(f, img) {
+    showZoom(f, img);
+    if (img.dataset.zoomable) return;
+    img.dataset.zoomable = "1"; img.draggable = false;
+    img.addEventListener("dblclick", () => { f.zoom = null; showZoom(f, img); });
+    img.addEventListener("pointerdown", e => {
+      if (!f.zoom) return;
+      const sx = e.clientX - f.zoom.x, sy = e.clientY - f.zoom.y;
+      img.setPointerCapture(e.pointerId); e.preventDefault();
+      const move = m => { if (f.zoom) { f.zoom.x = m.clientX - sx; f.zoom.y = m.clientY - sy; showZoom(f, img); } };
+      const up = () => { img.removeEventListener("pointermove", move); img.removeEventListener("pointerup", up); };
+      img.addEventListener("pointermove", move); img.addEventListener("pointerup", up);
+    });
+  }
+  function wheelImage(f, e) {
+    const img = f.body.querySelector(":scope > img"), box = f.body.getBoundingClientRect(), pinch = e.ctrlKey || e.metaKey;
+    if (!img || (!pinch && !f.zoom)) return false;          // ( not zoomed: the wheel is for the page )
+    const z = f.zoom || { k: 1, x: 0, y: 0 };
+    if (pinch) {
+      const k = Math.max(1, Math.min(64, z.k * Math.exp(-e.deltaY * 0.01))), mx = e.clientX - box.left, my = e.clientY - box.top;
+      z.x = mx - (mx - z.x) * k / z.k; z.y = my - (my - z.y) * k / z.k; z.k = k;
+    } else { z.x -= e.deltaX; z.y -= e.deltaY; }
+    f.zoom = z.k > 1.001 ? z : null;
+    showZoom(f, img);
+    return true;
+  }
+  // ( all the frames: a pinch never zooms the page around them )
+  layer.addEventListener("wheel", e => {
+    if (!wheelEnabled) return;
+    const el = e.target.closest(".frame"), f = el && [...frames.values()].find(g => g.el === el);
+    if (!f) return;
+    let used = false;
+    if (kindOf(f.content) === "image") used = wheelImage(f, e);
+    else if (kindOf(f.content) === "curve") used = wheelChart(nameOf(f.content), e);
+    if (used || e.ctrlKey || e.metaKey) e.preventDefault();
+  }, { passive: false });
 
   // ---- dragging a title: onto the edge of a tile ( beside it ), its middle ( they change places ); floating: moved
   function drag(f, e) {
