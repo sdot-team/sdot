@@ -279,7 +279,16 @@ def export_html( path, out, every = 1, frames = None, max_mb = None ) -> Path:
     base = ( path / m[ "base" ] ).read_bytes() if m.get( "base" ) else b""
     page = len( store_page( m.get( "title", path.stem ), files = { } ).encode() )      # ( the viewer itself )
     idx = _select( m, every, frames, max_mb, len( base ) * 4 / 3 + page )
-    m = dict( m, complete = True, frames = [ m[ "frames" ][ i ] for i in idx ] )
+    windows = { }                                              # ( their images inlined, on the frames kept )
+    for name, entries in m.get( "windows", { } ).items():
+        out_entries = windows[ name ] = [ ]
+        last = None
+        for k, i in enumerate( idx ):
+            src = next( ( s for f, s in reversed( entries ) if f <= i ), None )
+            if src is not None and src != last:
+                out_entries.append( [ k, "data:image/png;base64," + base64.b64encode( ( path / src ).read_bytes() ).decode( "ascii" ) ] )
+                last = src
+    m = dict( m, complete = True, frames = [ m[ "frames" ][ i ] for i in idx ], windows = windows )
     files = { "manifest.json": json.dumps( m, separators = ( ",", ":" ) ) }
     if m.get( "base" ):
         files[ m[ "base" ] ] = base64.b64encode( base ).decode( "ascii" )

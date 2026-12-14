@@ -312,6 +312,7 @@ class Visualizer:
         self._hpolys                               = []           # polytopes in H-representation
         self._curves                               = []           # see `add_curve`
         self.cut                                   = None         # see `set_cut`
+        self._windows                              = { }          # see `add_image( window = )`: name -> [ [ frame, src ] ]
 
         # the next free index of the scale. Reset to zero at each FRAME (see `new_frame`):
         # a color must say WHAT, not HOW MANY were drawn before.
@@ -805,11 +806,18 @@ class Visualizer:
         self._layers.append( [ str( name ), True, v ] )
         return len( self._layers )
 
-    def add_image( self, values, lo, hi, layer = None, opacity = 1.0, vmin = None, vmax = None, view = None ):
+    def add_image( self, values, lo = None, hi = None, layer = None, opacity = 1.0, vmin = None, vmax = None, view = None,
+                   window = None, cmap = None ):
         """An IMAGE in the plane of the first two viewed axes ( 2D scenes ), under everything else and in every frame:
         `values [ nx, ny ]` ( `values[ i, j ]` at the i-th column along x, the j-th row along y ) over the rectangle from
         `lo` to `hi`, in grey from `vmin` ( black ) to `vmax` ( white ) -- by default the 0.5 and 99.5 percentiles. Stored
-        on 8 bits. `layer`: see `add_layer`."""
+        on 8 bits. `layer`: see `add_layer`.
+
+        `window = name`: instead, in a floating WINDOW of that name beside the scene ( any dimension; `lo`, `hi`, `layer`,
+        `view` are not used ), one image per frame -- the window shows that of the displayed frame, else the last one before.
+        `cmap = "diverging"`: blue - white - red, `vmin` - middle - `vmax` ( by default symmetric around 0: a difference )."""
+        if window is not None:
+            return self._add_window( str( window ), values, vmin, vmax, cmap )
         v = np.asarray( values, dtype = np.float64 )
         if v.ndim != 2:
             raise ValueError( "add_image: values [ nx, ny ]" )
@@ -821,6 +829,38 @@ class Visualizer:
                                    data = _b64( np.ascontiguousarray( np.round( 255 * g ).astype( np.uint8 ).T ) ) ) )
         if self._writer is not None:
             self._base_dirty = True                            # ( an image is in the base: drawn in every frame )
+        return self
+
+    def _add_window( self, name, values, vmin, vmax, cmap ):
+        v = np.asarray( values, dtype = np.float64 )
+        if v.ndim != 2:
+            raise ValueError( "add_image: values [ nx, ny ]" )
+        if cmap not in ( None, "diverging" ):
+            raise ValueError( 'add_image: cmap is None ( grey ) or "diverging"' )
+        if cmap == "diverging" and vmin is None and vmax is None:
+            vmax = float( np.percentile( np.abs( v ), 99.5 ) ) or 1.0
+            vmin = -vmax
+        a = np.percentile( v, 0.5 ) if vmin is None else float( vmin )
+        b = np.percentile( v, 99.5 ) if vmax is None else float( vmax )
+        g = np.clip( ( v - a ) / ( b - a if b > a else 1.0 ), 0, 1 ).T[ ::-1 ]          # ( rows from the top, y upwards )
+        if cmap == "diverging":
+            t = 2 * g - 1
+            g = np.stack( [ 1 - np.maximum( -t, 0 ) * 0.85, 1 - np.abs( t ) * 0.8, 1 - np.maximum( t, 0 ) * 0.85 ], axis = -1 )
+        png = _png( np.round( 255 * g ).astype( np.uint8 ) )
+
+        frame = self.nb_frames - 1
+        entries = self._windows.setdefault( name, [ ] )
+        if self._writer is not None:                           # ( a file of the store, named by the manifest )
+            rel = f"windows/{ list( self._windows ).index( name ) }-{ frame:06d}.png"
+            path = self._writer.path / rel
+            path.parent.mkdir( parents = True, exist_ok = True )
+            path.write_bytes( png )
+            src = rel
+        else:
+            src = "data:image/png;base64," + base64.b64encode( png ).decode( "ascii" )
+        if entries and entries[ -1 ][ 0 ] == frame:
+            entries.pop()
+        entries.append( [ frame, src ] )
         return self
 
     def _point_fields( self ):
@@ -1120,6 +1160,7 @@ class Visualizer:
             "__CURVES__"  : json.dumps( self._curves ),
             "__CUT__"     : json.dumps( self.cut ),
             "__VIEWS__"   : json.dumps( self.views ),
+            "__WINDOWS__" : json.dumps( self._windows ),
             "__FR_VAL__"  : _b64( np.array( [ f[ "values" ] for f in self._frames ], np.float32 ) ),
             "__FR_POLY__" : _b64( self._frame_ranges( "poly" ) ),
             "__FR_EDG__"  : _b64( self._frame_ranges( "edge" ) ),
@@ -1147,6 +1188,16 @@ class Visualizer:
         }
         subs[ "__BLOBS__" ] = json.dumps( _BLOBS )                     # ( last: the substitutions above fill it )
         return re.sub( r"__[A-Z0-9_]+__", lambda m: subs.get( m.group( 0 ), m.group( 0 ) ), _HTML )
+
+
+def _png( pixels ):
+    """`pixels [ h, w ]` ( grey ) or `[ h, w, 3 ]`, uint8: the bytes of a PNG"""
+    import struct, zlib
+    h, w = pixels.shape[ :2 ]
+    chunk = lambda kind, data: struct.pack( ">I", len( data ) ) + kind + data + struct.pack( ">I", zlib.crc32( kind + data ) )
+    raw = b"".join( b"\0" + np.ascontiguousarray( row ).tobytes() for row in pixels )
+    return ( b"\x89PNG\r\n\x1a\n" + chunk( b"IHDR", struct.pack( ">IIBBBBB", w, h, 8, 2 if pixels.ndim == 3 else 0, 0, 0, 0 ) )
+             + chunk( b"IDAT", zlib.compress( raw ) ) + chunk( b"IEND", b"" ) )
 
 
 def store_page( title = "sdot", files = None ):
@@ -1346,6 +1397,11 @@ _HTML = r"""<!DOCTYPE html>
   #curves .chart { position: absolute; display: flex; flex-direction: column; box-sizing: border-box; min-width: 200px; min-height: 30px;
                    pointer-events: auto; resize: both; overflow: hidden; border-radius: 10px; background: var(--chart);
                    backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); border: 1px solid var(--line); }
+  .imgwin { position: fixed; z-index: 4; display: flex; flex-direction: column; box-sizing: border-box; width: 220px; min-width: 90px;
+            resize: both; overflow: hidden; border-radius: 10px; background: var(--chart); border: 1px solid var(--line);
+            backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
+  .imgwin .ttl { flex: none; height: 24px; line-height: 24px; padding: 0 10px; font-size: 12px; font-weight: 600; cursor: grab; user-select: none; touch-action: none; }
+  .imgwin img { flex: 1 1 auto; min-height: 0; width: 100%; object-fit: contain; image-rendering: pixelated; }
   #curves .chart.folded { resize: none; height: 30px !important; }
   #curves .chart.folded .plot, #curves .chart.folded .axes { display: none; }
   #curves .ttl { display: flex; align-items: center; gap: 7px; height: 28px; flex: none; padding: 0 4px 0 10px; cursor: grab; user-select: none; touch-action: none; font-size: 12px; }
@@ -1383,7 +1439,7 @@ _HTML = r"""<!DOCTYPE html>
 </head>
 <body data-theme="light">
 <div id="view">
-  <div id="viewNames" style="position: absolute; top: 8px; left: 0; right: 0; display: flex; pointer-events: none; z-index: 1"></div>
+  <div id="viewNames" style="position: absolute; top: 46px; left: 0; right: 0; display: flex; pointer-events: none; z-index: 1"></div>
   <canvas id="c"></canvas>
   <img id="renderImg" alt="">
 </div>
@@ -3438,8 +3494,34 @@ function syncBar() {
       '<span class="cnt">' + (r + 1) + " / " + AX_VALS[a].length + "</span>";
   }
 }
+// the WINDOWS of images ( see `add_image( window = )` ): each shows the image of the displayed frame, or the last before
+const imgWindows = new Map();
+function updateWindows() {
+  const all = (STORED ? STORE.m.windows : __WINDOWS__) || {};
+  for (const name in all) {
+    let w = imgWindows.get(name);
+    if (!w) {
+      const div = document.createElement("div"), ttl = document.createElement("div"), img = document.createElement("img");
+      div.className = "imgwin"; ttl.className = "ttl"; ttl.textContent = name; div.append(ttl, img);
+      div.style.left = 12 + imgWindows.size * 232 + "px"; div.style.bottom = "52px";
+      ttl.addEventListener("pointerdown", e => {
+        const r = div.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top;
+        ttl.setPointerCapture(e.pointerId);
+        ttl.onpointermove = m => { div.style.left = m.clientX - dx + "px"; div.style.top = m.clientY - dy + "px"; div.style.bottom = "auto"; };
+        ttl.onpointerup = () => { ttl.onpointermove = null; };
+      });
+      document.body.appendChild(div);
+      w = { div, img }; imgWindows.set(name, w);
+      addLayer(name, () => div.style.display !== "none", on => { div.style.display = on ? "flex" : "none"; }, null, "var(--muted)");
+    }
+    let src = null;
+    for (const [f, s] of all[name]) if (f <= frameIdx) src = s;
+    if (src !== null && w.img.getAttribute("src") !== src) w.img.src = src;
+  }
+}
 function setFrame(i) {
   frameIdx = Math.max(0, Math.min(NB_FRAMES - 1, i));
+  updateWindows();
   syncBar();
   curveCursors();
   if (STORED) {                                       // its chunk: at once from the cache, else drawn when it arrives
@@ -4583,6 +4665,7 @@ if (STORED && !STORE.m.complete) (function follow() {
     }
     if (ch.base) { curScene = null; setFrame(frameIdx); }
     if (ch.curves) { CURVES = STORE.m.curves; refreshCurves(); }
+    updateWindows();
     if (!STORE.m.complete) setTimeout(follow, 1000); else syncStatus();
   }, () => setTimeout(follow, 2000));
 })();
