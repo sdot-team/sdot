@@ -685,7 +685,7 @@ class Visualizer:
         self.cut = dict( corner = corner, octant = str( octant ) )
         return self
 
-    def set_density( self, show = "cut", field = None, power = 1.0, vmax = None, outline = False, source = None ):
+    def set_density( self, show = "cut", field = None, power = 1.0, vmax = None, outline = False, source = None, edges = True, contours = None ):
         """What the page shows of points WITH A RADIUS seen as particles of density `rho ( 1 - r^2 / R^2 )^power` inside
         each one -- the SUM of them, computed exactly, pixel by pixel ( no grid ).
 
@@ -695,11 +695,14 @@ class Visualizer:
         ( None: 1 ). `vmax`: the value of the top of the colour scale ( None: the largest seen at first ). `outline`: the
         circle of each particle drawn over the sum ( a box of the Display panel ). `source`: what the frames show at the start
         when there is a volume ( see `add_volume` ), `"particles"`, `"volume"` or `"difference"` ( particles minus volume ),
-        for all views or as `{ view: ... }`."""
+        for all views or as `{ view: ... }`. To read the sums in 3D: `edges`, the edges of the domain and of the cut ( the
+        hidden ones dashed ); `contours`, the values whose level lines of the volume are drawn on the faces of the cut
+        ( None: 0.15 and 0.6 of its maximum; `[ ]`: none ), whatever the frame shows."""
         if show not in ( "cut", "through", "spheres" ):
             raise ValueError( 'set_density: show is "cut", "through" or "spheres"' )
         self.density = dict( show = show, field = field, power = float( power ), vmax = None if vmax is None else float( vmax ), outline = bool( outline ),
-                             source = source )
+                             source = source, edges = bool( edges ),
+                             contours = None if contours is None else [ float( c ) for c in contours ][ :4 ] )
         for one in ( source.values() if isinstance( source, dict ) else [ source ] ):
             if one not in ( None, "particles", "volume", "difference" ):
                 raise ValueError( 'set_density: source is "particles", "volume" or "difference"' )
@@ -1497,6 +1500,9 @@ _HTML = r"""<!DOCTYPE html>
   .gutter.row { cursor: col-resize; }
   .gutter.col { cursor: row-resize; }
   .gutter:hover { background: var(--accent-soft); }
+  .fb .box3 { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; overflow: hidden; }
+  .box3 path { fill: none; stroke: var(--text); stroke-width: 1.1; opacity: 0.6; }
+  .box3 path.hidden { stroke-dasharray: 4 4; opacity: 0.3; }
   .drop { position: absolute; z-index: 9; background: var(--accent-soft); border: 2px solid var(--accent-ink); pointer-events: none; }
   .chart.folded { resize: none; height: 30px !important; }
   .chart.folded .plot, .chart.folded .axes { display: none; }
@@ -1613,6 +1619,8 @@ _HTML = r"""<!DOCTYPE html>
         <div class="row"><span>top of scale</span><input id="sumK" type="range" min="-2" max="2" step="0.02" value="0"><span class="val" id="sumVal"></span></div>
         <div id="sumBar" style="height: 8px; border-radius: 2px"></div>
         <label class="chk"><input type="checkbox" id="cbRim"> outline the particles</label>
+        <label class="chk"><input type="checkbox" id="cbEdges"> edges of the domain and of the cut</label>
+        <label class="chk"><input type="checkbox" id="cbLines"> level lines of the volume</label>
       </div>
     </div>
     <div id="cutBox" style="display: none; flex-direction: column; gap: 6px">
@@ -1791,7 +1799,8 @@ var PANE = null;                                       // the scene frame the ge
 const SUM = (() => {
   const conf = __DENSITY__ || { show: "spheres", field: null, power: 1, vmax: null };
   const url = new URLSearchParams(location.search).get("sum");
-  return { show: url || conf.show, field: conf.field, power: conf.power, vmax: conf.vmax, outline: !!conf.outline, source: conf.source || null, k: 0, auto: null };
+  return { show: url || conf.show, field: conf.field, power: conf.power, vmax: conf.vmax, outline: !!conf.outline, source: conf.source || null,
+           edges: conf.edges !== false, contours: conf.contours || null, lines: true, k: 0, auto: null };
 })();
 // FIELDS ( `add_points( fields = )` ): values per point, NaN where a point does not have the field
 const FIELD0 = __FIELD0__;            // the field shown at the start ( null: none )
@@ -2967,6 +2976,7 @@ void main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2
 `#version 300 es
 precision highp float;
 precision highp sampler3D;
+uniform vec4 uLevels; uniform int uNbLevels;
 out vec4 oCol; uniform sampler2D uSum; uniform float uMax; uniform float uThrough; uniform float uDark;
 uniform sampler3D uVol; uniform int uSrc; uniform vec3 uVLo; uniform vec3 uVHi; uniform vec2 uVRange;` + RAY + FACE + `
 // the volume at a point of the WORLD ( 0 outside its box )
@@ -3005,7 +3015,35 @@ vec3 ramp(float t) {                                   // ( inferno, by its stop
   int i = min(int(x), 4);
   return mix(c[i], c[i + 1], x - float(i));
 }
+// the volume on the face, seen by the pixel off pixels away ( -1e30: no face there )
+float volumeOnFace(vec2 off) {
+  vec2 ndc = (gl_FragCoord.xy + off - uVO) / uVP * 2.0 - 1.0;
+  vec3 o, d; float t;
+  if (uP[2][3] != 0.0) { o = vec3(0.0); d = normalize(vec3(ndc.x / uP[0][0], ndc.y / uP[1][1], -1.0)); }
+  else { o = vec3((ndc.x - uP[3][0]) / uP[0][0], (ndc.y - uP[3][1]) / uP[1][1], 0.0); d = vec3(0.0, 0.0, -1.0); }
+  if (!facePoint(o, d, t)) return -1e30;
+  return volumeAt(transpose(mat3(uMV)) * (o + t * d - uMV[3].xyz));
+}
+// a LEVEL LINE of the volume passes here: a level lies between this pixel and its neighbours
+bool onLevel() {
+  float a = volumeOnFace(vec2(0.0)), b = volumeOnFace(vec2(1.5, 0.0)), c = volumeOnFace(vec2(0.0, 1.5));
+  if (a < -1e29) return false;
+  for (int i = 0; i < uNbLevels; i++) {
+    float l = uLevels[i];
+    if ((b > -1e29 && (a - l) * (b - l) < 0.0) || (c > -1e29 && (a - l) * (c - l) < 0.0)) return true;
+  }
+  return false;
+}
 void main() {
+  if (uThrough < 0.5 && uNbLevels > 0 && onLevel()) {  // ( drawn whatever the frame shows: where the object's edges are )
+    vec3 o, d; float t;
+    pixelRay(o, d);
+    facePoint(o, d, t);
+    vec4 c = uP * vec4(o + t * d, 1.0);
+    gl_FragDepth = clamp(0.5 * c.z / c.w + 0.5 - 4e-6, 0.0, 1.0);
+    oCol = uDark > 0.5 ? vec4(0.55, 1.0, 0.75, 0.9) : vec4(0.0, 0.35, 0.2, 0.85);
+    return;
+  }
   float v = texelFetch(uSum, ivec2(gl_FragCoord.xy), 0).r;
   if (uSrc != 0) {
     vec3 o, d;
@@ -3214,6 +3252,78 @@ const CUT = (() => {
 function cutOut(x, y, z) {
   return CUT.on && (x - CUT.c[0]) * CUT.s[0] > 0 && (y - CUT.c[1]) * CUT.s[1] > 0 && (z - CUT.c[2]) * CUT.s[2] > 0;
 }
+// the EDGES of what is shown in 3D -- the box of the domain, the removed corner taken out, and the edges of the cut --,
+// drawn over the sums, which give no landmark of their own; dashed where the solid left hides them
+function boxEdges(MVP, lo, hi, eye, fwd, ortho, W, H) {
+  const c = CUT.c, cut = CUT.on, side = CUT.s, far = [0, 1, 2].map(a => side[a] > 0 ? hi[a] : lo[a]);
+  const rlo = [0, 1, 2].map(a => Math.min(c[a], far[a])), rhi = [0, 1, 2].map(a => Math.max(c[a], far[a]));
+  const eps = 1e-6 * Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
+  const removed = q => cut && q.every((v, a) => v >= rlo[a] - eps && v <= rhi[a] + eps);
+  const segs = [];
+  for (const [l, h, isCut] of cut ? [[lo, hi, false], [rlo, rhi, true]] : [[lo, hi, false]]) {
+    for (let a = 0; a < 3; a++) for (let m = 0; m < 4; m++) {
+      const u = (a + 1) % 3, v = (a + 2) % 3, p = [0, 0, 0];
+      p[u] = m & 1 ? h[u] : l[u]; p[v] = m & 2 ? h[v] : l[v];
+      const at = t => { const q = p.slice(); q[a] = t; return q; };
+      if (isCut) {                                     // ( those of the removed box that are on the solid left )
+        if (Math.abs(p[u] - far[u]) < eps && Math.abs(p[v] - far[v]) < eps) continue;
+        segs.push([at(l[a]), at(h[a])]);
+      } else {                                         // ( those of the domain, split where the corner starts )
+        const stops = cut && c[a] > lo[a] && c[a] < hi[a] ? [lo[a], c[a], hi[a]] : [lo[a], hi[a]];
+        for (let i = 0; i + 1 < stops.length; i++)
+          if (!removed(at(0.5 * (stops[i] + stops[i + 1])))) segs.push([at(stops[i]), at(stops[i + 1])]);
+      }
+    }
+  }
+  // hidden: the way from the point to the eye crosses the solid left
+  const span = (q, d, l, h) => {
+    let t0 = eps, t1 = 1e30;
+    for (let a = 0; a < 3; a++) {
+      if (Math.abs(d[a]) < 1e-12) { if (q[a] <= l[a] + eps || q[a] >= h[a] - eps) return [0, -1]; continue; }
+      let x = (l[a] - q[a]) / d[a], y = (h[a] - q[a]) / d[a];
+      if (x > y) [x, y] = [y, x];
+      t0 = Math.max(t0, x); t1 = Math.min(t1, y);
+    }
+    return [t0, t1];
+  };
+  const hidden = q => {
+    let d = ortho ? fwd.map(v => -v) : [0, 1, 2].map(a => eye[a] - q[a]);
+    const n = Math.hypot(d[0], d[1], d[2]); d = d.map(v => v / n);
+    const [a, b] = span(q, d, lo, hi);
+    if (!(b - a > 10 * eps)) return false;
+    let left = b - a;
+    if (cut) { const [x, y] = span(q, d, rlo, rhi); left -= Math.max(0, Math.min(b, y) - Math.max(a, x)); }
+    return left > 10 * eps;
+  };
+  const screen = q => {
+    const w = MVP[3] * q[0] + MVP[7] * q[1] + MVP[11] * q[2] + MVP[15];
+    if (w <= 0) return null;
+    return ((MVP[0] * q[0] + MVP[4] * q[1] + MVP[8] * q[2] + MVP[12]) / w * 0.5 + 0.5) * W + " " +
+           (0.5 - (MVP[1] * q[0] + MVP[5] * q[1] + MVP[9] * q[2] + MVP[13]) / w * 0.5) * H;
+  };
+  const out = ["", ""], end = [null, null];           // ( the pieces chained: the dashes run along the edge )
+  for (const [a, b] of segs) for (let i = 0; i < 24; i++) {
+    const at = t => [0, 1, 2].map(k => a[k] + (b[k] - a[k]) * t);
+    const x = screen(at(i / 24)), y = screen(at((i + 1) / 24));
+    if (!x || !y) continue;
+    const k = hidden(at((i + 0.5) / 24)) ? 1 : 0;
+    out[k] += (end[k] === x ? "L" : "M" + x + "L") + y;
+    end[k] = y;
+  }
+  return out;
+}
+function showEdges(frame, paths) {
+  if (!frame.body) return;
+  let svg = frame.body.querySelector(":scope > .box3");
+  if (!paths) { if (svg) svg.remove(); return; }
+  if (!svg) {
+    const ns = "http://www.w3.org/2000/svg";
+    svg = document.createElementNS(ns, "svg"); svg.setAttribute("class", "box3");
+    for (const c of ["seen", "hidden"]) { const p = document.createElementNS(ns, "path"); p.setAttribute("class", c); svg.appendChild(p); }
+    frame.body.appendChild(svg);
+  }
+  svg.children[0].setAttribute("d", paths[0]); svg.children[1].setAttribute("d", paths[1]);
+}
 function viewPlanes(V) {                               // the three planes of the corner, `dot( n, q ) > k` in view space
   const planes = [], c = CUT.c;
   const q = [0, 1, 2].map(r => V[r] * c[0] + V[4 + r] * c[1] + V[8 + r] * c[2] + V[12 + r]);
@@ -3291,6 +3401,11 @@ if (PNT_R.length || D >= 2) {
   const rim = document.getElementById("cbRim");
   rim.checked = SUM.outline;
   rim.addEventListener("change", () => { SUM.outline = rim.checked; draw(); });
+  for (const [id, key] of [["cbEdges", "edges"], ["cbLines", "lines"]]) {
+    const cb = document.getElementById(id);
+    cb.checked = SUM[key];
+    cb.addEventListener("change", () => { SUM[key] = cb.checked; draw(); });
+  }
   for (const b of buttons) b.addEventListener("click", () => {
     SUM.show = b.dataset.d; SUM.auto = null;
     if (D >= 3 && SUM.show === "cut" && !CUT.on) document.getElementById("cbCut").click();
@@ -3454,6 +3569,10 @@ function draw() {
   let mode4 = sumMode(pn.mode, source);
   const sum = mode4 !== "spheres" && (source !== "particles" || (ui.points.checked && PNT.n > 0)) ? sumBuffer(cw, ch) : null;
   pn.drawn = source;
+  if (D >= 3) {
+    const lo = [0, 1, 2].map(a => TIGHT[a][0]), hi = [0, 1, 2].map(a => TIGHT[a][1]);
+    showEdges(pn.f, SUM.edges && mode4 !== "spheres" ? boxEdges(MVP, lo, hi, eye, fw, cam.ortho, pn.w, pn.h) : null);
+  }
   if (!sum) mode4 = "spheres";
   if (ui.points.checked && PNT.n > 0 && mode4 === "spheres") {
     gl.useProgram(pPoint); gl.bindVertexArray(vaoPoint);
@@ -3509,8 +3628,11 @@ function draw() {
     gl.useProgram(pSum); gl.bindVertexArray(vaoStudio);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, sum.tex);
     gl.uniform1i(U(pSum, "uSum"), 0); gl.uniform1f(U(pSum, "uMax"), sumTop()); gl.uniform1f(U(pSum, "uDark"), dark ? 1 : 0);
-    const vm = source === "particles" ? null : volumeMeta(pn.view), vt = vm ? volumeTexture(vm) : null;
-    gl.uniform1i(U(pSum, "uSrc"), !vm ? 0 : source === "volume" ? 1 : 2);
+    const vm = volumeMeta(pn.view), vt = vm ? volumeTexture(vm) : null;
+    gl.uniform1i(U(pSum, "uSrc"), source === "particles" || !vm ? 0 : source === "volume" ? 1 : 2);
+    const levels = vt && SUM.lines ? SUM.contours || [0.15 * vm.v1, 0.6 * vm.v1] : [];
+    gl.uniform1i(U(pSum, "uNbLevels"), levels.length);
+    if (levels.length) gl.uniform4f(U(pSum, "uLevels"), ...[0, 1, 2, 3].map(i => levels[i] === undefined ? 0 : levels[i]));
     gl.uniform1i(U(pSum, "uVol"), 1);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_3D, vt || emptyVolume()); gl.activeTexture(gl.TEXTURE0);
     if (vt) {
