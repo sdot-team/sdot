@@ -57,7 +57,8 @@
 // A density positive everywhere can still be hard: an image with coarse pixels against many cells, whose jumps break the
 // linear model as soon as the cells move ( `Newton.h`, the surprise ). `AUTO` watches the first step of the plain Newton; when
 // it is surprised, the start's direction says how far the cells have to go -- `D`, the root mean square of the displacement of
-// the facets for the full step -- and stages run on a regularized density, solved loosely ( `surprise_rtol` ), each one starting
+// the facets for the full step -- and stages run on a regularized density, solved loosely ( `surprise_rtol`, or half the final
+// tolerance when that is looser: `SurpriseRule::ATOL` ), each one starting
 // the next. For an image ( constant per pixel, `p` its pixel ), the path is `R_eps B_s`: `B_s` the blur of the values on the
 // grid, `R_eps` the RAMPS ( `Image.h`, `ramp` ): each jump a linear ramp of half-width `eps` across the pixel edge, cut on the
 // fly into sub-boxes of degree 1 ( `Image.cxx` ), `R_{ p / 2 }` the P1 interpolation of the pixel centres. A blur alone keeps the
@@ -671,7 +672,7 @@ void solve( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom,
                 std::printf( "  ( smoothed density built in %.3f s, measured in %.3f s )\n", t_meas - t_smooth, now() - t_meas );
             newton.o = plain;
             newton.o.surprise = 0;
-            newton.o.tol_abs = 0;
+            newton.o.tol_abs = SurpriseRule::ATOL * plain.tol_abs;   // ( and never tighter than half the final tolerance )
             newton.o.tol_rel = std::max( plain.tol_rel, o.surprise_rtol );
             const bool ok = run_stage( 0 );
             newton.o = plain;

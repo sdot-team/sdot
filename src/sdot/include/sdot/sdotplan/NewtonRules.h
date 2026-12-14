@@ -203,9 +203,12 @@ struct MixedRule {
 /// THE SURPRISE ( `Newton.h`, `Solve.h`; the card's `gpu/Newton2D.cuh` alike ): the masses of the first accepted step against the
 /// linear model, `| a( w + t d ) - a - t b |_2 / | t b |_2`. Above the threshold ( `Tuning.surprise`, 0.5 ) with a step under `STEP`,
 /// the plain Newton stops at its start and the caller smooths the density at `WIDTH` displacements of the full step, each smoothed
-/// stage solved to `RTOL` relative, the density itself next, the surprise watched again ( `MAX_ROUNDS` at most )
+/// stage solved to `RTOL` relative OR to `ATOL` times the final ( absolute ) tolerance, whichever comes first, the density itself
+/// next, the surprise watched again ( `MAX_ROUNDS` at most ). ( `ATOL`: with `RTOL` alone, a loose final tolerance -- one dot of mass,
+/// the camera demo -- had its smoothed stage solved 1e3 times tighter than the answer; 2026-12-14, `bench/bench_motion.py`, 19200
+/// diracs: 18 -> 16, 11 -> 9, 7 -> 6 Newton steps, and no stage the worse for it at 0.25 or 1 instead of 0.5 )
 struct SurpriseRule {
-    static constexpr double STEP = 0.5, WIDTH = 0.25, RTOL = 1e-3;
+    static constexpr double STEP = 0.5, WIDTH = 0.25, RTOL = 1e-3, ATOL = 0.5;
     static constexpr int MAX_ROUNDS = 6;
     SDOT_NR_HD static bool surprised( double surprise, double threshold, double t ) { return threshold > 0 && surprise > threshold && t < STEP; }
 };
