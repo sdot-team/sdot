@@ -39,7 +39,7 @@ x = sdot.quantization( target, x0 )     # or from given positions
 - `target_mass` (optional): the share of `target` that the Diracs take, as a [partial transport](/guide/ground-metrics/partial) — `1` by default;
 - `radial_func` (optional): a radial integrand around each Dirac, as in `OtProblem` (for instance `sdot.RadialExp( eps )`).
 
-The iterations stop when the root mean square move of the Diracs is below `tol` times $\sqrt{W_2^2}$, i.e. the typical size of a cell. The default, `tol = 2e-2`, means the Diracs move by less than a fiftieth of a cell: the eye no longer sees anything. It takes about 20 iterations on the examples below; halving `tol` roughly doubles that. `max_iter` (200 by default) bounds the number of iterations.
+The iterations stop when the root mean square move of the Diracs is below `tol` times $\sqrt{W_2^2}$, i.e. the typical size of a cell. The default, `tol = 2e-2`, means the Diracs move by less than a fiftieth of a cell: the eye no longer sees anything. It takes about 20 iterations on the examples below; halving `tol` roughly doubles that. `max_iter` (200 by default) bounds the number of iterations. When precision does not matter (a picture, a live display), `max_iter = 3` is enough: from random positions, the density is rendered after two or three transports, the further ones mostly regularize the spacing (a warning then says that `tol` was not reached).
 
 Each iteration re-solves a transport, but the problem is kept between iterations: the previous weights are a very good starting point, and only a few Newton steps are needed.
 
