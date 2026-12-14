@@ -18,8 +18,12 @@ smooth one from values on the pixels, a B-spline written as an image of polynomi
 ```python
 target = sdot.Image( values )                           # values [ nx, ny ]: a constant per pixel
 target = sdot.Image( coeffs, degree = 2 )               # coeffs [ nx, ny, 9 ]: a polynomial per pixel
+target = sdot.Image( values, interpolation = "bilinear" )  # values [ nx, ny ]: bilinear per pixel, corners = mean of the pixels around
 target = sdot.SplineGrid( values, degree = 3 )          # values [ nx, ny ]: a cubic B-spline ( C2 )
 ```
+
+`interpolation = "bilinear"` keeps the grid and the cost of the constant per pixel and removes its jumps: with about one cell per
+pixel ( a camera frame quantized by as many dots ), a transport from the Voronoi diagram takes half the Newton steps.
 
 The Mona Lisa as a cubic spline of 80 × 120 values ( its darkness ), quantized by 20000 diracs:
 

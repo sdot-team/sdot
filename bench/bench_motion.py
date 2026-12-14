@@ -42,11 +42,8 @@ def image( d, degree = 0, blur = 0 ):
     if degree == 0:
         return sdot.Image( v, frame = [ 1.0, 0.75 ] )
     # ( `SplineGrid( v, degree = 1 )`, the P1 spline of the centres, half pixels at the ends: measured ~250 ms more per solve and
-    #   more steps here -- the uniform grid below is the one measured in the page )
-    e = np.pad( v, 1, mode = "edge" )
-    c = 0.25 * ( e[ :-1, :-1 ] + e[ 1:, :-1 ] + e[ :-1, 1: ] + e[ 1:, 1: ] )        # the corners, `[ nx + 1, ny + 1 ]`
-    co = np.stack( [ c[ :-1, :-1 ], c[ :-1, 1: ], c[ 1:, :-1 ], c[ 1:, 1: ] ], axis = -1 )   # ( a0, a1 ) -> 2 a0 + a1
-    return sdot.Image( np.ascontiguousarray( co ), frame = [ 1.0, 0.75 ], degree = 1 )
+    #   more steps here )
+    return sdot.Image( v, frame = [ 1.0, 0.75 ], interpolation = "bilinear" )
 
 
 def solve( positions, d, n, tuning = None, verbose = False, degree = 0, blur = 0, levels = 0, ratio = 4, d_old = None, motion = 0,

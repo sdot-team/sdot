@@ -10,6 +10,22 @@ from .Distribution import Distribution
 from .Distribution import batch_item
 
 
+def _bilinear_coeffs( values ):
+    """the Bernstein coefficients of degree 1 ( `[ pixels..., 2^d ]` ) of the multilinear density whose value at each corner of the
+    grid is the mean of the `2^d` pixels around it ( the image extended by its edge values )"""
+    from loom.tensor.host import to_host
+    v = numpy.asarray( to_host( getattr( values, "raw", values ) ), dtype = float )
+    d = v.ndim
+    e = numpy.pad( v, 1, mode = "edge" )
+    corners = numpy.zeros( tuple( n + 1 for n in v.shape ) )
+    for k in range( 2 ** d ):                            # ( the corner `c` is the mean of the pixels `c - 1` and `c` along each axis )
+        corners += e[ tuple( slice( 1, None ) if k >> ( d - 1 - a ) & 1 else slice( None, -1 ) for a in range( d ) ) ]
+    corners /= 2 ** d
+    # coefficient `( a_0, ..., a_{d-1} )`, C order, the first axis the slowest: the corner `pixel + a`
+    co = [ corners[ tuple( slice( 1, None ) if k >> ( d - 1 - a ) & 1 else slice( None, -1 ) for a in range( d ) ) ] for k in range( 2 ** d ) ]
+    return numpy.ascontiguousarray( numpy.stack( co, axis = -1 ) )
+
+
 def _contiguous( values ):
     """`values` in C order, copied if they are not ( `a.T`, a slice... ): the continuation of the solver rebuilds blurred images
     of the SAME C++ type on buffers of its own, contiguous ones"""
@@ -100,10 +116,20 @@ class Image( Distribution ):
             return 0
         return _degree_of( int( self.nb_coeffs.value ), int( self.nb_dims.value ) )
 
-    def __init__( self, values = None, frame = None, pixel_frame = None, target_mass = 1.0, degree = 0, **kwargs ) -> None:
+    def __init__( self, values = None, frame = None, pixel_frame = None, target_mass = 1.0, degree = 0, interpolation = None, **kwargs ) -> None:
         """`frame`: the edges of the WHOLE image ( `[ d, d ]`, or `[ d ]` lengths ). `pixel_frame`: those of ONE pixel ( the
         field `frame` ). Neither: the longest side of the image is 1. The copies ( `shape` given ) pass `pixel_frame` as is.
-        `degree > 0`: `values` holds the Bernstein coefficients, `[ pixels..., ( degree + 1 )^d ]` ( see the class )."""
+        `degree > 0`: `values` holds the Bernstein coefficients, `[ pixels..., ( degree + 1 )^d ]` ( see the class ).
+        `interpolation = "bilinear"` ( `values` one per pixel ): the continuous density that is multilinear on each pixel, its value
+        at a corner the mean of the `2^d` pixels around it ( `degree = 1` ). Same grid, same cost per diagram as the constant per
+        pixel; without the jumps at the pixel edges, a transport with about one cell per pixel takes half the Newton steps
+        ( `bench/bench_motion.py`, 2026-12-14 ), and the mass of a pixel is a light blur of its value."""
+        if interpolation is not None:
+            if interpolation != "bilinear":
+                raise ValueError( f"Image: `interpolation` is \"bilinear\" or None ( got { interpolation !r} )" )
+            if degree or "coeffs" in kwargs or values is None:
+                raise ValueError( "Image: `interpolation = \"bilinear\"` takes `values`, one per pixel, and no `degree`" )
+            values, degree = _bilinear_coeffs( values ), 1
         if degree:
             if "coeffs" in kwargs:
                 raise ValueError( "Image: `values` or `coeffs`, not both" )

@@ -221,7 +221,7 @@ the polytope itself
 ## `Image`
 
 ```python
-Image(values=None, frame=None, pixel_frame=None, target_mass=1.0, degree=0, **kwargs)
+Image(values=None, frame=None, pixel_frame=None, target_mass=1.0, degree=0, interpolation=None, **kwargs)
 ```
 
 Piecewise function on a grid: a constant per pixel ( `degree = 0` ), or a polynomial of degree `degree` along each axis.

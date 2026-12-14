@@ -25,6 +25,7 @@ The target also gives the **domain** of the transport: the cells of the power di
 | `ConvexHull( points )` | uniform on the convex hull of `points` ( `[ n, d ]` ): see [Convex Polytopes](./polytope) |
 | `Polytope( directions, offsets )` | uniform on the convex polytope `directions . x <= offsets` |
 | `Image( values, frame = None, pixel_frame = None, origin = None )` | piecewise constant on a grid of pixels |
+| `Image( values, interpolation = "bilinear" )` | bilinear per pixel, continuous: see [Images and Splines](./image) |
 | `Image( coeffs, degree = p )` | a polynomial per pixel: see [Images and Splines](./image) |
 | `SplineGrid( values, degree = 3 )` | a B-spline on a grid of pixels: see [Images and Splines](./image) |
 | `SumOfGaussians( positions, sigmas, weights = None )` | a mixture of isotropic gaussians: see [Sums of Gaussians](./gaussians) |

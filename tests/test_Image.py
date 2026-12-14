@@ -194,3 +194,50 @@ if test( "values_in_any_memory_order" ):
         pb = OtProblem( SumOfDiracs( pos ), Image( values, frame = [ 1, 0.75 ] ) )
         return numpy.asarray( pb.solve( Iterative( continuation = "always" ) ).weights )
     assert numpy.allclose( weights( numpy.asfortranarray( g ) ), weights( g ) )
+
+
+if test( "bilinear_interpolation" ):
+    # `Image( values, interpolation = "bilinear" )`: degree 1, the value at a corner the mean of the pixels around it
+    import numpy
+    from sdot.distributions.Image import Image, _bilinear_coeffs
+    # 1D: corners [ 1, 2, 3 ] ( edge extended ), so each pixel holds its two corners, and the mass is the mean of each pair
+    c = _bilinear_coeffs( numpy.array( [ 1.0, 3.0 ] ) )
+    assert numpy.allclose( c, [ [ 1, 2 ], [ 2, 3 ] ] )
+    di = Image( [ 1.0, 3.0 ], interpolation = "bilinear", pixel_frame = [ [ 1.0 ] ] )
+    assert abs( float( di.mass ) - 4 ) < 1e-12
+    # 2D: a constant stays a constant; coefficient ( a0, a1 ) is the corner ( i + a0, j + a1 )
+    assert numpy.allclose( _bilinear_coeffs( numpy.full( ( 3, 4 ), 2.5 ) ), 2.5 )
+    v = numpy.random.default_rng( 0 ).random( ( 3, 4 ) )
+    c = _bilinear_coeffs( v )
+    assert c.shape == ( 3, 4, 4 )
+    assert abs( c[ 1, 2, 3 ] - v[ 1:3, 2:4 ].mean() ) < 1e-15                         # corner ( 2, 3 ): pixels 1..2 x 2..3
+    assert abs( c[ 1, 2, 0 ] - v[ 0:2, 1:3 ].mean() ) < 1e-15                         # corner ( 1, 2 )
+    assert abs( c[ 1, 2, 2 ] - v[ 1:3, 1:3 ].mean() ) < 1e-15                         # ( a0, a1 ) = ( 1, 0 ): corner ( 2, 2 )
+    di = Image( v, interpolation = "bilinear", frame = [ 1.0, 0.75 ] )
+    assert abs( float( di.mass ) - c.mean( -1 ).sum() / 16 ) < 1e-12                 # pixels of 1 / 4 x 0.75 / 3
+    for bad in ( dict( interpolation = "cubic" ), dict( interpolation = "bilinear", degree = 1 ) ):
+        try:
+            Image( v, **bad )
+        except ValueError:
+            pass
+        else:
+            raise AssertionError( bad )
+
+
+if test( "bilinear_interpolation_solves" ):
+    # a transport with about one cell per pixel converges on the bilinear image, to masses equal to the targets
+    import numpy
+    from loom.testing import need
+    from sdot.distributions.Image import Image
+    from sdot.distributions.SumOfDiracs import SumOfDiracs
+    from sdot.OtProblem import Iterative, OtProblem, Tuning
+    need( "cpu" )
+    rng = numpy.random.default_rng( 1 )
+    x, y = numpy.meshgrid( numpy.linspace( 0, 1, 24 ), numpy.linspace( 0, 1, 24 ), indexing = "ij" )
+    v = 0.05 + ( ( x - 0.4 ) ** 2 + ( y - 0.6 ) ** 2 < 0.1 )
+    n = 500
+    plan = OtProblem( SumOfDiracs( rng.random( ( n, 2 ) ) ), Image( v, interpolation = "bilinear" ) ).solve(
+        Iterative( tol = 1e-3 / n, continuation = "never", tuning = Tuning( residual = "lin" ) ) )
+    assert plan.stats[ "status" ] == "converged", plan.stats[ "status" ]
+    m = numpy.asarray( getattr( plan.cell_masses, "value", plan.cell_masses ) )
+    assert numpy.abs( m * n - 1 ).max() < 1e-2
