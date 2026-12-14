@@ -1439,7 +1439,7 @@ _HTML = r"""<!DOCTYPE html>
 </head>
 <body data-theme="light">
 <div id="view">
-  <div id="viewNames" style="position: absolute; top: 46px; left: 0; right: 0; display: flex; pointer-events: none; z-index: 1"></div>
+  <div id="viewNames" style="position: absolute; bottom: 14px; left: 0; right: 0; display: flex; pointer-events: none; z-index: 1"></div>
   <canvas id="c"></canvas>
   <img id="renderImg" alt="">
 </div>
