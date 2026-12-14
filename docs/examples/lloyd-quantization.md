@@ -34,6 +34,7 @@ x = sdot.quantization( target, x0 )     # or from given positions
 
 - `target`: any distribution (`ConvexHull`, `SumOfGaussians`, `Image`, ...);
 - the starting point: either a number of Diracs, drawn uniformly at random in the support of `target` (`seed` makes the draw reproducible), or the positions themselves, `[ n, d ]`, in any framework (NumPy, JAX, PyTorch, CuPy) — the result comes back in the same one;
+- `start` (optional, for a number of Diracs): `"random"` (the default), `"lebesgue"` or a function `( target, n, seed ) -> [ n, d ]`. `"lebesgue"` first spreads the Diracs over the support, with 3 Lloyd steps on the uniform density: random points have pairs that get closer as their number grows, these have none. It pays for large numbers on contrasted targets: with 40 000 Diracs on flat areas with sharp edges, the first transport took 26 Newton steps instead of 132; with a few thousand Diracs it changes nothing;
 - `masses` (optional): the mass of each Dirac, kept during the iterations — equal by default;
 - `periodicity` (optional): Lloyd on a quotient space, a torus, a Klein bottle... (see [Periodicity](/guide/ground-metrics/periodicity)). The returned positions stay next to where they started, possibly outside the support;
 - `target_mass` (optional): the share of `target` that the Diracs take, as a [partial transport](/guide/ground-metrics/partial) — `1` by default;

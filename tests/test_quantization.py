@@ -84,3 +84,33 @@ if test( "the_settings_of_the_transport_go_through" ):
     assert abs( float( numpy.asarray( last[ "plan" ].cell_masses ).sum() ) - 0.5 ) < 1e-4
     # a radial integrand
     assert numpy.asarray( quantization( box, 30, seed = 2, radial_func = RadialExp( 1e-3 ) ) ).shape == ( 30, 2 )
+
+
+if test( "the_start_of_a_number_of_diracs_is_a_strategy" ):
+    import numpy
+    from scipy.spatial import cKDTree
+    from sdot import ConvexHull, Image, quantization
+    tri = ConvexHull( [ [ 0, 0 ], [ 1, 0 ], [ 0, 1 ] ] )
+    x, y = numpy.mgrid[ 0:32, 0:32 ] / 32
+    for target in ( tri, Image( 0.05 + numpy.exp( -( ( x - 0.3 )**2 + ( y - 0.3 )**2 ) / 0.02 ) ) ):
+        seen = []
+        keep = lambda it, pos, plan: seen.append( numpy.asarray( pos ) )
+        out = quantization( target, 400, start = "lebesgue", seed = 0, max_iter = 1, tol = 1e3, callback = keep )
+        assert out.shape == ( 400, 2 ) and seen[ 0 ].shape == ( 400, 2 )
+        # no close pairs, contrary to random points
+        assert cKDTree( seen[ 0 ] ).query( seen[ 0 ], 2 )[ 0 ][ :, 1 ].min() > 0.3 * cKDTree( seen[ 0 ] ).query( seen[ 0 ], 2 )[ 0 ][ :, 1 ].mean()
+    assert numpy.all( seen[ 0 ] >= 0 )
+
+    # a function of one's own
+    mine = numpy.random.default_rng( 5 ).uniform( 0, 1, ( 30, 2 ) )
+    seen = []
+    quantization( target, 30, start = lambda t, n, seed: mine, max_iter = 1, tol = 1e3, callback = lambda it, pos, plan: seen.append( numpy.asarray( pos ) ) )
+    assert numpy.array_equal( seen[ 0 ], mine )
+
+    for bad in ( dict( positions = 10, start = "grid" ), dict( positions = mine, start = "lebesgue" ) ):
+        try:
+            quantization( target, **bad )
+        except ValueError:
+            pass
+        else:
+            assert False, bad
