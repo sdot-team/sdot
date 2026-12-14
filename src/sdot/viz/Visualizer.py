@@ -1421,22 +1421,26 @@ _HTML = r"""<!DOCTYPE html>
                    backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); border: 1px solid var(--line); }
   #frames { position: fixed; inset: 0; z-index: 3; pointer-events: none; font-size: 12px; }
   .frame { position: absolute; box-sizing: border-box; display: flex; flex-direction: column; min-width: 90px; min-height: 30px; }
-  .frame.image, .frame.curve { pointer-events: auto; background: var(--bg); border: 1px solid var(--line); overflow: hidden; }
-  .frame.floating { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; box-shadow: var(--shadow); }
-  .frame.floating.image, .frame.floating.curve { resize: both; background: var(--chart); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
-  .frame.floating.scene { resize: both; pointer-events: none; }
-  .frame.floating.scene::-webkit-resizer { pointer-events: auto; }
-  .ft { display: flex; align-items: center; gap: 2px; flex: none; height: 24px; padding: 0 6px; cursor: grab; user-select: none; touch-action: none; pointer-events: auto; }
-  .frame.scene .ft { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); background: var(--pane); border: 1px solid var(--line); border-radius: 8px; white-space: nowrap; max-width: calc(100% - 4px); box-sizing: border-box; }
+  .frame { border: 1px solid var(--line); overflow: hidden; }
+  .frame.image, .frame.curve { pointer-events: auto; background: var(--bg); }
+  .frame.floating { border-radius: 6px; box-shadow: var(--shadow); }
+  .frame.floating.image, .frame.floating.curve { background: var(--chart); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
+  .frame.bare { border: none; }                        /* ( a lone scene fills the page: nothing around it ) */
+  .frame.bare .ft { display: none; }
+  .ft { display: flex; align-items: center; gap: 2px; flex: none; height: 24px; padding: 0 4px; cursor: grab; user-select: none; touch-action: none;
+        pointer-events: auto; background: var(--bg); border-bottom: 1px solid var(--line); white-space: nowrap; }
+  .ft .grip { flex: none; color: var(--muted); padding: 0 2px; }
+  .ft .sp { flex: 1 1 8px; min-width: 8px; align-self: stretch; }
   .ft select { border: none; background: transparent; color: var(--text); font: inherit; font-weight: 600; max-width: 160px; min-width: 0; flex: 0 1 auto; text-overflow: ellipsis; }
   .ft button { flex: none; height: 20px; min-width: 20px; border: none; border-radius: 4px; background: transparent; color: var(--muted); font-size: 11px; cursor: pointer; }
   .ft button:hover { background: var(--sel); color: var(--text); }
+  .grow { position: absolute; right: 0; bottom: 0; width: 16px; height: 16px; z-index: 5; cursor: nwse-resize; pointer-events: auto; touch-action: none;
+          background: linear-gradient(135deg, transparent 50%, var(--muted) 50%, var(--muted) 58%, transparent 58%, transparent 72%, var(--muted) 72%, var(--muted) 80%, transparent 80%); }
   .fb { flex: 1 1 auto; min-height: 0; position: relative; }
   .frame.image img { width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; display: block; }
   .fb .chart { position: absolute !important; left: 0 !important; top: 0 !important; width: 100% !important; height: 100% !important;
                display: flex; flex-direction: column; resize: none; border: none; min-width: 0; font-size: 11px; }
   .fb .chart .ttl .nm, .fb .chart .ttl button:not(.log) { display: none; }
-  #frames.solo .ft { display: none; }
   .gutter { position: absolute; z-index: 2; pointer-events: auto; }
   .gutter.row { cursor: col-resize; }
   .gutter.col { cursor: row-resize; }
@@ -5155,13 +5159,18 @@ var FR = (() => {
       f.el = document.createElement("div"); f.bar = document.createElement("div"); f.body = document.createElement("div");
       f.bar.className = "ft"; f.body.className = "fb"; f.el.append(f.bar, f.body);
       f.bar.addEventListener("pointerdown", e => drag(f, e));
-      f.el.addEventListener("pointerup", () => { const p = floats.find(q => q.id === f.id);        // ( resized by its corner )
-        if (p && (Math.abs(f.el.offsetWidth - p.w) > 1 || Math.abs(f.el.offsetHeight - p.h) > 1)) { p.w = f.el.offsetWidth; p.h = f.el.offsetHeight; apply(); } });
+      const grow = document.createElement("div");
+      grow.className = "grow"; grow.title = "resize"; f.el.appendChild(grow);
+      grow.addEventListener("pointerdown", e => resizeFloat(f, e));
+      f.el.addEventListener("pointerdown", () => raise(f.id), true);
       layer.appendChild(f.el);
     }
     const kind = kindOf(f.content), all = contents(), floating = floats.some(p => p.id === f.id);
-    f.el.className = "frame " + kind + (floating ? " floating" : "");
-    const parts = [options(all.includes(f.content) ? all : all.concat(f.content), (all.includes(f.content) ? all : all.concat(f.content)).map(label),
+    f.el.className = "frame " + kind + (floating ? " floating" : "") + (bare(f) ? " bare" : "");
+    f.el.querySelector(":scope > .grow").style.display = floating ? "" : "none";
+    const grip = document.createElement("span"), space = document.createElement("span");
+    grip.className = "grip"; grip.textContent = "⠿"; grip.title = "move"; space.className = "sp";
+    const parts = [grip, options(all.includes(f.content) ? all : all.concat(f.content), (all.includes(f.content) ? all : all.concat(f.content)).map(label),
                            f.content, v => { choose(f, v); apply(); })];
     if (kind === "scene") {
       const modes = D >= 3 ? ["spheres", "cut", "through"] : ["spheres", "cut"];
@@ -5171,13 +5180,15 @@ var FR = (() => {
         if (D >= 3 && v === "cut" && !CUT.on) document.getElementById("cbCut").click();
         apply();
       }));
+      parts.push(space);
       if (D >= 3) parts.push(button(f.cam ? "own camera" : "⛓", f.cam ? "its own camera ( click: the common one )" : "the common camera ( click: its own )", () => {
         useCam(null); f.cam = f.cam ? null : camCopy(cam); apply();
       }));
       parts.push(button("◫", "another frame beside, on the same content", () => { const g = make(f.content, { mode: f.mode }); if (floating) floats.push({ id: g.id, x: 40, y: 80, w: 320, h: 260 }); else dock(g.id, f.id, "right"); apply(); }));
     }
+    if (kind !== "scene") parts.push(space);
     parts.push(button(floating ? "▣" : "⧉", floating ? "back among the tiles" : "float", () => {
-      if (floating) { const t = firstLeaf(tree); if (t !== null) dock(f.id, t, "right"); }
+      if (floating) { const t = firstLeaf(tree); if (t !== null) dock(f.id, t, "right"); else { detach(f.id); tree = { frame: f.id }; } }
       else { const r = rects.find(q => q.f === f); detach(f.id); floats.push({ id: f.id, x: r.x + 24, y: r.y + 48, w: Math.min(r.w, 420), h: Math.min(r.h, 320) }); }
       apply();
     }));
@@ -5194,15 +5205,48 @@ var FR = (() => {
       if (ch && ch.div.parentNode !== f.body) { f.body.replaceChildren(ch.div); ch.div.style.display = "flex"; }
     } else f.body.replaceChildren();
   }
+  const BAR = 24;
+  const bare = f => !VIEWS.length && !!tree && tree.frame === f.id && kindOf(f.content) === "scene";
+  function raise(id) {                                   // the floating frame one touches goes on top
+    const i = floats.findIndex(p => p.id === id);
+    if (i < 0 || i === floats.length - 1) return;
+    floats.push(floats.splice(i, 1)[0]);
+    place(); draw(); save();
+  }
+  function resizeFloat(f, e) {
+    const p = floats.find(q => q.id === f.id), sx = e.clientX, sy = e.clientY, w0 = p.w, h0 = p.h;
+    const move = m => { p.w = Math.max(140, w0 + m.clientX - sx); p.h = Math.max(80, h0 + m.clientY - sy); moving(); place(); draw(); };
+    const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); save(); };
+    window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
+    e.preventDefault(); e.stopPropagation();
+  }
+  // the canvas is UNDER all the frames: what is below a floating 3D frame is cut out where that one stands
+  function punch() {
+    rects.forEach((r, i) => {
+      let seen = [[0, 0, r.w, r.h]], cut = false;
+      for (let j = i + 1; j < rects.length; j++) {
+        const h = rects[j];
+        if (!h.floating || kindOf(h.f.content) !== "scene") continue;
+        const x0 = h.x - r.x, y0 = h.y - r.y, x1 = x0 + h.w, y1 = y0 + h.h;
+        seen = seen.flatMap(([a, b, c, d]) => {
+          if (x1 <= a || x0 >= c || y1 <= b || y0 >= d) return [[a, b, c, d]];
+          cut = true;
+          return [[a, b, c, Math.max(b, y0)], [a, Math.min(d, y1), c, d],
+                  [a, Math.max(b, y0), Math.max(a, x0), Math.min(d, y1)], [Math.min(c, x1), Math.max(b, y0), c, Math.min(d, y1)]]
+            .filter(([p, q, u, v]) => u > p && v > q);
+        });
+      }
+      r.f.el.style.clipPath = !cut ? "" : seen.length ? 'path("' + seen.map(([a, b, c, d]) => `M${a} ${b}H${c}V${d}H${a}Z`).join("") + '")' : "inset(50%)";
+    });
+  }
   const firstLeaf = n => !n ? null : n.frame !== undefined ? n.frame : firstLeaf(n.kids[0]);
 
   // ---- the places
   function place() {
     const W = layer.clientWidth, H = layer.clientHeight;
     rects = [];
-    // ( the bars of the page are at the top: tiles that cover the canvas start under them )
-    const covers = n => !n ? false : n.frame !== undefined ? kindOf(frames.get(n.frame).content) !== "scene" : n.dir === "row" ? n.kids.some(covers) : covers(n.kids[0]);
-    const top = covers(tree) ? 44 : 0, gutters = [];
+    // ( the bars of the page are at the top: the tiles, with their titles, start under them )
+    const top = !tree || (tree.frame !== undefined && bare(frames.get(tree.frame))) ? 0 : 44, gutters = [];
     const walk = (n, x, y, w, h) => {
       if (n.frame !== undefined) { rects.push({ f: frames.get(n.frame), x, y, w, h, floating: false }); return; }
       let at = 0;
@@ -5219,7 +5263,8 @@ var FR = (() => {
       const x = Math.max(0, Math.min(p.x, W - 60)), y = Math.max(0, Math.min(p.y, H - 30));
       rects.push({ f: frames.get(p.id), x, y, w: p.w, h: p.h, floating: true });
     }
-    for (const r of rects) Object.assign(r.f.el.style, { left: r.x + "px", top: r.y + "px", width: r.w + "px", height: r.h + "px", zIndex: r.floating ? 3 : 1 });
+    rects.forEach((r, i) => Object.assign(r.f.el.style, { left: r.x + "px", top: r.y + "px", width: r.w + "px", height: r.h + "px", zIndex: r.floating ? 3 + i : 1 }));
+    punch();
     layer.querySelectorAll(".gutter").forEach(g => g.remove());
     for (const g of gutters) {
       const d = document.createElement("div");
@@ -5238,7 +5283,6 @@ var FR = (() => {
       layer.appendChild(d);
     }
     const scenes = rects.filter(r => kindOf(r.f.content) === "scene");
-    layer.classList.toggle("solo", frames.size === 1 && !VIEWS.length);
     if (PANE && !scenes.some(r => r.f.id === PANE.id)) PANE = null;
     if (!PANE && scenes.length) usePane(pane(scenes[0]));
     else if (PANE) PANE = pane(scenes.find(r => r.f.id === PANE.id));
@@ -5280,8 +5324,9 @@ var FR = (() => {
   }
 
   // ---- what the drawing and the gestures ask
-  const pane = r => r && ({ id: r.f.id, x: r.x, y: r.y, w: r.w, h: r.h, mode: r.f.mode, cam: r.f.cam, f: r.f,
-                            view: VIEWS.length ? VIEWS.indexOf(nameOf(r.f.content)) + 1 : 0 });
+  const inside = r => bare(r.f) ? [r.x, r.y, r.w, r.h] : [r.x + 1, r.y + 1 + BAR, Math.max(r.w - 2, 1), Math.max(r.h - 2 - BAR, 1)];
+  const pane = r => r && ((([x, y, w, h]) => ({ id: r.f.id, x, y, w, h, mode: r.f.mode, cam: r.f.cam, f: r.f,
+                            view: VIEWS.length ? VIEWS.indexOf(nameOf(r.f.content)) + 1 : 0 }))(inside(r)));
   const scenes = () => rects.filter(r => kindOf(r.f.content) === "scene").map(pane);
   const paneAt = (x, y) => { const all = scenes(); for (let i = all.length - 1; i >= 0; i--) { const p = all[i];
     if (x >= p.x && x < p.x + p.w && y >= p.y && y < p.y + p.h) return p; } return null; };
