@@ -262,7 +262,7 @@ class StoreWriter:
                   playable = [ bool( p ) for p in ( viz.playable if isinstance( viz.playable, ( tuple, list ) ) else [ viz.playable ] * len( viz.frame_axes ) ) ],
                   bounds = None if self.bounds is None else [ [ float( a ), float( b ) ] for a, b in zip( *self.bounds ) ],
                   colors = [ list( c ) for c in viz._colors ], colors_dark = [ list( c ) for c in viz._colors_dark ],
-                  layers = viz._layers, windows = viz._windows, field = viz.field, compact = viz.compact, curves = viz._curves, base = self.base,
+                  layers = viz._layers, windows = viz._windows, volumes = viz._volumes, field = viz.field, compact = viz.compact, curves = viz._curves, base = self.base,
                   options = dict( fps = viz.fps, background = viz.background, depth_colors = viz.depth_colors, morph = viz.morph,
                                   loop = viz.loop, autoplay = viz.autoplay, face_opacity = viz.face_opacity, flat_points = viz.flat_points, cut = viz.cut, views = viz.views, density = viz.density, layout = viz.layout,
                                   bg = [ None if c is None else list( _rgb( c ) ) for c in bg ] ),

@@ -318,6 +318,7 @@ class Visualizer:
         self._curves                               = []           # see `add_curve`
         self.cut                                   = None         # see `set_cut`
         self._windows                              = { }          # see `add_image( window = )`: name -> [ [ frame, src ] ]
+        self._volumes                              = { }          # see `add_volume`: view ( "0": all ) -> [ [ frame, meta ] ]
         self.density                               = None         # see `set_density`
 
         # the next free index of the scale. Reset to zero at each FRAME (see `new_frame`):
@@ -684,7 +685,7 @@ class Visualizer:
         self.cut = dict( corner = corner, octant = str( octant ) )
         return self
 
-    def set_density( self, show = "cut", field = None, power = 1.0, vmax = None, outline = False ):
+    def set_density( self, show = "cut", field = None, power = 1.0, vmax = None, outline = False, source = None ):
         """What the page shows of points WITH A RADIUS seen as particles of density `rho ( 1 - r^2 / R^2 )^power` inside
         each one -- the SUM of them, computed exactly, pixel by pixel ( no grid ).
 
@@ -692,10 +693,16 @@ class Visualizer:
         integral along each line of sight, as a radiograph ( 3D; `power = 1` only ); `"spheres"`, the balls ( the other
         two stay one click away in the Display panel ). `field`: the field of `add_points( fields = )` that is `rho`
         ( None: 1 ). `vmax`: the value of the top of the colour scale ( None: the largest seen at first ). `outline`: the
-        circle of each particle drawn over the sum ( a box of the Display panel )."""
+        circle of each particle drawn over the sum ( a box of the Display panel ). `source`: what the frames show at the start
+        when there is a volume ( see `add_volume` ), `"particles"`, `"volume"` or `"difference"` ( particles minus volume ),
+        for all views or as `{ view: ... }`."""
         if show not in ( "cut", "through", "spheres" ):
             raise ValueError( 'set_density: show is "cut", "through" or "spheres"' )
-        self.density = dict( show = show, field = field, power = float( power ), vmax = None if vmax is None else float( vmax ), outline = bool( outline ) )
+        self.density = dict( show = show, field = field, power = float( power ), vmax = None if vmax is None else float( vmax ), outline = bool( outline ),
+                             source = source )
+        for one in ( source.values() if isinstance( source, dict ) else [ source ] ):
+            if one not in ( None, "particles", "volume", "difference" ):
+                raise ValueError( 'set_density: source is "particles", "volume" or "difference"' )
         return self
 
     def add_points( self, positions, radius = 0.0, color = None, opacity = 1.0, frames = True, matrices = None, shared = False,
@@ -850,6 +857,50 @@ class Visualizer:
         if self._writer is not None:
             self._base_dirty = True                            # ( an image is in the base: drawn in every frame )
         return self
+
+    def add_volume( self, values, lo = None, hi = None, view = None ):
+        """A FIELD ON A GRID in the scene -- `values [ nx, ny, nz ]` ( `[ nx, ny ]` in 2D ), voxel `( i, j, k )` the i-th
+        along x... over the box from `lo` to `hi` ( default: -1, 1 ) --, in the unit of the densities of `set_density`:
+        the object a cloud of particles is compared with. It is shown like their sum, on the faces of the cut or integrated
+        along the lines of sight, with the same colour scale; in the title of a frame: the particles, the volume, or their
+        difference. `view`: in that view only. One per frame at most: a frame shows its own, else the last one before.
+        Stored on 8 bits."""
+        v = np.asarray( values, dtype = np.float64 )
+        if v.ndim not in ( 2, 3 ):
+            raise ValueError( "add_volume: values [ nx, ny, nz ] ( [ nx, ny ] in 2D )" )
+        d = v.ndim
+        self._note_dims( d )
+        lo = np.full( d, -1.0 ) if lo is None else np.broadcast_to( np.asarray( lo, dtype = np.float64 ), ( d, ) )
+        hi = np.full( d,  1.0 ) if hi is None else np.broadcast_to( np.asarray( hi, dtype = np.float64 ), ( d, ) )
+        v0 = min( float( v.min() ), 0.0 )
+        v1 = max( float( v.max() ), v0 + 1e-30 )
+        data = np.round( 255 * ( v - v0 ) / ( v1 - v0 ) ).astype( np.uint8 ).T.tobytes()     # ( x the fastest )
+        # ( the largest integral along an axis: the top of the colour scale of the sums through )
+        through = max( float( np.abs( v.sum( axis = a ) ).max() ) * float( hi[ a ] - lo[ a ] ) / v.shape[ a ] for a in range( d ) )
+        self._bb_pts.append( np.array( [ lo, hi ], dtype = np.float32 ) )
+
+        key = "0" if view is None else str( self._layer_view( view ) )
+        frame = self.nb_frames - 1
+        entries = self._volumes.setdefault( key, [ ] )
+        if self._writer is not None:                           # ( a file of the store, named by the manifest )
+            rel = f"volumes/{ key }-{ frame:06d}.bin"
+            path = self._writer.path / rel
+            path.parent.mkdir( parents = True, exist_ok = True )
+            path.write_bytes( data )
+            src = rel
+        else:
+            src = "data:application/octet-stream;base64," + base64.b64encode( data ).decode( "ascii" )
+        if entries and entries[ -1 ][ 0 ] == frame:
+            entries.pop()
+        entries.append( [ frame, dict( src = src, shape = list( v.shape ) + [ 1 ] * ( 3 - d ), lo = [ float( x ) for x in lo ] + [ -1.0 ] * ( 3 - d ),
+                                       hi = [ float( x ) for x in hi ] + [ 1.0 ] * ( 3 - d ), v0 = v0, v1 = v1, through = through ) ] )
+        return self
+
+    def _layer_view( self, view ):
+        """the index ( from 1 ) of the view `view`"""
+        if view not in self.views:
+            raise ValueError( f"Visualizer: unknown view { view !r} ( views: { self.views } )" )
+        return self.views.index( view ) + 1
 
     def _add_window( self, name, values, vmin, vmax, cmap ):
         v = np.asarray( values, dtype = np.float64 )
@@ -1181,6 +1232,7 @@ class Visualizer:
             "__CUT__"     : json.dumps( self.cut ),
             "__VIEWS__"   : json.dumps( self.views ),
             "__WINDOWS__" : json.dumps( self._windows ),
+            "__VOLUMES__" : json.dumps( self._volumes ),
             "__DENSITY__" : json.dumps( self.density ),
             "__LAYOUT__"  : json.dumps( self.layout ),
             "__FR_VAL__"  : _b64( np.array( [ f[ "values" ] for f in self._frames ], np.float32 ) ),
@@ -1739,7 +1791,7 @@ var PANE = null;                                       // the scene frame the ge
 const SUM = (() => {
   const conf = __DENSITY__ || { show: "spheres", field: null, power: 1, vmax: null };
   const url = new URLSearchParams(location.search).get("sum");
-  return { show: url || conf.show, field: conf.field, power: conf.power, vmax: conf.vmax, outline: !!conf.outline, k: 0, auto: null };
+  return { show: url || conf.show, field: conf.field, power: conf.power, vmax: conf.vmax, outline: !!conf.outline, source: conf.source || null, k: 0, auto: null };
 })();
 // FIELDS ( `add_points( fields = )` ): values per point, NaN where a point does not have the field
 const FIELD0 = __FIELD0__;            // the field shown at the start ( null: none )
@@ -1941,6 +1993,7 @@ function polygon2D(A, b) {
 let TRI = { pos: null, nrm: null, col: null, ao: null, n: 0 };
 let LIN = { a: null, b: null, col: null, n: 0 };
 let PNT = { pos: null, col: null, rad: null, mat: null, n: 0 };
+var PNT_VIEW_SET = new Set();                          // the views that have points ( 0: in all )
 
 // The pool is projected ONCE per choice of viewed dimensions, not at each frame: it is the
 // only array that carries the whole scene, whereas the rest of a rebuild only costs the
@@ -2059,6 +2112,8 @@ function buildScene() {
   LIN.n = e;
 
   // 5. points
+  PNT_VIEW_SET = new Set();
+  for (const l of PNT_L) PNT_VIEW_SET.add(layerView(l));
   const nPnt = (v1 - v0) + SHARED.pnt;
   PNT = { pos: new Float32Array(nPnt * 3), col: new Float32Array(nPnt * 4),
           rad: new Float32Array(nPnt), mat: new Float32Array(nPnt * 4), view: new Float32Array(nPnt), amp: new Float32Array(nPnt).fill(1), n: nPnt };
@@ -2911,7 +2966,38 @@ const pSum = prog(`#version 300 es
 void main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }`,
 `#version 300 es
 precision highp float;
-out vec4 oCol; uniform sampler2D uSum; uniform float uMax; uniform float uThrough; uniform float uDark;` + RAY + FACE + `
+precision highp sampler3D;
+out vec4 oCol; uniform sampler2D uSum; uniform float uMax; uniform float uThrough; uniform float uDark;
+uniform sampler3D uVol; uniform int uSrc; uniform vec3 uVLo; uniform vec3 uVHi; uniform vec2 uVRange;` + RAY + FACE + `
+// the volume at a point of the WORLD ( 0 outside its box )
+float volumeAt(vec3 w) {
+  vec3 t = (w - uVLo) / (uVHi - uVLo);
+  if (any(lessThan(t, vec3(0.0))) || any(greaterThan(t, vec3(1.0)))) return 0.0;
+  return mix(uVRange.x, uVRange.y, textureLod(uVol, t, 0.0).r);
+}
+// its integral on [ a, b ] of the ray ( midpoints )
+float along(vec3 o, vec3 d, float a, float b, float h) {
+  if (!(b > a)) return 0.0;
+  int n = int(clamp(ceil((b - a) / h), 1.0, 512.0));
+  float s = 0.0, step_ = (b - a) / float(n);
+  for (int i = 0; i < n; i++) s += volumeAt(o + (a + (float(i) + 0.5) * step_) * d);
+  return s * step_;
+}
+// what the volume shows on this pixel: its value on the face, or its integral along the line of sight
+float volumeSeen(vec3 o, vec3 d) {
+  mat3 Rt = transpose(mat3(uMV));                      // ( view -> world: a rigid motion )
+  vec3 ow = Rt * (o - uMV[3].xyz), dw = Rt * d;
+  if (uThrough < 0.5) { float t; if (!facePoint(o, d, t)) return 0.0; return volumeAt(ow + t * dw); }
+  vec3 i0 = (uVLo - ow) / dw, i1 = (uVHi - ow) / dw, mn = min(i0, i1), mx = max(i0, i1);
+  float a = max(max(mn.x, mn.y), mn.z), b = min(min(mx.x, mx.y), mx.z);
+  if (uP[2][3] != 0.0) a = max(a, 0.0);
+  if (!(b > a)) return 0.0;
+  vec3 size = (uVHi - uVLo) / vec3(textureSize(uVol, 0));
+  float h = min(min(size.x, size.y), size.z), lo, hi; int by;
+  corner(o, d, lo, hi, by);                            // ( the part of the ray in the removed corner is not there )
+  if (lo < hi) return along(ow, dw, a, min(b, lo), h) + along(ow, dw, max(a, hi), b, h);
+  return along(ow, dw, a, b, h);
+}
 vec3 ramp(float t) {                                   // ( inferno, by its stops )
   const vec3 c[6] = vec3[6](vec3(0.0, 0.0, 0.016), vec3(0.259, 0.039, 0.408), vec3(0.576, 0.149, 0.404),
                             vec3(0.867, 0.318, 0.227), vec3(0.988, 0.647, 0.039), vec3(0.988, 1.0, 0.643));
@@ -2921,7 +3007,13 @@ vec3 ramp(float t) {                                   // ( inferno, by its stop
 }
 void main() {
   float v = texelFetch(uSum, ivec2(gl_FragCoord.xy), 0).r;
-  if (v <= 0.0) discard;                               // nothing there: TRANSPARENT
+  if (uSrc != 0) {
+    vec3 o, d;
+    pixelRay(o, d);
+    float u = volumeSeen(o, d);
+    v = uSrc == 1 ? u : v - u;
+  }
+  if (uSrc == 2 ? abs(v) < 0.004 * uMax : v <= 0.0) discard;      // nothing there: TRANSPARENT
   gl_FragDepth = 0.5;
   if (uThrough < 0.5) {
     vec3 o, d; float t;
@@ -2931,7 +3023,12 @@ void main() {
     gl_FragDepth = clamp(0.5 * c.z / c.w + 0.5 - 2e-6, 0.0, 1.0);
   }
   // opacity grows with the value; the colours go away from the background: ink on light, light on dark
-  float x = clamp(v / uMax, 0.0, 1.0);
+  float x = clamp(abs(v) / uMax, 0.0, 1.0);
+  if (uSrc == 2) {                                     // a difference: red where the particles are above, blue below
+    vec3 c = v > 0.0 ? (uDark > 0.5 ? vec3(1.0, 0.40, 0.30) : vec3(0.75, 0.10, 0.10)) : (uDark > 0.5 ? vec3(0.35, 0.60, 1.0) : vec3(0.08, 0.25, 0.75));
+    oCol = vec4(c, pow(x, 0.7));
+    return;
+  }
   oCol = vec4(ramp(uDark > 0.5 ? x : 1.0 - 0.85 * x), pow(x, 0.7));
 }`);
 
@@ -3177,7 +3274,12 @@ function sumBuffer(w, h) {
   return sumTarget = { tex, fb, w, h };
 }
 function sumTop() { return (SUM.vmax !== null ? SUM.vmax : SUM.auto || 1) * Math.pow(10, SUM.k); }
-const sumMode = m => (m || SUM.show) === "spheres" || (D >= 3 && (m || SUM.show) === "cut" && !CUT.on) ? "spheres" : (m || SUM.show);
+function sumMode(m, source) {
+  const mode = m || SUM.show;
+  if (source && source !== "particles")                  // ( a volume has no spheres: on the cut, else through )
+    return D < 3 ? "cut" : mode === "through" || !CUT.on ? "through" : "cut";
+  return mode === "spheres" || (D >= 3 && mode === "cut" && !CUT.on) ? "spheres" : mode;
+}
 var syncSumScale = null;
 if (PNT_R.length || D >= 2) {
   const box = document.getElementById("sumBox"), scale = document.getElementById("sumScale"), slider = document.getElementById("sumK");
@@ -3348,8 +3450,10 @@ function draw() {
   }
 
   // (4) points
-  let mode4 = sumMode(pn.mode);
-  const sum = mode4 !== "spheres" && ui.points.checked && PNT.n > 0 ? sumBuffer(cw, ch) : null;
+  const source = sourceOf(pn.source, pn.view);
+  let mode4 = sumMode(pn.mode, source);
+  const sum = mode4 !== "spheres" && (source !== "particles" || (ui.points.checked && PNT.n > 0)) ? sumBuffer(cw, ch) : null;
+  pn.drawn = source;
   if (!sum) mode4 = "spheres";
   if (ui.points.checked && PNT.n > 0 && mode4 === "spheres") {
     gl.useProgram(pPoint); gl.bindVertexArray(vaoPoint);
@@ -3400,17 +3504,26 @@ function draw() {
     }
     gl.useProgram(pAccum); gl.uniform1f(U(pAccum, "uPow"), SUM.power);
     gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, PNT.n);
-    pn.summed = true;
+    pn.summed = true; pn.through = !!through;
     gl.bindFramebuffer(gl.FRAMEBUFFER, main);
     gl.useProgram(pSum); gl.bindVertexArray(vaoStudio);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, sum.tex);
     gl.uniform1i(U(pSum, "uSum"), 0); gl.uniform1f(U(pSum, "uMax"), sumTop()); gl.uniform1f(U(pSum, "uDark"), dark ? 1 : 0);
+    const vm = source === "particles" ? null : volumeMeta(pn.view), vt = vm ? volumeTexture(vm) : null;
+    gl.uniform1i(U(pSum, "uSrc"), !vm ? 0 : source === "volume" ? 1 : 2);
+    gl.uniform1i(U(pSum, "uVol"), 1);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_3D, vt || emptyVolume()); gl.activeTexture(gl.TEXTURE0);
+    if (vt) {
+      gl.uniform3fv(U(pSum, "uVLo"), vm.lo); gl.uniform3fv(U(pSum, "uVHi"), vm.hi); gl.uniform2f(U(pSum, "uVRange"), vm.v0, vm.v1);
+    } else {
+      gl.uniform3f(U(pSum, "uVLo"), 0, 0, 0); gl.uniform3f(U(pSum, "uVHi"), 1, 1, 1); gl.uniform2f(U(pSum, "uVRange"), 0, 0);
+    }
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
     // ( the canvas keeps an alpha of 1: a see-through pixel must show the page's background, not the desktop )
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    if (SUM.outline) {                                   // the particles' circles, over it
+    if (SUM.outline && source !== "volume") {            // the particles' circles, over it
       gl.disable(gl.DEPTH_TEST);
       gl.useProgram(pRim); gl.bindVertexArray(vaoRim);
       gl.uniformMatrix4fv(U(pRim, "uMVP"), false, MVP); gl.uniformMatrix4fv(U(pRim, "uMV"), false, V); gl.uniformMatrix4fv(U(pRim, "uP"), false, P);
@@ -3435,8 +3548,10 @@ function draw() {
   useCam(active);
   gl.viewport(0, 0, cw, ch);
   // the top of the colour scale of the sums: the largest seen at first, over the frames that sum
-  if (SUM.vmax === null && SUM.auto === null && panes.some(p => p.summed)) {
+  const volumes = panes.filter(p => p.summed && p.drawn !== "particles").map(p => ({ p, m: volumeMeta(p.view) }));
+  if (SUM.vmax === null && SUM.auto === null && panes.some(p => p.summed) && volumes.every(v => volumeTex.get(v.m.src))) {
     let top = 0;
+    for (const { p, m } of volumes) top = Math.max(top, p.through ? m.through : Math.max(m.v1, -m.v0));
     gl.bindFramebuffer(gl.FRAMEBUFFER, sumTarget.fb);
     for (const p of panes) if (p.summed) {
       const v = new Float32Array(p.W * p.H * 4);
@@ -3461,7 +3576,7 @@ function draw() {
     gl.uniform1i(gl.getUniformLocation(pEdl, "uDep"), 1);
     gl.enable(gl.SCISSOR_TEST);
     for (const p of panes) {
-      const shade = sumMode(p.mode) === "spheres";
+      const shade = sumMode(p.mode, p.drawn) === "spheres";
       gl.scissor(p.x0, p.y0, p.W, p.H);
       gl.uniform1f(gl.getUniformLocation(pEdl, "uNear"), p.near);
       gl.uniform1f(gl.getUniformLocation(pEdl, "uFar"), p.far);
@@ -3872,6 +3987,53 @@ function syncBar() {
     row.lab.innerHTML = "<b>" + AXES[a] + " " + fmtVal(FR_VAL[frameIdx * NB_AXES + a]) + "</b>" +
       '<span class="cnt">' + (r + 1) + " / " + AX_VALS[a].length + "</span>";
   }
+}
+// the VOLUMES ( see `add_volume` ): that of a view at the displayed frame, as a 3D texture, fetched when first asked
+const volumeTex = new Map();                           // src -> the texture, null while on the way
+function volumeSources() { return (STORED ? STORE.m.volumes : __VOLUMES__) || {}; }
+function volumeMeta(view) {
+  const all = volumeSources(), list = all[view] || all["0"];
+  if (!list) return null;
+  let got = null;
+  for (const [f, m] of list) if (f <= frameIdx) got = m;
+  return got;
+}
+function volumeTexture(m) {
+  if (volumeTex.has(m.src)) return volumeTex.get(m.src);
+  volumeTex.set(m.src, null);
+  fetch(m.src).then(r => r.arrayBuffer()).then(b => {
+    const t = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_3D, t);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage3D(gl.TEXTURE_3D, 0, gl.R8, m.shape[0], m.shape[1], m.shape[2], 0, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array(b));
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE],
+                          [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_3D, k, v);
+    gl.activeTexture(gl.TEXTURE0);
+    volumeTex.set(m.src, t);
+    draw();
+  });
+  return null;
+}
+let noVolume = null;                                   // ( a voxel of nothing: the sampler always has a texture of its kind )
+function emptyVolume() {
+  if (!noVolume) {
+    noVolume = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_3D, noVolume);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage3D(gl.TEXTURE_3D, 0, gl.R8, 1, 1, 1, 0, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array(1));
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.activeTexture(gl.TEXTURE0);
+  }
+  return noVolume;
+}
+// what a scene frame sums: its own choice, else that of Python, else the particles if its view has some
+function hasPoints(view) { return PNT_VIEW_SET.size > 0 && (!view || PNT_VIEW_SET.has(0) || PNT_VIEW_SET.has(view)); }
+function sourceOf(chosen, view) {
+  if (!volumeMeta(view)) return "particles";
+  const s = SUM.source;
+  return chosen || (s && (typeof s === "string" ? s : s[VIEWS[view - 1]])) || (hasPoints(view) ? "particles" : "volume");
 }
 // the images of the WINDOWS ( see `add_image( window = )` ): that of the displayed frame, or the last one before
 function imageSources() { return (STORED ? STORE.m.windows : __WINDOWS__) || {}; }
@@ -5046,7 +5208,7 @@ var FR = (() => {
   const imgSrc = {};                                   // name -> the image of the displayed frame
 
   function make(content, more) {
-    const f = Object.assign({ id: nextId++, content, mode: SUM.show, cam: null, el: null }, more || {});
+    const f = Object.assign({ id: nextId++, content, mode: SUM.show, source: null, cam: null, el: null }, more || {});
     frames.set(f.id, f);
     return f;
   }
@@ -5091,10 +5253,10 @@ var FR = (() => {
     const unpack = n => {
       if (n.kids) return { dir: n.dir, w: n.w, kids: n.kids.map(unpack) };
       if (!known(n.content)) bad = true;
-      return leaf(make(n.content, { mode: n.mode, cam: n.cam || null }));
+      return leaf(make(n.content, { mode: n.mode, source: n.source || null, cam: n.cam || null }));
     };
     tree = unpack(s.tree);
-    for (const p of s.floats || []) { const f = make(p.content, { mode: p.mode, cam: p.cam || null }); floats.push({ id: f.id, x: p.x, y: p.y, w: p.w, h: p.h }); }
+    for (const p of s.floats || []) { const f = make(p.content, { mode: p.mode, source: p.source || null, cam: p.cam || null }); floats.push({ id: f.id, x: p.x, y: p.y, w: p.w, h: p.h }); }
     return !bad;
   }
 
@@ -5134,12 +5296,12 @@ var FR = (() => {
   }
   function swap(a, b) {
     const fa = frames.get(a), fb = frames.get(b);
-    for (const k of ["content", "mode", "cam"]) { const t = fa[k]; fa[k] = fb[k]; fb[k] = t; }
+    for (const k of ["content", "mode", "source", "cam"]) { const t = fa[k]; fa[k] = fb[k]; fb[k] = t; }
   }
   function choose(f, content) {                          // another content in this frame
     const other = [...frames.values()].find(g => g !== f && g.content === content);
     if (other && kindOf(content) !== "scene") other.content = f.content;      // ( a chart is in one frame: they change places )
-    f.content = content; f.cam = null;
+    f.content = content; f.cam = null; f.source = null;
   }
 
   // ---- the DOM of a frame
@@ -5173,9 +5335,20 @@ var FR = (() => {
     const parts = [grip, options(all.includes(f.content) ? all : all.concat(f.content), (all.includes(f.content) ? all : all.concat(f.content)).map(label),
                            f.content, v => { choose(f, v); apply(); })];
     if (kind === "scene") {
+      const view = VIEWS.length ? VIEWS.indexOf(nameOf(f.content)) + 1 : 0;
+      if (volumeMeta(view)) {
+        const own = hasPoints(view) ? ["particles", "volume", "difference"] : ["volume"];
+        const names = { particles: "particles", volume: "volume", difference: "particles − volume" };
+        parts.push(options(own, own.map(v => names[v]), sourceOf(f.source, view), v => {
+          f.source = v; SUM.auto = null;
+          if (v !== "particles" && f.mode === "spheres") { f.mode = "cut"; if (D >= 3 && !CUT.on) document.getElementById("cbCut").click(); }
+          apply();
+        }));
+      }
       const modes = D >= 3 ? ["spheres", "cut", "through"] : ["spheres", "cut"];
       const texts = D >= 3 ? ["spheres", "sum on cut", "sum through"] : ["spheres", "sum"];
-      if (PNT_R.length || STORED) parts.push(options(modes, texts, f.mode, v => {
+      const source = sourceOf(f.source, view), shown = source === "particles" ? 0 : 1;      // ( a volume: no spheres )
+      if (PNT_R.length || STORED || volumeMeta(view)) parts.push(options(modes.slice(shown), texts.slice(shown), source === "particles" ? f.mode : sumMode(f.mode, source), v => {
         f.mode = v; SUM.auto = null;
         if (D >= 3 && v === "cut" && !CUT.on) document.getElementById("cbCut").click();
         apply();
@@ -5184,7 +5357,7 @@ var FR = (() => {
       if (D >= 3) parts.push(button(f.cam ? "own camera" : "⛓", f.cam ? "its own camera ( click: the common one )" : "the common camera ( click: its own )", () => {
         useCam(null); f.cam = f.cam ? null : camCopy(cam); apply();
       }));
-      parts.push(button("◫", "another frame beside, on the same content", () => { const g = make(f.content, { mode: f.mode }); if (floating) floats.push({ id: g.id, x: 40, y: 80, w: 320, h: 260 }); else dock(g.id, f.id, "right"); apply(); }));
+      parts.push(button("◫", "another frame beside, on the same content", () => { const g = make(f.content, { mode: f.mode, source: f.source }); if (floating) floats.push({ id: g.id, x: 40, y: 80, w: 320, h: 260 }); else dock(g.id, f.id, "right"); apply(); }));
     }
     if (kind !== "scene") parts.push(space);
     parts.push(button(floating ? "▣" : "⧉", floating ? "back among the tiles" : "float", () => {
@@ -5290,7 +5463,7 @@ var FR = (() => {
   function apply() {
     for (const f of frames.values()) fill(f);
     for (const ch of charts) if (!has(key("curve", ch.name))) { ch.div.remove(); }
-    if (syncSumScale) syncSumScale([...frames.values()].some(f => kindOf(f.content) === "scene" && f.mode !== "spheres"));
+    if (syncSumScale) syncSumScale([...frames.values()].some(f => kindOf(f.content) === "scene" && sumMode(f.mode, sourceOf(f.source, VIEWS.indexOf(nameOf(f.content)) + 1)) !== "spheres"));
     place(); save(); syncItems(); draw();
   }
 
@@ -5325,7 +5498,7 @@ var FR = (() => {
 
   // ---- what the drawing and the gestures ask
   const inside = r => bare(r.f) ? [r.x, r.y, r.w, r.h] : [r.x + 1, r.y + 1 + BAR, Math.max(r.w - 2, 1), Math.max(r.h - 2 - BAR, 1)];
-  const pane = r => r && ((([x, y, w, h]) => ({ id: r.f.id, x, y, w, h, mode: r.f.mode, cam: r.f.cam, f: r.f,
+  const pane = r => r && ((([x, y, w, h]) => ({ id: r.f.id, x, y, w, h, source: r.f.source, mode: r.f.mode, cam: r.f.cam, f: r.f,
                             view: VIEWS.length ? VIEWS.indexOf(nameOf(r.f.content)) + 1 : 0 }))(inside(r)));
   const scenes = () => rects.filter(r => kindOf(r.f.content) === "scene").map(pane);
   const paneAt = (x, y) => { const all = scenes(); for (let i = all.length - 1; i >= 0; i--) { const p = all[i];

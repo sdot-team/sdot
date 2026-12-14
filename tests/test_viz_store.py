@@ -185,3 +185,28 @@ if test( "under errand, a store says itself a directory view at each manifest, t
     views = [ e for e in map( json.loads, open( journal ).read().splitlines() ) if "view" in e ]
     assert views and all( e[ "view" ].endswith( "s.sviz" ) and e[ "last" ] == [ "manifest.json" ] for e in views ), views
     assert all( e[ "open" ] == [ { "static": "index.html" } ] for e in views ), "opened as it is: its own page"
+
+
+if test( "volumes: one per frame and per view, in the store, inlined by the export" ):
+    import base64
+    import json
+    import numpy as np
+    from pathlib import Path
+    from sdot.viz.Visualizer import Visualizer
+    from sdot.viz.sviz import export_html
+    d = _tmp()
+    vol = np.arange( 24, dtype = float ).reshape( 2, 3, 4 )
+    v = Visualizer( store = d + "/s.sviz", views = [ "objet", "nuage" ] )
+    v.add_volume( vol )
+    v.add_points( np.zeros( ( 1, 3 ) ), radius = 0.1, view = "nuage" )
+    v.new_frame( 1 )
+    v.add_volume( 2 * vol, view = "objet" )
+    v.close()
+    m = json.loads( Path( d, "s.sviz/manifest.json" ).read_text() )
+    assert sorted( m[ "volumes" ] ) == [ "0", "1" ]
+    ( frame, meta ), = m[ "volumes" ][ "1" ]
+    assert frame == 1 and meta[ "shape" ] == [ 2, 3, 4 ] and meta[ "v1" ] == 46
+    data = np.frombuffer( Path( d, "s.sviz", meta[ "src" ] ).read_bytes(), np.uint8 ).reshape( 4, 3, 2 ).T.astype( float )  # ( x the fastest )
+    assert np.abs( data * 46 / 255 - 2 * vol ).max() <= 0.5 * 46 / 255 + 1e-9
+    page = Path( export_html( d + "/s.sviz", d + "/p.html" ) ).read_text()
+    assert base64.b64encode( Path( d, "s.sviz", meta[ "src" ] ).read_bytes() ).decode() in page

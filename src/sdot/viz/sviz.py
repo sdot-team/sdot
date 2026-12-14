@@ -288,7 +288,17 @@ def export_html( path, out, every = 1, frames = None, max_mb = None ) -> Path:
             if src is not None and src != last:
                 out_entries.append( [ k, "data:image/png;base64," + base64.b64encode( ( path / src ).read_bytes() ).decode( "ascii" ) ] )
                 last = src
-    m = dict( m, complete = True, frames = [ m[ "frames" ][ i ] for i in idx ], windows = windows )
+    volumes = { }                                              # ( the same for the volumes )
+    for name, entries in m.get( "volumes", { } ).items():
+        out_entries = volumes[ name ] = [ ]
+        last = None
+        for k, i in enumerate( idx ):
+            meta = next( ( s for f, s in reversed( entries ) if f <= i ), None )
+            if meta is not None and meta != last:
+                data = base64.b64encode( ( path / meta[ "src" ] ).read_bytes() ).decode( "ascii" )
+                out_entries.append( [ k, dict( meta, src = "data:application/octet-stream;base64," + data ) ] )
+                last = meta
+    m = dict( m, complete = True, frames = [ m[ "frames" ][ i ] for i in idx ], windows = windows, volumes = volumes )
     files = { "manifest.json": json.dumps( m, separators = ( ",", ":" ) ) }
     if m.get( "base" ):
         files[ m[ "base" ] ] = base64.b64encode( base ).decode( "ascii" )
