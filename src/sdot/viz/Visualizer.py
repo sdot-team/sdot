@@ -313,6 +313,7 @@ class Visualizer:
         self._curves                               = []           # see `add_curve`
         self.cut                                   = None         # see `set_cut`
         self._windows                              = { }          # see `add_image( window = )`: name -> [ [ frame, src ] ]
+        self.density                               = None         # see `set_density`
 
         # the next free index of the scale. Reset to zero at each FRAME (see `new_frame`):
         # a color must say WHAT, not HOW MANY were drawn before.
@@ -676,6 +677,19 @@ class Visualizer:
             if len( corner ) != 3:
                 raise ValueError( "set_cut: corner is [ x, y, z ]" )
         self.cut = dict( corner = corner, octant = str( octant ) )
+        return self
+
+    def set_density( self, show = "cut", field = None, power = 1.0, vmax = None ):
+        """What the page shows of points WITH A RADIUS seen as particles of density `rho ( 1 - r^2 / R^2 )^power` inside
+        each one -- the SUM of them, computed exactly, pixel by pixel ( no grid ).
+
+        `show`: `"cut"`, painted on the faces of the cut ( 3D, see `set_cut` ) or on the plane ( 2D ); `"through"`, its
+        integral along each line of sight, as a radiograph ( 3D; `power = 1` only ); `"spheres"`, the balls ( the other
+        two stay one click away in the Display panel ). `field`: the field of `add_points( fields = )` that is `rho`
+        ( None: 1 ). `vmax`: the value of the top of the colour scale ( None: the largest seen at first )."""
+        if show not in ( "cut", "through", "spheres" ):
+            raise ValueError( 'set_density: show is "cut", "through" or "spheres"' )
+        self.density = dict( show = show, field = field, power = float( power ), vmax = None if vmax is None else float( vmax ) )
         return self
 
     def add_points( self, positions, radius = 0.0, color = None, opacity = 1.0, frames = True, matrices = None, shared = False,
@@ -1161,6 +1175,7 @@ class Visualizer:
             "__CUT__"     : json.dumps( self.cut ),
             "__VIEWS__"   : json.dumps( self.views ),
             "__WINDOWS__" : json.dumps( self._windows ),
+            "__DENSITY__" : json.dumps( self.density ),
             "__FR_VAL__"  : _b64( np.array( [ f[ "values" ] for f in self._frames ], np.float32 ) ),
             "__FR_POLY__" : _b64( self._frame_ranges( "poly" ) ),
             "__FR_EDG__"  : _b64( self._frame_ranges( "edge" ) ),
@@ -1512,6 +1527,13 @@ _HTML = r"""<!DOCTYPE html>
     </div>
     <div id="axes" style="display: none">views on <select id="axX"></select> <select id="axY"></select> <select id="axZ"></select></div>
     <div id="slices"></div>
+    <div id="sumBox" style="display: none; flex-direction: column; gap: 6px">
+      <div class="seg" id="sumSeg"><button data-d="spheres">spheres</button><button data-d="cut">sum on cut</button><button data-d="through">sum through</button></div>
+      <div id="sumScale" style="display: none; flex-direction: column; gap: 4px">
+        <div class="row"><span>top of scale</span><input id="sumK" type="range" min="-2" max="2" step="0.02" value="0"><span class="val" id="sumVal"></span></div>
+        <div style="height: 8px; border-radius: 2px; background: linear-gradient(90deg, #000004, #420a68, #932667, #dd513a, #fca50a, #fcffa4)"></div>
+      </div>
+    </div>
     <div id="cutBox" style="display: none; flex-direction: column; gap: 6px">
       <label class="chk"><input type="checkbox" id="cbCut"> cut a corner out ( x )</label>
       <div id="cutRows" style="display: none; flex-direction: column; gap: 6px"></div>
@@ -1680,6 +1702,12 @@ const LAYERS = __LAYERS__, layerOn = [true].concat(LAYERS.map(l => l[1]));
 // the VIEWS side by side ( see `Visualizer( views = )` ): one camera, one cut, one frame. `layerView[ layer ]`: 0 = all
 const VIEWS = __VIEWS__, NV = Math.max(1, VIEWS.length);
 const layerView = i => i ? (LAYERS[i - 1][2] || 0) : 0;
+// the SUM of densities ( see `Visualizer.set_density` ). `k`: the slider on the top of the scale, `auto`: the largest seen
+const SUM = (() => {
+  const conf = __DENSITY__ || { show: "spheres", field: null, power: 1, vmax: null };
+  const url = new URLSearchParams(location.search).get("sum");
+  return { show: url || conf.show, field: conf.field, power: conf.power, vmax: conf.vmax, k: 0, auto: null };
+})();
 // FIELDS ( `add_points( fields = )` ): values per point, NaN where a point does not have the field
 const FIELD0 = __FIELD0__;            // the field shown at the start ( null: none )
 const FIELDS = __FIELDS__.map(f => ({ name: f.name, data: decField(f), all: f.all || null }));
@@ -2000,7 +2028,8 @@ function buildScene() {
   // 5. points
   const nPnt = (v1 - v0) + SHARED.pnt;
   PNT = { pos: new Float32Array(nPnt * 3), col: new Float32Array(nPnt * 4),
-          rad: new Float32Array(nPnt), mat: new Float32Array(nPnt * 4), view: new Float32Array(nPnt), n: nPnt };
+          rad: new Float32Array(nPnt), mat: new Float32Array(nPnt * 4), view: new Float32Array(nPnt), amp: new Float32Array(nPnt).fill(1), n: nPnt };
+  const ampField = SUM.field === null ? null : FIELDS.find(f => f.name === SUM.field);
   let i = 0;
   const fld = fieldIdx >= 0 ? FIELDS[fieldIdx].data : null, rng = fld ? fieldRange(pnts) : null;
   for (const [a, b] of pnts) for (let j = a; j < b; j++) {
@@ -2011,6 +2040,7 @@ function buildScene() {
     for (let q = 0; q < 4; q++) { PNT.col[i * 4 + q] = col[q]; PNT.mat[i * 4 + q] = PNT_M[j * 4 + q]; }
     PNT.rad[i] = PNT_R[j];
     PNT.view[i] = layerView(PNT_L[j]);
+    if (ampField) PNT.amp[i] = ampField.data[j];
     i++;
   }
   PNT.n = i;
@@ -2639,7 +2669,8 @@ precision highp float;
 in vec4 vCol; out vec4 oCol; uniform float uAlpha;` + CUT_AWAY + `
 void main() { if (cutAway(vW)) discard; oCol = vec4(vCol.rgb, vCol.a * uAlpha); }`);
 
-const pPoint = prog(`#version 300 es
+const POINT_VS = `#version 300 es
+in float aAmp; out float vAmp; uniform float uGrow;
 in vec3 aPos; in vec4 aCol; in float aRad; in vec4 aMat; in float aView;
 uniform float uView;
 uniform mat4 uMVP; uniform mat4 uMV; uniform float uSizeK; uniform float uOrtho; uniform float uR; uniform float uRScale;
@@ -2661,7 +2692,7 @@ void main() {
   float r = aRad > 0.0 ? aRad * uRScale : uR;
   float zv = -(uMV * vec4(aPos, 1.0)).z;
   float px = max(uSizeK * r / (uOrtho > 0.5 ? 1.0 : max(zv, 1e-4)), 0.5);      // its radius on screen: half a pixel at least
-  vD = CORNER[gl_VertexID];
+  vD = CORNER[gl_VertexID] * (1.0 + uGrow); vAmp = aAmp;
   if (aMat != vec4(0.0)) {                             // an ELLIPSE: the quad deformed by its matrix, in the world
     vec2 o = vec2(aMat.x * vD.x + aMat.y * vD.y, aMat.z * vD.x + aMat.w * vD.y) * uRScale;
     c = uMVP * vec4(aPos + vec3(o, 0.0), 1.0);
@@ -2670,7 +2701,8 @@ void main() {
   gl_Position = c;
   vC = (uMV * vec4(aPos, 1.0)).xyz; vR = r;
   vCol = uDepthCol > 0.5 ? vec4(depthRamp(clamp((zv - uDepthRange.x) / (uDepthRange.y - uDepthRange.x), 0.0, 1.0)), aCol.a) : aCol;
-}`,
+}`;
+const pPoint = prog(POINT_VS,
 `#version 300 es
 precision highp float;
 in vec4 vCol; in vec3 vC; in float vR; in vec2 vD; out vec4 oCol;
@@ -2734,6 +2766,99 @@ void main() {
     float l = FLATPTS > 0.5 ? 1.0 : 0.55 + 0.45 * sqrt(max(0.0, 1.0 - q));   // sphere shading, or a flat disc
     oCol = vec4(vCol.rgb * l, vCol.a);
   }
+}`);
+
+// THE SUM of the particles' densities ( see `Visualizer.set_density` ): each adds, at each pixel, its profile
+// `amp ( 1 - r^2 / R^2 )^p` at the point of the pixel's ray that is looked at -- the face of the cut, the plane in 2D --
+// or its integral along the ray ( p = 1: a polynomial ), without what the cut removes. Additive, no order, no grid.
+const RAY = `
+uniform mat4 uP; uniform float uCutOn; uniform vec4 uCutP[3]; uniform vec2 uVP; uniform vec2 uVO;
+void pixelRay(out vec3 o, out vec3 d) {
+  vec2 ndc = (gl_FragCoord.xy - uVO) / uVP * 2.0 - 1.0;
+  if (uP[2][3] != 0.0) { o = vec3(0.0); d = normalize(vec3(ndc.x / uP[0][0], ndc.y / uP[1][1], -1.0)); }
+  else { o = vec3((ndc.x - uP[3][0]) / uP[0][0], (ndc.y - uP[3][1]) / uP[1][1], 0.0); d = vec3(0.0, 0.0, -1.0); }
+}
+// the interval [ lo, hi ] of the ray in the removed corner ( empty: hi <= lo ), and the plane it leaves by
+void corner(vec3 o, vec3 d, out float lo, out float hi, out int by) {
+  lo = -1e30; hi = 1e30; by = -1;
+  if (uCutOn < 0.5) { hi = -1e30; return; }
+  for (int i = 0; i < 3; i++) {
+    float dn = dot(uCutP[i].xyz, d), h = dot(uCutP[i].xyz, o) - uCutP[i].w;
+    if (abs(dn) < 1e-7) { if (h <= 0.0) hi = -1e30; }
+    else if (dn > 0.0) lo = max(lo, -h / dn);
+    else if (-h / dn < hi) { hi = -h / dn; by = i; }
+  }
+}`;
+// the face looked at: in 3D, where the ray leaves the removed corner, within the box of the scene; in 2D the plane z = 0
+const FACE = `
+uniform float uFlat; uniform mat4 uMV; uniform vec3 uBoxLo; uniform vec3 uBoxHi;
+bool facePoint(vec3 o, vec3 d, out float t) {
+  if (uFlat > 0.5) { vec3 n = uMV[2].xyz; t = dot(n, uMV[3].xyz - o) / dot(n, d); return true; }
+  float lo, hi; int by;
+  corner(o, d, lo, hi, by);
+  if (!(lo < hi) || by < 0 || hi > 1e29 || hi < 0.0) return false;
+  vec3 w = transpose(mat3(uMV)) * (o + hi * d - uMV[3].xyz);           // ( back to the world: a rigid motion )
+  t = hi;
+  return all(greaterThanEqual(w, uBoxLo)) && all(lessThanEqual(w, uBoxHi));
+}`;
+const pAccum = prog(POINT_VS, `#version 300 es
+precision highp float;
+in vec3 vC; in float vR; in float vAmp; out vec4 oCol;
+uniform float uThrough; uniform float uPow;` + RAY + FACE + `
+void main() {
+  vec3 o, d;
+  pixelRay(o, d);
+  float v;
+  if (uThrough > 0.5) {
+    vec3 oc = o - vC;
+    float b = dot(d, oc), h2 = b * b - (dot(oc, oc) - vR * vR);
+    if (h2 <= 0.0) discard;
+    float h = sqrt(h2), lo, hi; int by;
+    // in u = t + b, the profile is ( h^2 - u^2 ) / R^2 on [ -h, h ]
+    v = 4.0 / 3.0 * h * h2;
+    corner(o, d, lo, hi, by);
+    if (lo < hi) {
+      float a = clamp(lo + b, -h, h), e = clamp(hi + b, -h, h);
+      v -= (h2 * e - e * e * e / 3.0) - (h2 * a - a * a * a / 3.0);
+    }
+    v = vAmp * v / (vR * vR);
+  } else {
+    float t;
+    if (!facePoint(o, d, t)) discard;
+    vec3 q = o + t * d - vC;
+    float w = 1.0 - dot(q, q) / (vR * vR);
+    if (w <= 0.0) discard;
+    v = vAmp * pow(w, uPow);
+  }
+  oCol = vec4(v, 0.0, 0.0, 1.0);
+}`);
+// the sum, coloured: over the scene where the face is the first thing seen ( a sphere in front hides it )
+const pSum = prog(`#version 300 es
+void main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }`,
+`#version 300 es
+precision highp float;
+out vec4 oCol; uniform sampler2D uSum; uniform float uMax; uniform float uThrough;` + RAY + FACE + `
+vec3 ramp(float t) {                                   // ( inferno, by its stops )
+  const vec3 c[6] = vec3[6](vec3(0.0, 0.0, 0.016), vec3(0.259, 0.039, 0.408), vec3(0.576, 0.149, 0.404),
+                            vec3(0.867, 0.318, 0.227), vec3(0.988, 0.647, 0.039), vec3(0.988, 1.0, 0.643));
+  float x = clamp(t, 0.0, 1.0) * 5.0;
+  int i = min(int(x), 4);
+  return mix(c[i], c[i + 1], x - float(i));
+}
+void main() {
+  float v = texelFetch(uSum, ivec2(gl_FragCoord.xy), 0).r;
+  gl_FragDepth = 0.5;
+  if (uThrough > 0.5) {
+    if (v <= 0.0) discard;
+  } else {
+    vec3 o, d; float t;
+    pixelRay(o, d);
+    if (!facePoint(o, d, t)) discard;
+    if (uFlat > 0.5 && v <= 0.0) discard;
+    vec4 c = uP * vec4(o + t * d, 1.0);
+    gl_FragDepth = clamp(0.5 * c.z / c.w + 0.5 - 2e-6, 0.0, 1.0);
+  }
+  oCol = vec4(ramp(v / uMax), 1.0);
 }`);
 
 // EYE-DOME LIGHTING (3D): the scene is drawn into a texture, then each pixel is darkened by how far its
@@ -2832,7 +2957,7 @@ for (const m of IMAGES) {
 const vaoImage = gl.createVertexArray();
 
 const buf = {};
-["triPos", "triNrm", "triCol", "triAo", "linA", "linB", "linCol", "linCorner", "pntPos", "pntCol", "pntRad", "pntMat", "linView", "pntView"]
+["triPos", "triNrm", "triCol", "triAo", "linA", "linB", "linCol", "linCorner", "pntPos", "pntCol", "pntRad", "pntMat", "linView", "pntView", "pntAmp"]
   .forEach(k => buf[k] = gl.createBuffer());
 
 gl.bindBuffer(gl.ARRAY_BUFFER, buf.linCorner);
@@ -2859,6 +2984,10 @@ attr(pLine, "aView", buf.linView, 1, 1);
 gl.bindVertexArray(vaoPoint);
 attr(pPoint, "aPos", buf.pntPos, 3, 1); attr(pPoint, "aCol", buf.pntCol, 4, 1); attr(pPoint, "aRad", buf.pntRad, 1, 1);
 attr(pPoint, "aMat", buf.pntMat, 4, 1); attr(pPoint, "aView", buf.pntView, 1, 1);
+const vaoAccum = gl.createVertexArray();
+gl.bindVertexArray(vaoAccum);
+attr(pAccum, "aPos", buf.pntPos, 3, 1); attr(pAccum, "aRad", buf.pntRad, 1, 1); attr(pAccum, "aMat", buf.pntMat, 4, 1);
+attr(pAccum, "aView", buf.pntView, 1, 1); attr(pAccum, "aAmp", buf.pntAmp, 1, 1);
 gl.bindVertexArray(vaoShadow);
 attr(pShadow, "aPos", buf.triPos, 3);
 gl.bindVertexArray(null);
@@ -2868,7 +2997,7 @@ function upload() {
   up(buf.triPos, TRI.pos); up(buf.triNrm, TRI.nrm); up(buf.triCol, TRI.col); up(buf.triAo, TRI.ao);
   up(buf.linA, LIN.a); up(buf.linB, LIN.b); up(buf.linCol, LIN.col);
   up(buf.pntPos, PNT.pos); up(buf.pntCol, PNT.col); up(buf.pntRad, PNT.rad); up(buf.pntMat, PNT.mat);
-  up(buf.linView, LIN.view); up(buf.pntView, PNT.view);
+  up(buf.linView, LIN.view); up(buf.pntView, PNT.view); up(buf.pntAmp, PNT.amp);
 }
 
 // ============================================================================================
@@ -2915,6 +3044,15 @@ for (const name of VIEWS) {
   t.textContent = name; t.style.cssText = "flex: 1; text-align: center; font-weight: 600; opacity: 0.75";
   document.getElementById("viewNames").appendChild(t);
 }
+function viewPlanes(V) {                               // the three planes of the corner, `dot( n, q ) > k` in view space
+  const planes = [], c = CUT.c;
+  const q = [0, 1, 2].map(r => V[r] * c[0] + V[4 + r] * c[1] + V[8 + r] * c[2] + V[12 + r]);
+  for (let i = 0; i < 3; i++) {
+    const n = [0, 1, 2].map(r => CUT.s[i] * V[4 * i + r]);
+    planes.push(n[0], n[1], n[2], n[0] * q[0] + n[1] * q[1] + n[2] * q[2]);
+  }
+  return planes;
+}
 function applyCut(V, w, h) {                           // the uniforms of the programs, for this view
   for (const p of [pFace, pShadow, pLine]) {
     gl.useProgram(p);
@@ -2923,12 +3061,7 @@ function applyCut(V, w, h) {                           // the uniforms of the pr
     gl.uniform3fv(gl.getUniformLocation(p, "uCutC"), CUT.c);
   }
   // for the spheres, the three planes in VIEW space ( V: column-major, a rigid motion )
-  const planes = [], c = CUT.c;
-  const q = [0, 1, 2].map(r => V[r] * c[0] + V[4 + r] * c[1] + V[8 + r] * c[2] + V[12 + r]);
-  for (let i = 0; i < 3; i++) {
-    const n = [0, 1, 2].map(r => CUT.s[i] * V[4 * i + r]);
-    planes.push(n[0], n[1], n[2], n[0] * q[0] + n[1] * q[1] + n[2] * q[2]);
-  }
+  const planes = viewPlanes(V);
   gl.useProgram(pPoint);
   gl.uniform1f(gl.getUniformLocation(pPoint, "uCutOn"), CUT.on ? 1 : 0);
   gl.uniform4fv(gl.getUniformLocation(pPoint, "uCutP"), planes);
@@ -2953,6 +3086,37 @@ if (D >= 3) {                                          // its controls, in the D
     if ((e.key === "x" || e.key === "X") && !e.ctrlKey && !e.metaKey && e.target.tagName !== "SELECT" &&
         !(e.target.tagName === "INPUT" && e.target.type !== "range")) { CUT.on = !CUT.on; sync(); draw(); }
   });
+  sync();
+}
+
+let sumTarget = null;
+function sumBuffer(w, h) {
+  if (!gl.getExtension("EXT_color_buffer_float")) return null;
+  if (sumTarget && sumTarget.w === w && sumTarget.h === h) return sumTarget;
+  if (sumTarget) { gl.deleteTexture(sumTarget.tex); gl.deleteFramebuffer(sumTarget.fb); }
+  const tex = gl.createTexture(), fb = gl.createFramebuffer();
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.getExtension("EXT_float_blend") ? gl.R32F : gl.R16F, w, h);   // ( 16 bits: hundreds of additions read 2 % low )
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  return sumTarget = { tex, fb, w, h };
+}
+function sumTop() { return (SUM.vmax !== null ? SUM.vmax : SUM.auto || 1) * Math.pow(10, SUM.k); }
+const sumMode = () => SUM.show === "spheres" || (D >= 3 && SUM.show === "cut" && !CUT.on) ? "spheres" : SUM.show;
+if (PNT_R.length || D >= 2) {
+  const box = document.getElementById("sumBox"), scale = document.getElementById("sumScale"), slider = document.getElementById("sumK");
+  const buttons = [...document.querySelectorAll("#sumSeg button")];
+  box.style.display = "flex";
+  if (D < 3) { buttons[1].textContent = "sum"; buttons[2].style.display = "none"; }
+  const sync = () => { for (const b of buttons) b.classList.toggle("on", b.dataset.d === SUM.show); scale.style.display = SUM.show === "spheres" ? "none" : "flex"; };
+  for (const b of buttons) b.addEventListener("click", () => {
+    SUM.show = b.dataset.d; SUM.auto = null;
+    if (D >= 3 && SUM.show === "cut" && !CUT.on) document.getElementById("cbCut").click();
+    sync(); draw();
+  });
+  slider.addEventListener("input", () => { SUM.k = parseFloat(slider.value); draw(); });
   sync();
 }
 
@@ -3097,7 +3261,10 @@ function draw() {
   }
 
   // (4) points
-  if (ui.points.checked && PNT.n > 0) {
+  let mode4 = sumMode();
+  const sum = mode4 !== "spheres" && ui.points.checked && PNT.n > 0 ? sumBuffer(w, h) : null;
+  if (!sum) mode4 = "spheres";
+  if (ui.points.checked && PNT.n > 0 && (mode4 === "spheres" || (mode4 === "cut" && D >= 3))) {
     gl.useProgram(pPoint); gl.bindVertexArray(vaoPoint);
     gl.uniformMatrix4fv(gl.getUniformLocation(pPoint, "uMVP"), false, MVP);
     gl.uniformMatrix4fv(gl.getUniformLocation(pPoint, "uMV"), false, V);
@@ -3113,6 +3280,56 @@ function draw() {
     gl.uniform2f(gl.getUniformLocation(pPoint, "uDepthRange"), dc - s.r, dc + s.r);   // ( the scene's sphere, along the view )
     gl.depthFunc(gl.LEQUAL);
     gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, PNT.n);
+  }
+  if (sum) {                                            // the sum, in its own buffer, then coloured over the view
+    const through = mode4 === "through" ? 1 : 0, U = (p, n) => gl.getUniformLocation(p, n);
+    const main = useEdl ? edl.fb : null;
+    const pad = 0.5 * s.r * 0, lo = [0, 1, 2].map(a => a < D ? TIGHT[a][0] - pad : -1e30), hi = [0, 1, 2].map(a => a < D ? TIGHT[a][1] + pad : 1e30);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, sum.fb);
+    gl.enable(gl.SCISSOR_TEST); gl.scissor(iv * vw, 0, vw, h); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.disable(gl.SCISSOR_TEST);
+    gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+    gl.useProgram(pAccum); gl.bindVertexArray(vaoAccum);
+    gl.uniformMatrix4fv(gl.getUniformLocation(pAccum, "uMVP"), false, MVP);
+    gl.uniformMatrix4fv(gl.getUniformLocation(pAccum, "uMV"), false, V);
+    gl.uniform1f(gl.getUniformLocation(pAccum, "uOrtho"), cam.ortho ? 1 : 0);
+    gl.uniform1f(gl.getUniformLocation(pAccum, "uSizeK"),
+      cam.ortho ? (h / 2) / orthoHalfH() : (h / 2) / Math.tan(FOV / 2));
+    gl.uniform2f(gl.getUniformLocation(pAccum, "uHalfVP"), vw / 2, h / 2);
+    gl.uniform1f(gl.getUniformLocation(pAccum, "uR"), pointRadius());
+    gl.uniform1f(gl.getUniformLocation(pAccum, "uRScale"), pointRadius() / R0);
+    gl.uniform1f(gl.getUniformLocation(pAccum, "uDepthCol"), D >= 3 && ui.depth.checked ? 1 : 0);
+    gl.uniformMatrix4fv(gl.getUniformLocation(pAccum, "uP"), false, P);
+    gl.uniform1f(gl.getUniformLocation(pAccum, "uSphere"), D >= 3 ? 1 : 0);
+    gl.uniform2f(gl.getUniformLocation(pAccum, "uDepthRange"), dc - s.r, dc + s.r);   // ( the scene's sphere, along the view )
+    gl.uniform1f(U(pAccum, "uView"), iv + 1);
+    gl.uniform1f(U(pAccum, "uGrow"), 0.15);
+    for (const p of [pAccum, pSum]) {
+      gl.useProgram(p);
+      gl.uniformMatrix4fv(U(p, "uP"), false, P); gl.uniformMatrix4fv(U(p, "uMV"), false, V);
+      gl.uniform1f(U(p, "uCutOn"), CUT.on && D >= 3 ? 1 : 0); gl.uniform4fv(U(p, "uCutP"), viewPlanes(V));
+      gl.uniform2f(U(p, "uVP"), vw, h); gl.uniform2f(U(p, "uVO"), iv * vw, 0);
+      gl.uniform1f(U(p, "uFlat"), D < 3 ? 1 : 0); gl.uniform1f(U(p, "uThrough"), through);
+      gl.uniform3fv(U(p, "uBoxLo"), lo); gl.uniform3fv(U(p, "uBoxHi"), hi);
+    }
+    gl.useProgram(pAccum); gl.uniform1f(U(pAccum, "uPow"), SUM.power);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, PNT.n);
+    if (SUM.vmax === null && SUM.auto === null && iv === NV - 1) {      // the top of the scale: the largest seen at first
+      const px = new Float32Array(w * h * 4);
+      let top = 0;
+      for (let v = 0; v < NV; v++) {                                    // ( the other views were summed before this one )
+        gl.readPixels(v * vw, 0, vw, h, gl.RGBA, gl.FLOAT, px);
+        for (let q = 0; q < vw * h * 4; q += 4) if (px[q] > top) top = px[q];
+      }
+      SUM.auto = top || 1;
+      requestAnimationFrame(draw);                                      // ( the views before, coloured again )
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, main);
+    gl.useProgram(pSum); gl.bindVertexArray(vaoStudio);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, sum.tex);
+    gl.uniform1i(U(pSum, "uSum"), 0); gl.uniform1f(U(pSum, "uMax"), sumTop());
+    gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    document.getElementById("sumVal").textContent = sumTop().toPrecision(3);
   }
 
   }                                                     // ( end of the views )
@@ -4841,7 +5058,7 @@ async function storeOpen() {
     FR_PNT: fr(sc.SHARED.pnt, sc.PNT_V.length), FR_HP: fr(0, sc.HPOLY.length),
     R0: r0, RMIN: r0 / 30, RMAX: r0 * 60, BG: o.bg || [null, null], WHEEL: true, TOUCH: true,
     DEPTHCOL: !!o.depth_colors, FACE_OP: o.face_opacity === undefined ? 1 : o.face_opacity, MORPH: o.morph || 0,
-    LOOP: !!o.loop, FLATPTS: !!o.flat_points, AUTOPLAY: !!o.autoplay, CUT: o.cut || null, VIEWS: o.views || [],
+    LOOP: !!o.loop, FLATPTS: !!o.flat_points, AUTOPLAY: !!o.autoplay, CUT: o.cut || null, VIEWS: o.views || [], DENSITY: o.density || null,
   });
   return S;
 }
