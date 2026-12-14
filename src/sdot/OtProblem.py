@@ -135,7 +135,7 @@ class Tuning:
                   # 2D, N x N, N a power of two, square cells, the target on the box of the grid ), "dedicated" the same or an error,
                   # "cells" the generic solver on the grid's diagram ( `PowerDiagram_Grid` ). The dedicated solver's coarsest level,
                   # the tolerance of its coarse levels, the relative tolerance of its conjugate gradient
-                  grid_solver = "auto", grid_n0 = 64, grid_ctol = 1e-2, grid_cg_rtol = 1e-2 ):
+                  grid_solver = "auto", grid_n0 = 64, grid_ctol = 1e-2, grid_cg_rtol = 1e-2, grid_fallback = True ):
         self.step              = step
         self.linear_solver     = linear_solver
         self.linear_tol        = linear_tol
@@ -177,6 +177,8 @@ class Tuning:
         self.memory            = memory
         self.scratch_capacity  = scratch_capacity
         self.grid_solver       = grid_solver
+        # ( a dedicated 2D grid solve that fails goes to the generic solver: `False` for a caller with its own continuation )
+        self.grid_fallback     = bool( grid_fallback )
         self.grid_n0           = int( grid_n0 )
         self.grid_ctol         = float( grid_ctol )
         self.grid_cg_rtol      = float( grid_cg_rtol )

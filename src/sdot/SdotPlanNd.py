@@ -1396,7 +1396,7 @@ class SdotPlanNd( Displayable ):
         ended with"""
         st = self.stats
         if ( _GRID_ROBUST_ALL & 32 ) and not loom.is_traced( st[ "residual" ] ) and st[ "status" ] in ( "failure", "max iterations" ) \
-                and settings.continuation != "never":
+                and settings.continuation != "never" and settings.tuning.grid_fallback:
             note = f"{ st[ 'grid_solver' ] }: { st[ 'status' ] }, residual { float( st[ 'residual' ] ):.3e} after { int( st[ 'nb_iter' ] ) } steps"
             if verbose:
                 print( f"  the dedicated grid solver did not converge ( { note } ): the generic solver on the positions" )
