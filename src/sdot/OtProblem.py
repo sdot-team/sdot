@@ -417,6 +417,14 @@ class OtProblem:
         self.source = source
         self.target = target
 
+    def _snapshot( self ):
+        """this problem as it is now, without its kept solution: what a solution keeps of the problem it solves. The problem keeps
+        its last solution, so a solution keeping the problem back would be a reference cycle, and its memory ( a card's ) would
+        wait for the garbage collector."""
+        res = copy.copy( self )
+        res._last = None
+        return res
+
     # -- the inputs, adjustable ---------------------------------------------------------------
 
     @property

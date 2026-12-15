@@ -130,7 +130,8 @@ def quantization( target, positions, masses = None, *, start = "random", periodi
             callback( iteration, pb.source.positions, plan )
 
         b = plan.barycenters.value
-        ratio = ( float( ( ( b - x ) ** 2 ).sum() ) / nb_diracs / float( plan.cost ) ) ** 0.5
+        # on the host: the positions given may be NumPy while the barycenters are a tensor of the card
+        ratio = ( float( ( ( numpy.asarray( to_host( b ) ) - numpy.asarray( to_host( x ) ) ) ** 2 ).sum() ) / nb_diracs / float( plan.cost ) ) ** 0.5
         if ratio <= tol or iteration == max_iter:
             break
 

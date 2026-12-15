@@ -527,24 +527,27 @@ class PeriodicSetup:
                 stop_gradient = lambda x: x, array = lambda a, dt: np.asarray( a, dtype = float ), dtype_of = lambda x: float,
                 matmul = np.matmul, where = np.where, clip = np.clip, sum = lambda a, axis = None: np.sum( a, axis = axis ) )
             positions = np.asarray( positions, dtype = float )
+            array = ops.array
         else:
             import loom
-            ops = loom.ops()
+            from .groups import _arr
+            ops = loom.ops( positions )
+            array = lambda a, dt: _arr( positions, a, dt )      # ( the group's host arrays, on the device of the positions )
         dt = ops.dtype_of( positions )
 
         # the translations of the group: the parallelepiped of the lattice, centered on the support ( `anchor` )
         if len( B ):
             P = np.linalg.pinv( B )                      # [ d, r ]: `c = ( x - anchor ) P`
-            x = ops.stop_gradient( positions ) - ops.array( self.anchor, dt )
-            k = ops.matmul( x, ops.array( P, dt ) )
-            shift = ops.matmul( k - k % 1, ops.array( B, dt ) )
+            x = ops.stop_gradient( positions ) - array( self.anchor, dt )
+            k = ops.matmul( x, array( P, dt ) )
+            shift = ops.matmul( k - k % 1, array( B, dt ) )
             if together is not None:
                 # each seed moved by the translation that brings it nearest to its representative's folded position ( the
                 # rounded difference of their lattice coordinates ): a group across the edge stays in one piece
                 t = np.asarray( together, dtype = np.int64 )
                 e = k - k % 1
                 dk = ( k[ t ] - e[ t ] ) - ( k - e ) + 0.5
-                shift = shift - ops.matmul( dk - dk % 1, ops.array( B, dt ) )
+                shift = shift - ops.matmul( dk - dk % 1, array( B, dt ) )
         else:
             shift = 0 * positions
         y = positions - shift
@@ -552,17 +555,17 @@ class PeriodicSetup:
             return y, None, - shift
 
         # then the element of the group that brings it closest to the support
-        lo, hi = ops.array( self.support_lo, dt ), ops.array( self.support_hi, dt )
+        lo, hi = array( self.support_lo, dt ), array( self.support_hi, dt )
         best, best_M, best_c, best_dist = y, None, - shift, None
         n = y.shape[ 0 ]
         for a in self.maps:
             M, V = a[ :, :d ], a[ :, d ]
-            z = ops.matmul( y, ops.array( M.T, dt ) ) + ops.array( V, dt )
+            z = ops.matmul( y, array( M.T, dt ) ) + array( V, dt )
             zs = ops.stop_gradient( z )
             gap = zs - ops.clip( zs, lo, hi )
             dist = ops.sum( gap * gap, axis = 1 )
-            Mb = ops.array( np.broadcast_to( M, ( n, d, d ) ).copy(), dt )
-            cb = ops.matmul( - shift, ops.array( M.T, dt ) ) + ops.array( V, dt )
+            Mb = array( np.broadcast_to( M, ( n, d, d ) ).copy(), dt )
+            cb = ops.matmul( - shift, array( M.T, dt ) ) + array( V, dt )
             if best_dist is None:
                 best, best_M, best_c, best_dist = z, Mb, cb, dist
             else:
@@ -580,10 +583,17 @@ class PeriodicSetup:
     @staticmethod
     def unfold( points, M, c ):
         """the points of the folded frame taken back to the frame of the given positions: `M^T ( points - c )`"""
+        c, M = _beside( points, c ), _beside( points, M )
         if M is None:
             return points - c
         q = points - c
         return ( M * q[ :, :, None ] ).sum( axis = 1 ) if isinstance( q, np.ndarray ) else _ops_unfold( q, M )
+
+
+def _beside( x, a ):
+    """the Torch tensor `a` on the device of `x`: the fold of positions left on the host, applied to points computed on a card
+    ( anything else is returned as it is )"""
+    return a.to( x.device ) if hasattr( a, "to" ) and hasattr( x, "device" ) and not isinstance( a, np.ndarray ) else a
 
 
 def _ops_unfold( q, M ):

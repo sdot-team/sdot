@@ -973,8 +973,8 @@ class SdotPlanNd( Displayable ):
         if not loom.resolved_device().is_cpu and not on_card:
             raise NotImplementedError( f"SdotPlanNd: no solver for the device { loom.resolved_device() } ( the CPU, or a CUDA card in 2D and 3D )" )
         tun = settings.tuning
-        #: the problem this is the solution of
-        self.problem = problem
+        #: the problem this is the solution of, as it is now
+        self.problem = problem._snapshot()
         src_dist, dst_dist = problem.source, problem.target
         d = problem.nb_dims
 

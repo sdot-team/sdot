@@ -3228,3 +3228,25 @@ if test( "the_card_solves_a_radial_integrand" ):
             pd = PowerDiagram( pos, w, distribution = box, radial_func = RadialExp( eps ) )
             m = _host( pd.measures ).reshape( -1 )
             assert numpy.abs( m - 1 / n ).max() <= 1e-8, ( eps, numpy.abs( m - 1 / n ).max() )   # ( the solve's `tol` )
+
+
+if test( "a_dropped_plan_is_freed_without_the_garbage_collector" ):
+    # a reference cycle ( problem <-> solution ) kept the memory of a plan, a card's included, until the next collection
+    import gc
+    import weakref
+    import numpy
+    from sdot import Box, OtProblem, SumOfDiracs
+    x = numpy.random.default_rng( 0 ).random( ( 100, 2 ) )
+    gc.collect()
+    gc.disable()
+    try:
+        plan = OtProblem( SumOfDiracs( x ), Box( nb_dims = 2 ) ).solve()
+        kind = type( plan )                # ( no weak reference to a plan: we count the live ones )
+        live = lambda: sum( type( o ) is kind for o in gc.get_objects() )
+        refs = [ weakref.ref( a.value ) for a in ( plan.weights, plan.barycenters ) if hasattr( a, "value" ) ]   # ( loom's arrays: not in a numpy session )
+        assert live() == 1
+        del plan
+        assert live() == 0
+        assert all( r() is None for r in refs ), [ r() is None for r in refs ]
+    finally:
+        gc.enable()

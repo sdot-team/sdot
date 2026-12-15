@@ -39,13 +39,14 @@ if test( "max_iter_reached_warns" ):
 
 if test( "a_number_of_diracs_starts_them_in_the_support" ):
     import numpy
+    from loom.tensor.host import to_host          # ( on a card, the positions and the barycenters are tensors of the card )
     from sdot import ConvexHull, quantization        # the public API: arrays of the caller, views given to the callback
     from sdot.quantization import uniform_in_support
     tri = ConvexHull( [ [ 0, 0 ], [ 1, 0 ], [ 0, 1 ] ] )
     x0 = uniform_in_support( tri, 500, seed = 3 )
     assert x0.shape == ( 500, 2 ) and numpy.all( x0 >= 0 ) and numpy.all( x0.sum( axis = 1 ) <= 1 )
     seen = []
-    x = quantization( tri, 500, seed = 3, callback = lambda it, pos, plan: seen.append( numpy.asarray( pos ) ) )
+    x = quantization( tri, 500, seed = 3, callback = lambda it, pos, plan: seen.append( numpy.asarray( to_host( pos ) ) ) )
     assert numpy.array_equal( seen[ 0 ], x0 ) and x.shape == ( 500, 2 )
 
 
@@ -69,32 +70,35 @@ if test( "a_mesh_starts_its_diracs_by_mass" ):
 if test( "the_settings_of_the_transport_go_through" ):
     # `periodicity`, `target_mass` ( partial transport ) and `radial_func` reach the transports of the iterations
     import numpy
+    from loom.tensor.host import to_host
     from sdot import Box, RadialExp, quantization
+    host = lambda a: numpy.asarray( to_host( a ) )
     box = Box( nb_dims = 2 )
     # on a torus: a fixed point of Lloyd, the diracs at the barycenters of their cells ( which may lie across the period )
     last = {}
     def keep( it, pos, plan ):
-        last.update( pos = numpy.asarray( pos ), plan = plan )
+        last.update( pos = host( pos ), plan = plan )
     quantization( box, 40, seed = 0, periodicity = True, tol = 1e-3, callback = keep )
     pos, plan = last[ "pos" ], last[ "plan" ]
-    assert numpy.sqrt( ( ( numpy.asarray( plan.barycenters ) - pos ) ** 2 ).sum( axis = 1 ).mean() ) < 1e-2 / numpy.sqrt( 40 )
-    assert numpy.allclose( numpy.asarray( plan.cell_masses ), 1 / 40, atol = 1e-6 )
+    assert numpy.sqrt( ( ( host( plan.barycenters ) - pos ) ** 2 ).sum( axis = 1 ).mean() ) < 1e-2 / numpy.sqrt( 40 )
+    assert numpy.allclose( host( plan.cell_masses ), 1 / 40, atol = 1e-6 )
     # partial: the diracs take half of the square
     quantization( box, 30, seed = 1, target_mass = 0.5, callback = keep )
-    assert abs( float( numpy.asarray( last[ "plan" ].cell_masses ).sum() ) - 0.5 ) < 1e-4
+    assert abs( float( host( last[ "plan" ].cell_masses ).sum() ) - 0.5 ) < 1e-4
     # a radial integrand
-    assert numpy.asarray( quantization( box, 30, seed = 2, radial_func = RadialExp( 1e-3 ) ) ).shape == ( 30, 2 )
+    assert host( quantization( box, 30, seed = 2, radial_func = RadialExp( 1e-3 ) ) ).shape == ( 30, 2 )
 
 
 if test( "the_start_of_a_number_of_diracs_is_a_strategy" ):
     import numpy
+    from loom.tensor.host import to_host
     from scipy.spatial import cKDTree
     from sdot import ConvexHull, Image, quantization
     tri = ConvexHull( [ [ 0, 0 ], [ 1, 0 ], [ 0, 1 ] ] )
     x, y = numpy.mgrid[ 0:32, 0:32 ] / 32
     for target in ( tri, Image( 0.05 + numpy.exp( -( ( x - 0.3 )**2 + ( y - 0.3 )**2 ) / 0.02 ) ) ):
         seen = []
-        keep = lambda it, pos, plan: seen.append( numpy.asarray( pos ) )
+        keep = lambda it, pos, plan: seen.append( numpy.asarray( to_host( pos ) ) )
         out = quantization( target, 400, start = "lebesgue", seed = 0, max_iter = 1, tol = 1e3, callback = keep )
         assert out.shape == ( 400, 2 ) and seen[ 0 ].shape == ( 400, 2 )
         # no close pairs, contrary to random points
@@ -104,7 +108,7 @@ if test( "the_start_of_a_number_of_diracs_is_a_strategy" ):
     # a function of one's own
     mine = numpy.random.default_rng( 5 ).uniform( 0, 1, ( 30, 2 ) )
     seen = []
-    quantization( target, 30, start = lambda t, n, seed: mine, max_iter = 1, tol = 1e3, callback = lambda it, pos, plan: seen.append( numpy.asarray( pos ) ) )
+    quantization( target, 30, start = lambda t, n, seed: mine, max_iter = 1, tol = 1e3, callback = lambda it, pos, plan: seen.append( numpy.asarray( to_host( pos ) ) ) )
     assert numpy.array_equal( seen[ 0 ], mine )
 
     for bad in ( dict( positions = 10, start = "grid" ), dict( positions = mine, start = "lebesgue" ) ):
@@ -114,3 +118,17 @@ if test( "the_start_of_a_number_of_diracs_is_a_strategy" ):
             pass
         else:
             assert False, bad
+
+
+if test( "torch_target_and_numpy_positions" ):
+    # on a card the barycenters are a tensor of the card while the positions given stay on the host
+    import numpy
+    from sdot import ConvexHull, quantization
+    try:
+        import torch
+    except ImportError:
+        skip( "torch is not installed" )
+    square = ConvexHull( torch.tensor( [ [ 0.0, 0 ], [ 1, 0 ], [ 1, 1 ], [ 0, 1 ] ], dtype = torch.float64 ) )
+    x0 = numpy.random.default_rng( 4 ).uniform( 0, 1, ( 50, 2 ) )
+    x = quantization( square, x0, max_iter = 3, tol = 0.5 )
+    assert tuple( x.shape ) == ( 50, 2 )
