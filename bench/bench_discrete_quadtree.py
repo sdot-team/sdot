@@ -73,10 +73,42 @@ def mesh_of( leaves, n ):
     return Mesh( nodes = nodes, simplices = tri, values = values, degree = 0 )
 
 
+def pixel_levels( y, R, m, sigma ):
+    """leaves of the continuation INSIDE the pixels of an `R x R` grid: the occupied pixels are cut in `m x m`, their points
+    histogrammed there and smoothed by `sigma` sub-cells WITHOUT crossing the pixel ( the count of each pixel is kept ); the empty
+    pixels stay one leaf. Returns ( x0, y0, size, count ) of the leaves"""
+    C = numpy.histogram2d( y[ :, 0 ], y[ :, 1 ], bins = R, range = [ [ 0, 1 ], [ 0, 1 ] ] )[ 0 ]
+    occ = C > 0
+    ii, jj = numpy.nonzero( occ )
+    H = numpy.histogram2d( y[ :, 0 ], y[ :, 1 ], bins = R * m, range = [ [ 0, 1 ], [ 0, 1 ] ] )[ 0 ].reshape( R, m, R, m ).transpose( 0, 2, 1, 3 )[ ii, jj ]
+    if sigma > 0:
+        H = gaussian_filter( H, ( 0, sigma, sigma ), mode = "nearest" )
+    H = H * ( C[ ii, jj ] / H.sum( ( 1, 2 ) ) )[ :, None, None ]
+    a, b = numpy.meshgrid( numpy.arange( m ), numpy.arange( m ), indexing = "ij" )
+    sz = 1 / ( R * m )
+    x0 = ( ii[ :, None, None ] * m + a[ None ] ) * sz
+    y0 = ( jj[ :, None, None ] * m + b[ None ] ) * sz
+    full = numpy.stack( [ x0.reshape( -1 ), y0.reshape( -1 ), numpy.full( x0.size, sz ), H.reshape( -1 ) ], 1 )
+    ei, ej = numpy.nonzero( ~occ )
+    empty = numpy.stack( [ ei / R, ej / R, numpy.full( len( ei ), 1 / R ), numpy.zeros( len( ei ) ) ], 1 )
+    return numpy.concatenate( [ full, empty ] )
+
+
+def continuation_in_pixels( x, y, R, w, add, kind, n, levels ):
+    for m, sg in levels:
+        leaves = pixel_levels( y, R, m, sg )
+        w, st, t = run( x, mesh_of( leaves, n ), w, 1e-3 )
+        add( kind = kind, n = n, stage = f"in-pixel m={ m } s={ sg }", leaves = len( leaves ), status = str( st[ "status" ] ), nb_iter = int( st[ "nb_iter" ] ), t = t )
+        if str( st[ "status" ] ) != "converged" and str( st[ "status" ] ) != "converged (aggregated)":
+            break
+    return w
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument( "--ns", default = "1000" )
     ap.add_argument( "--kinds", default = "uniform,clusters" )
+    ap.add_argument( "--inpixel", default = "", help = "continuation inside the pixels, e.g. 2:1,4:2,4:1,8:2,8:1 ( m:sigma )" )
     a = ap.parse_args()
     out = os.environ.get( "ERRAND_OUT_DIR" ) or sys.exit( "run with errand -o" )
     rows = [ ]
@@ -101,6 +133,18 @@ if __name__ == "__main__":
                 w, st, t = run( x, d, w )
                 add( kind = kind, n = n, stage = name, status = str( st[ "status" ] ), nb_iter = int( st[ "nb_iter" ] ), t = t )
             w_pix = w
+            if a.inpixel:
+                lv = [ ( int( q.split( ":" )[ 0 ] ), float( q.split( ":" )[ 1 ] ) ) for q in a.inpixel.split( "," ) ]
+                tq0 = time.perf_counter()
+                w = continuation_in_pixels( x, y, 2 * r, w, add, kind, n, lv )
+                add( kind = kind, n = n, stage = "in-pixel total", t = time.perf_counter() - tq0 )
+                tree = cKDTree( y )
+                _, _, e0, T = exact_from( x, y, candidates( x, y, w, 32 ) )
+                exact = tree.query( T )[ 1 ]
+                near1 = candidates( x, y, w, 1 ).reshape( -1 )
+                _, _, e8, _ = exact_from( x, y, candidates( x, y, w, 8 ) )
+                add( kind = kind, n = n, stage = "end in-pixel", hit = float( ( near1[ exact ] == numpy.arange( n ) ).mean() ), edges_k8 = e8 )
+                continue
             tq = time.perf_counter()
             leaves = quadtree( y, r )
             M = mesh_of( leaves, n )
