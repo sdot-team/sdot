@@ -44,7 +44,7 @@ sdot alone goes further: on the H100, 1e7 diracs take 32 s ( 9.7 GB on the card 
 fit in the 80 GB of the card ( the solve asks for about 100 GB: a little under 1 KB per dirac ). On 24 CPU cores, 1e7
 takes 166 s ( 20 GB ). Time per dirac grows a little with `n`, because the Newton method needs more iterations ( 22, 33, 49 at
 3e6, 1e7, 5e7 ). The first solve of a size is slower than the next ( 102 s then 32 s at 1e7 on the card ): the figures are the
-best of two. GeomLoss was not run beyond 1e6, where it already needs 126 s for a map good to 0.3 spacing.
+best of two. GeomLoss ( same card, double precision, targets on a lattice ) needs 33 s at 3e6 for a map good to 1 spacing ( sdot: 4.9 s ), and 360 s at 1e7 for a map within 1.4 spacing ( sdot: 32 s ); nothing sharper finished at 1e7 within 25 minutes. Its time grows roughly as `n²` ( KeOps is exact, the multiscale scheme only coarsens it ), so 5e7 would take hours: it was not run, and the sdot reference itself did not reach its tolerance there in 200 iterations.
 
 The error on `W2^2` follows another order than the error on the map: the entropic bias and the discretization error have
 opposite signs and can cancel. So a good cost does not imply a good map.
@@ -121,8 +121,13 @@ diracs whose barycenter is nearest to their target in the exact assignment:
   come very close, and `sigma` has to go under that gap. Its smallest value shrinks with `n`.
 * **A diagram of gaussians costs about 3000 times a diagram of a constant density** ( 24 us per cell on the H100 at 1e4,
   against 0.009 us at 1e7 ): the exact integral of each term over each cell, with `erf`s. The tree is there; what is left is the cost of one term.
-* **Starting the next width from the previous weights, or from their extrapolation in `sigma`, brings nothing**: with a
-  ratio of 4 between widths the solve stagnates, with 2 it costs about the same as one solve from nothing.
+* **A better start does not help where it matters.** Going down by `sqrt( 2 )` each stage, with each stage started from the
+  previous weights, from their extrapolation in `s`, `s^2` or `log s`, or from the tangent `dw/ds` ( a difference of two
+  solves of the same problem: the implicit derivative, to 1e-3 ), the Newton iterations per stage are 3 to 5 for `c >= 1/4`
+  with the tangent ( 4 to 8 without ), then climb whatever the start: 9, 11, 39 for the tangent at `c` = 1/16, 1/23, 1/32 ( 9, 18, 23
+  warm ), and no start converges below `c` of about 1/45 ( 1e3 points, `bench_discrete_gaussians_tangent.py` ). The tangent
+  costs a solve per stage and brings nothing in the end. What limits it is the conditioning of the Newton system at a small
+  width, not the start.
 
 So the semi-discrete solver can do discrete-discrete this way, but a first guess for an exact solver ( above ) or an
 entropic solver does the job faster, and with this solver the ground truth is not reached.

@@ -1801,6 +1801,56 @@
    "status": "PASS",
    "params": {
     "method": "geomloss",
+    "n": 10000000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "best"
+   },
+   "results": {
+    "n": 10000000,
+    "dim": 2,
+    "m": 1.2313554194527807,
+    "error": 1.2313554194527807,
+    "cost_error": 0.0012464961569230721,
+    "t_total_wall": 1710.5948301670142,
+    "gpu_gb": 3.73046875,
+    "blur": 0.0003,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 10000000,
+    "dim": 2,
+    "m": 1.4378202773592743,
+    "error": 1.4378202773592743,
+    "cost_error": 0.0012814390368606709,
+    "t_total_wall": 360.25181496702135,
+    "gpu_gb": 3.73046875,
+    "blur": 0.01,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
     "n": 3000,
     "dim": 2,
     "ratio": 1,
@@ -2090,6 +2140,56 @@
     "cost_error": 0.0004460873087814605,
     "t_total_wall": 1.7471578549593687,
     "gpu_gb": 0.45703125,
+    "blur": 0.01,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 3000000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "best"
+   },
+   "results": {
+    "n": 3000000,
+    "dim": 2,
+    "m": 0.5416361742729597,
+    "error": 0.5416361742729597,
+    "cost_error": 0.0014298901048425583,
+    "t_total_wall": 694.4126995201223,
+    "gpu_gb": 1.5546875,
+    "blur": 0.003,
+    "scaling": 0.99
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 3000000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 3000000,
+    "dim": 2,
+    "m": 0.9660298198176991,
+    "error": 0.9660298198176991,
+    "cost_error": 0.001503799143089699,
+    "t_total_wall": 33.41004506708123,
+    "gpu_gb": 1.5546875,
     "blur": 0.01,
     "scaling": 0.9
    }
@@ -4467,6 +4567,31 @@
     "gpu_gb": 0.408203125,
     "blur": 0.001,
     "scaling": 0.99
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 3000000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 3000000,
+    "dim": 2,
+    "m": 0.9660298198176991,
+    "error": 0.9660298198176991,
+    "cost_error": 0.001503799143089699,
+    "t_total_wall": 33.41004506708123,
+    "gpu_gb": 1.5546875,
+    "blur": 0.01,
+    "scaling": 0.9
    }
   },
   {

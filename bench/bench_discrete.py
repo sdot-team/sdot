@@ -59,6 +59,16 @@ def sdot_solve( x, rtol ):
     return OtProblem( SumOfDiracs( x ), Polytope( A, b ) ).solve( Iterative( tol = 0.0, max_iter = 200, tuning = Tuning( mass_rtol = rtol ) ) )
 
 
+def lattice_targets( m ):
+    """about `m` points of equal masses on the centres of a square lattice cut by the pentagon ( 2D ): a close to optimal
+    quantization ( W2 of about 0.41 h, against 0.38 h for the hexagonal one ), made in no time for the sizes where Lloyd's is not"""
+    step = numpy.sqrt( 0.92 / m )
+    g = ( numpy.arange( int( numpy.ceil( 1 / step ) ) ) + 0.5 ) * step
+    x, y = numpy.meshgrid( g, g, indexing = "ij" )
+    p = numpy.stack( [ x.reshape( -1 ), y.reshape( -1 ) ], 1 )
+    return p[ ( p[ :, 0 ] < 1 ) & ( p[ :, 1 ] < 1 ) & ( p.sum( axis = 1 ) <= 1.6 ) ]
+
+
 @errand.memo( version = 1 )
 def quantize( m, d, seed, max_iter ):
     """`m` points of equal masses quantizing the pentagon ( Lloyd ), and W2 between them and the density"""
@@ -128,6 +138,9 @@ def one_case( c ):
         z = numpy.random.default_rng( c[ "seed" ] + 1 ).random( ( 4 * m * d, d ) )
         y = { "points": z[ z.sum( axis = 1 ) <= 0.8 * d ][ :m ], "w2": None }
         assert len( y[ "points" ] ) == m
+    elif method != "sdot" and c.get( "lattice" ):
+        y = { "points": lattice_targets( m ), "w2": None }
+        m = len( y[ "points" ] )
     else:
         y = quantize( m, d, c[ "seed" ], c[ "lloyd" ] ) if method != "sdot" else None
     x = diracs( n, d, c[ "seed" ] )
@@ -222,6 +235,7 @@ def main():
     ap.add_argument( "--reps", type = int, default = 3 )
     ap.add_argument( "--seed", type = int, default = 0 )
     ap.add_argument( "--lloyd", type = int, default = 100, help = "Lloyd iterations at most, for the points of the pentagon" )
+    ap.add_argument( "--lattice", action = "store_true", help = "targets of geomloss / POT on a lattice cut by the pentagon ( no Lloyd ): for large n; 2D" )
     ap.add_argument( "--no-ref", action = "store_true", help = "for high dimensions: times and memory only ( no sdot reference, random target points ), not for sdot" )
     ap.add_argument( "--timeout", type = float, default = 900, help = "seconds, per case" )
     ap.add_argument( "--emd-max", type = float, default = 1.5e8, help = "largest n * m for emd" )
@@ -255,7 +269,7 @@ def main():
                         for blur, scaling in [ ( b_, s_ ) for b_ in ( [ float( v ) for v in ( a.blurs if method == "geomloss" else a.sinkhorn_blurs ).split( "," ) ] if method in ( "geomloss", "sinkhorn" ) else [ None ] ) for s_ in scalings ]:
                             cases.append( dict( method = method, n = n, d = d, m = n if method == "sdot" else m, device = dev, blur = blur,
                                                 rtol = a.rtol, scaling = scaling, backend = a.backend, dtype = a.dtype, threads = a.threads,
-                                                reps = a.reps, seed = a.seed, lloyd = a.lloyd, no_ref = a.no_ref ) )
+                                                reps = a.reps, seed = a.seed, lloyd = a.lloyd, no_ref = a.no_ref, lattice = a.lattice ) )
 
     rows_path = Path( out_dir ) / "rows.json"
     rows = [ ]
