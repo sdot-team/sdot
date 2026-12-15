@@ -61,6 +61,7 @@ export default defineConfig({
             { text: 'Performance',              link: '/guide/performance', collapsed: true, items: [
               { text: 'Power Diagrams',         link: '/guide/performance-diagram' },
               { text: '1D Transport',           link: '/guide/performance-1d' },
+              { text: 'Discrete-Discrete Solvers', link: '/guide/performance-discrete' },
               { text: 'Summary and Protocol',   link: '/guide/performance-setup' },
             ] },
             { text: 'Background',               link: '/guide/background' },

@@ -7,6 +7,9 @@ const byName = Object.fromEntries( files.map( m => [ m.name, m ] ) )
 // the machines of a tab: `x86`, `arm` ( the CPU ones, the first is the page's ), `cuda` ( the cards )
 export const sources = tab => ( SOURCES[ tab ] ?? [] ).map( n => byName[ n ] ).filter( Boolean )
 
+// one machine by its name, for a chart of its own data ( `machine` )
+export const machine = n => byName[ n ]
+
 // a run's kind: its own ( an environment with a card runs both ), else its environment's ( the files before that )
 export const kindOf = ( mach, run ) => run.kind ?? mach.envs?.[ run.env ]?.kind ?? 'cpu'
 // the kinds an environment ran, each with what it ran on

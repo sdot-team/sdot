@@ -363,6 +363,26 @@ export const CHARTS = {
       { label: 'generic', color: 1, m: { job: 'grid', solver: 'generic' }, v: gridNs, gpu: { m: { job: 'gpu_grid', solver: 'generic' }, v: gridNs } },
     ],
   },
+  // AGAINST DISCRETE-DISCRETE SOLVERS ( `performance-discrete.md`, data: `bench/discrete_page.py` ). `l1`, `l03`: the
+  // fastest setting of a swept solver whose map error is at most 1 ( 0.3 ) spacing
+  discrete_n: {
+    machine: 'discrete', x: 'n', xLabel: 'diracs', total: true, cores: false, unit: 'of one solve, 2D, in double',
+    rows: [ { label: 'H100', m: { dim: 2, device: 'h100' } }, { label: '24 CPU cores ( Xeon 8468 )', m: { dim: 2, device: 'cpu24' } } ],
+    series: [
+      { label: 'sdot', m: { method: 'sdot' }, v: wall9 },
+      { label: 'GeomLoss, map to 1 spacing', color: 1, dash: true, m: { method: 'geomloss', pick: 'l1' }, v: wall9 },
+      { label: 'GeomLoss, map to 0.3 spacing', color: 1, m: { method: 'geomloss', pick: 'l03' }, v: wall9 },
+      { label: 'POT sinkhorn_log, map to 1 spacing', color: 3, m: { method: 'sinkhorn', pick: 'l1' }, v: wall9 },
+    ],
+  },
+  discrete_dim: {
+    machine: 'discrete', x: 'dim', cores: false, unit: 'of one solve ( sdot: on the card up to 3D, on 16 CPU threads after )',
+    rows: [ 1e4, 1e5 ].map( n => ( { label: `n = ${ exp0( n ) }`, m: { n, ratio: 1, pick: undefined } } ) ),
+    series: [
+      { label: 'sdot', m: { method: 'sdot', pick: 'exact' }, v: wall9 },
+      { label: 'GeomLoss, fastest setting', color: 1, m: { method: 'geomloss', device: 'gpu', pick: 'fastest' }, v: wall9 },
+    ],
+  },
   // POT against sdot: the time over the relative error on W2 ( `x: 'error'` ), in double; sdot, exact, is a level ( `exact` ),
   // one per thread count and one on the card
   one_d_pot: {

@@ -6,7 +6,7 @@
 // ( `gpu: { m, v }` ), the cards side by side ( `cudaView` ).
 import { computed, ref } from 'vue'
 import { CHARTS } from './benchTables.js'
-import { sources, hwOf, cpuName, gpuName, smsOf, smClockOf, findAll, kindOf } from './benchData.js'
+import { sources, machine, hwOf, cpuName, gpuName, smsOf, smClockOf, findAll, kindOf } from './benchData.js'
 import { TABS } from './perfTab.js'
 import BenchTable from './BenchTable.vue'
 import TabBar from './TabBar.vue'
@@ -53,12 +53,14 @@ const REF_THREADS = 64
 const tab = ref( 'x86' )
 const buildView = t => {
   const c = CHARTS[ props.chart ]
-  if ( !c || ( t === 'cuda' && c.x !== 'n' ) ) return null
+  if ( !c || ( !c.machine && t === 'cuda' && c.x !== 'n' ) ) return null
   // ( `x: 'error'`: the relative error of each run along a log axis, read like the points )
   const byErr = c.x === 'error', byN = c.x === 'n' || byErr, byDim = c.x === 'dim'
-  const onCuda = t === 'cuda'
-  const cpu = sources( onCuda ? 'x86' : t )[ 0 ], gpus = onCuda ? sources( 'cuda' ) : []
-  const cpuThreads = onCuda ? REF_THREADS : hwOf( cpu, 'cpu' ).physical_cores ?? 'all'
+  // ( `machine`: a chart of one data file, its runs of kind `gpu`, without tabs )
+  const onCuda = !c.machine && t === 'cuda', K = c.machine ? 'gpu' : 'cpu'
+  const cpu = c.machine ? machine( c.machine ) : sources( onCuda ? 'x86' : t )[ 0 ], gpus = onCuda ? sources( 'cuda' ) : []
+  if ( !cpu ) return null
+  const cpuThreads = onCuda ? REF_THREADS : hwOf( cpu, K ).physical_cores ?? 'all'
   const cards = gpus.map( ( mach, k ) => { const hw = hwOf( mach, 'gpu' ); return { name: gpuName( hw ), sms: smsOf( hw ), shape: SHAPES[ k ], k } } )
   // a point of a run: x the threads ( or the card's SMs ), or the number of diracs
   // ( over the errors, a curve joins its points in the order of their size, `m`: the error need not decrease with it )
@@ -73,7 +75,7 @@ const buildView = t => {
   const panels = c.rows.filter( row => row.on !== 'gpu' ).map( row => ( {
     // ( a card's panel: named after the first card that ran one of its series )
     label: row.on === 'gpu' ? row.label.replace( '{card}', gpuName( hwOf( gpus.find( g => c.series.some( s => s.card && findAll( g, 'gpu', row, s.card.m ).length ) ) ?? gpus[ 0 ], 'gpu' ) ) )
-                            : row.label.replace( '{cpu}', cpuName( hwOf( cpu, 'cpu' ) ) ),
+                            : row.label.replace( '{cpu}', cpuName( hwOf( cpu, K ) ) ),
     series: c.series.map( ( s, i ) => {
       let m = typeof s.m === 'function' ? s.m( row ) : s.m
       if ( onCuda ) {
@@ -83,7 +85,7 @@ const buildView = t => {
       if ( s.exact ) {
         // an exact method: no error to place it on, a level at its time ( on a card's panel, its `card` run )
         const r = row.on === 'gpu' ? ( s.card ? gpus.map( g => findAll( g, 'gpu', row, s.card.m )[ 0 ] ).find( Boolean ) : null )
-                                   : findAll( cpu, 'cpu', row, m )[ 0 ]
+                                   : findAll( cpu, K, row, m )[ 0 ]
         return { label: s.label, i: s.color ?? i, dash: false, line: [], dots: [], cardLines: [], level: r ? s.v( r ) : null }
       }
       if ( row.on === 'gpu' ) {
@@ -93,7 +95,7 @@ const buildView = t => {
         const line = mach ? curve( mach, 'gpu', row, s.card.m, s.card.v ?? s.v ).map( p => ( { ...p, onCard: gpuName( hwOf( mach, 'gpu' ) ) } ) ) : []
         return { label: s.label, i: s.color ?? i, dash: s.dash, line, dots: [], cardLines: [] }
       }
-      const line = curve( cpu, 'cpu', row, m, row.v ?? s.v )
+      const line = curve( cpu, K, row, m, row.v ?? s.v )
       // a SEQUENTIAL program ( `flat` ): its one run on one thread holds at every thread count, drawn flat and dashed to the
       // last one, with no point where nothing was measured
       const flat = s.flat && !byN && !byDim && line.length === 1 && line[ 0 ].x === 1 && cpuThreads > 1
@@ -160,7 +162,7 @@ const buildView = t => {
   const usedCards = cards.filter( k => all.some( p => p.card === k ) )
   // OVER THE DIRACS ( or the errors ), one entry per series and machine: a card's curve takes its series' colour and the card's
   // marker ( a colour per card would merge the series on a card )
-  const cpuLabel = `${ cpuName( hwOf( cpu, 'cpu' ) ) }, ${ cpuThreads } cores`
+  const cpuLabel = `${ cpuName( hwOf( cpu, K ) ) }, ${ cpuThreads } cores`
   const entries = !byN || byDim ? null : c.series.flatMap( ( s, i ) => {
     const runs = panels.map( p => p.series[ i ] )
     const out = runs.some( r => r.line.length || r.level > 0 ) ? [ { label: typeof c.cores === 'string' ? `${ s.label }, ${ cpuName( hwOf( cpu, 'cpu' ) ) }, ${ c.cores }` : c.cores !== false ? `${ s.label }, ${ cpuLabel }` : s.label, i: s.color ?? i, dash: s.dash } ] : []   // ( `cores`: a string names the threads, `false` none )
@@ -169,7 +171,7 @@ const buildView = t => {
         out.push( { label: `${ s.label }, ${ k.name }`, i: s.color ?? i, dash: s.dash, card: k } )
     return out
   } )
-  return { panels, xticks, cycles, byN, byDim, byErr, unit: c.unit, cpuName: cpuName( hwOf( cpu, 'cpu' ) ), cpuThreads, cores: c.cores !== false, xLabel: c.xLabel, total: c.total,
+  return { panels, xticks, cycles, byN, byDim, byErr, unit: c.unit, errName: c.errName, cpuName: cpuName( hwOf( cpu, K ) ), cpuThreads, cores: c.cores !== false, xLabel: c.xLabel, total: c.total,
            series: c.series.map( ( s, i ) => ( { label: s.label, i: s.color ?? i, dash: s.dash } ) ), cards: usedCards, entries,
            hasIdeal: panels.some( p => p.ideal ), estimated: all.some( p => p.est ) }
 }
@@ -207,7 +209,7 @@ const buildCuda = () => {
 }
 const cudaView = computed( () => buildCuda() )
 // the tabs this chart has: a CPU one needs its machine's runs, Cuda a table
-const tabs = computed( () => TABS.filter( t => t.id === 'cuda' ? cudaView.value || CHARTS[ props.chart ]?.cuda || buildView( 'cuda' ) : buildView( t.id ) ) )
+const tabs = computed( () => CHARTS[ props.chart ]?.machine ? [] : TABS.filter( t => t.id === 'cuda' ? cudaView.value || CHARTS[ props.chart ]?.cuda || buildView( 'cuda' ) : buildView( t.id ) ) )
 if ( !tabs.value.some( t => t.id === tab.value ) && tabs.value.length ) tab.value = tabs.value[ 0 ].id
 
 // the marker of a card's point, centred on ( x, y )
@@ -218,7 +220,7 @@ const shape = ( kind, x, y, r = 5.5 ) => kind === 'square' ? `M${ x - r * .8 },$
 
 <template>
   <div v-if="CHARTS[ chart ]">
-  <TabBar v-model="tab" :tabs="tabs" />
+  <TabBar v-if="tabs.length" v-model="tab" :tabs="tabs" />
   <div v-if="tab === 'cuda' && cudaView" class="bench-chart">
     <table>
       <thead>
@@ -268,7 +270,7 @@ const shape = ( kind, x, y, r = 5.5 ) => kind === 'square' ? `M${ x - r * .8 },$
         </svg>
       </figure>
     </div>
-    <p class="bench-note">{{ view.byDim ? `Time, ${ view.unit }: semi-log, the dimension along a linear axis.` : view.byErr ? `Time against the relative error, ${ view.unit }; a curve joins the runs of a method in the order of their size.`
+    <p class="bench-note">{{ view.byDim ? `Time, ${ view.unit }: semi-log, the dimension along a linear axis.` : view.byErr ? `Time against the ${ view.errName ?? 'relative error' }, ${ view.unit }; a curve joins the runs of a method in the order of their size.`
                            : view.byN ? ( view.total ? `Total time ${ view.unit }: a slope of one decade per decade is linear.` : `Time ${ view.unit }: flat is linear in the number of diracs.` )
                            : view.cycles ? `Cycles ${ view.unit }: the time times the clock, the median of the clocks measured on the machine at that thread count ( the cores' on the CPU, the SMs' on a card${ view.estimated ? '; a card that recorded none at its usual clock' : '' } ): one run's sample is too noisy.`
                            : `Time ${ view.unit }: these runs recorded no clock, so the cycles cannot be computed.` }}

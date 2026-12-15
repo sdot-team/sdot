@@ -1,0 +1,4723 @@
+{
+ "name": "discrete",
+ "updated": "2026-12-14",
+ "envs": {
+  "lmo": {
+   "kinds": {
+    "gpu": {
+     "hw": {
+      "host": "lmo",
+      "cpu": "Intel(R) Xeon(R) W-2145 CPU @ 3.70GHz",
+      "cores": 16,
+      "physical_cores": 8,
+      "ram_gb": 31.0,
+      "gpus": "NVIDIA GeForce RTX 2080 Ti, 11264 MiB"
+     }
+    }
+   },
+   "stamp": "2026-12-14"
+  }
+ },
+ "rows": [
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "emd",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "best"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.4859631329848627,
+    "error": 0.4859631329848627,
+    "cost_error": 0.010457758072007712,
+    "t_total_wall": 0.12277268501929939,
+    "gpu_gb": 0.2265625,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "emd",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.4859631329848627,
+    "error": 0.4859631329848627,
+    "cost_error": 0.010457758072007712,
+    "t_total_wall": 0.12277268501929939,
+    "gpu_gb": 0.2265625,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "emd",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "gpu",
+    "pick": "best"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.1349879375542581,
+    "error": 0.1349879375542581,
+    "cost_error": 0.001786553027644977,
+    "t_total_wall": 0.7085241749882698,
+    "gpu_gb": 0.30078125,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "emd",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "gpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.1349879375542581,
+    "error": 0.1349879375542581,
+    "cost_error": 0.001786553027644977,
+    "t_total_wall": 0.7085241749882698,
+    "gpu_gb": 0.30078125,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "emd",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "best"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 0.48541681989265,
+    "error": 0.48541681989265,
+    "cost_error": 0.0010679654631972051,
+    "t_total_wall": 22.44110137107782,
+    "gpu_gb": 2.46484375,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "emd",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 0.48541681989265,
+    "error": 0.48541681989265,
+    "cost_error": 0.0010679654631972051,
+    "t_total_wall": 22.44110137107782,
+    "gpu_gb": 2.46484375,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "emd",
+    "n": 3000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "best"
+   },
+   "results": {
+    "n": 3000,
+    "dim": 2,
+    "m": 0.4927220054401316,
+    "error": 0.4927220054401316,
+    "cost_error": 0.004185355943947934,
+    "t_total_wall": 1.4491510570514947,
+    "gpu_gb": 0.431640625,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "emd",
+    "n": 3000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 3000,
+    "dim": 2,
+    "m": 0.4927220054401316,
+    "error": 0.4927220054401316,
+    "cost_error": 0.004185355943947934,
+    "t_total_wall": 1.4491510570514947,
+    "gpu_gb": 0.431640625,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "emd",
+    "n": 3000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "gpu",
+    "pick": "best"
+   },
+   "results": {
+    "n": 3000,
+    "dim": 2,
+    "m": 0.1400377083725495,
+    "error": 0.1400377083725495,
+    "cost_error": 0.0006897613833861876,
+    "t_total_wall": 8.278680777992122,
+    "gpu_gb": 1.109375,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "emd",
+    "n": 3000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "gpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 3000,
+    "dim": 2,
+    "m": 0.1400377083725495,
+    "error": 0.1400377083725495,
+    "cost_error": 0.0006897613833861876,
+    "t_total_wall": 8.278680777992122,
+    "gpu_gb": 1.109375,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu",
+    "pick": "best"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.3953625594275377,
+    "error": 0.3953625594275377,
+    "cost_error": 0.0006697627691795685,
+    "t_total_wall": 1.142976570990868,
+    "gpu_gb": null,
+    "blur": 0.003,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.3953625594275377,
+    "error": 0.3953625594275377,
+    "cost_error": 0.0006697627691795685,
+    "t_total_wall": 1.142976570990868,
+    "gpu_gb": null,
+    "blur": 0.003,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu24",
+    "pick": "best"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.39536357515494147,
+    "error": 0.39536357515494147,
+    "cost_error": 0.0006696353701609492,
+    "t_total_wall": 0.20172841986641288,
+    "gpu_gb": null,
+    "blur": 0.003,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu24",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.6837818623249281,
+    "error": 0.6837818623249281,
+    "cost_error": 0.07199381022601396,
+    "t_total_wall": 0.12342879199422896,
+    "gpu_gb": null,
+    "blur": 0.003,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "best"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.17358174035190072,
+    "error": 0.17358174035190072,
+    "cost_error": 0.00834637270087115,
+    "t_total_wall": 0.23112156498245895,
+    "gpu_gb": 0.234375,
+    "blur": 0.01,
+    "scaling": 0.99
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.683792242256102,
+    "error": 0.683792242256102,
+    "cost_error": 0.07199354502913155,
+    "t_total_wall": 0.008597976993769407,
+    "gpu_gb": 0.234375,
+    "blur": 0.003,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "best"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.17358336056803322,
+    "error": 0.17358336056803322,
+    "cost_error": 0.008346332230637188,
+    "t_total_wall": 0.17227579792961478,
+    "gpu_gb": 0.80859375,
+    "blur": 0.01,
+    "scaling": 0.99
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.5858649439960535,
+    "error": 0.5858649439960535,
+    "cost_error": 0.08160857378533885,
+    "t_total_wall": 0.006546300835907459,
+    "gpu_gb": 0.80859375,
+    "blur": 0.01,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "cpu24",
+    "pick": "best"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.1732071570673558,
+    "error": 0.1732071570673558,
+    "cost_error": 0.007283466584180288,
+    "t_total_wall": 2.2098394660279155,
+    "gpu_gb": null,
+    "blur": 0.003,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "cpu24",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.6092825334778453,
+    "error": 0.6092825334778453,
+    "cost_error": 0.07675923253724225,
+    "t_total_wall": 0.5047044020611793,
+    "gpu_gb": null,
+    "blur": 0.003,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "gpu",
+    "pick": "best"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.09190892079711717,
+    "error": 0.09190892079711717,
+    "cost_error": 0.021242672527805095,
+    "t_total_wall": 0.9785168099915609,
+    "gpu_gb": 0.50390625,
+    "blur": 0.01,
+    "scaling": 0.99
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "gpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.5742625529869329,
+    "error": 0.5742625529869329,
+    "cost_error": 0.09186630924949639,
+    "t_total_wall": 0.027039973996579647,
+    "gpu_gb": 0.50390625,
+    "blur": 0.01,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "h100",
+    "pick": "best"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.09190846180347204,
+    "error": 0.09190846180347204,
+    "cost_error": 0.021242762095189462,
+    "t_total_wall": 0.4298812698107213,
+    "gpu_gb": 1.3359375,
+    "blur": 0.01,
+    "scaling": 0.99
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "h100",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.5742629675897758,
+    "error": 0.5742629675897758,
+    "cost_error": 0.09186639386492024,
+    "t_total_wall": 0.012240292970091105,
+    "gpu_gb": 1.3359375,
+    "blur": 0.01,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu",
+    "pick": "best"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 0.2731590618180295,
+    "error": 0.2731590618180295,
+    "cost_error": 0.0016589933285898226,
+    "t_total_wall": 2.4879894950427115,
+    "gpu_gb": null,
+    "blur": 0.003,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 0.2731590618180295,
+    "error": 0.2731590618180295,
+    "cost_error": 0.0016589933285898226,
+    "t_total_wall": 2.4879894950427115,
+    "gpu_gb": null,
+    "blur": 0.003,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu24",
+    "pick": "best"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 0.27315915355221504,
+    "error": 0.27315915355221504,
+    "cost_error": 0.0016588619020628831,
+    "t_total_wall": 1.4441396929323673,
+    "gpu_gb": null,
+    "blur": 0.003,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu24",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 0.8166283752015293,
+    "error": 0.8166283752015293,
+    "cost_error": 0.016532665212922064,
+    "t_total_wall": 0.7732795088086277,
+    "gpu_gb": null,
+    "blur": 0.003,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "best"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 0.18675922548229668,
+    "error": 0.18675922548229668,
+    "cost_error": 0.0006168020229868076,
+    "t_total_wall": 1.1070372449466959,
+    "gpu_gb": 0.369140625,
+    "blur": 0.003,
+    "scaling": 0.99
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 0.7933866763298165,
+    "error": 0.7933866763298165,
+    "cost_error": 0.019489089050893214,
+    "t_total_wall": 0.04034759697970003,
+    "gpu_gb": 0.462890625,
+    "blur": 0.01,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "best"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 0.18675964334441678,
+    "error": 0.18675964334441678,
+    "cost_error": 0.0006167941257681665,
+    "t_total_wall": 1.3536124189849943,
+    "gpu_gb": 0.87109375,
+    "blur": 0.003,
+    "scaling": 0.99
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 0.7933884740901225,
+    "error": 0.7933884740901225,
+    "cost_error": 0.01948920635322114,
+    "t_total_wall": 0.04222037992440164,
+    "gpu_gb": 0.873046875,
+    "blur": 0.01,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "cpu24",
+    "pick": "best"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 0.22224297312802951,
+    "error": 0.22224297312802951,
+    "cost_error": 0.001195336047657283,
+    "t_total_wall": 3.8921860170084983,
+    "gpu_gb": null,
+    "blur": 0.001,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "cpu24",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 0.8031711024764966,
+    "error": 0.8031711024764966,
+    "cost_error": 0.01762607268025775,
+    "t_total_wall": 1.6808545200619847,
+    "gpu_gb": null,
+    "blur": 0.003,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "gpu",
+    "pick": "best"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 0.094421362170993,
+    "error": 0.094421362170993,
+    "cost_error": 0.0020221796577240825,
+    "t_total_wall": 1.1321730769705027,
+    "gpu_gb": 0.423828125,
+    "blur": 0.003,
+    "scaling": 0.99
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "gpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 0.7930456922437512,
+    "error": 0.7930456922437512,
+    "cost_error": 0.01959784033761708,
+    "t_total_wall": 0.04704636102542281,
+    "gpu_gb": 0.880859375,
+    "blur": 0.01,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "h100",
+    "pick": "best"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 0.09442097618738571,
+    "error": 0.09442097618738571,
+    "cost_error": 0.0020223744835672574,
+    "t_total_wall": 1.6002962170168757,
+    "gpu_gb": 0.923828125,
+    "blur": 0.003,
+    "scaling": 0.99
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "h100",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 0.7930459625128318,
+    "error": 0.7930459625128318,
+    "cost_error": 0.01959776853988042,
+    "t_total_wall": 0.07839259109459817,
+    "gpu_gb": 0.923828125,
+    "blur": 0.01,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 3,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "best"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 3,
+    "m": 0.159,
+    "error": 0.159,
+    "cost_error": 0.226,
+    "t_total_wall": 0.1279,
+    "gpu_gb": 0.39,
+    "blur": 0.03,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 3,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 3,
+    "m": 0.256,
+    "error": 0.256,
+    "cost_error": 0.262,
+    "t_total_wall": 0.05245,
+    "gpu_gb": 0.39,
+    "blur": 0.03,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 4,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "best"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 4,
+    "m": 0.229,
+    "error": 0.229,
+    "cost_error": 0.182,
+    "t_total_wall": 0.1425,
+    "gpu_gb": 0.18,
+    "blur": 0.03,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 4,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 4,
+    "m": 0.301,
+    "error": 0.301,
+    "cost_error": 0.245,
+    "t_total_wall": 0.04629,
+    "gpu_gb": 0.18,
+    "blur": 0.03,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 5,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "best"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 5,
+    "m": 0.429,
+    "error": 0.429,
+    "cost_error": 0.0436,
+    "t_total_wall": 0.1687,
+    "gpu_gb": 0.18,
+    "blur": 0.03,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 5,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 5,
+    "m": 0.479,
+    "error": 0.479,
+    "cost_error": 0.108,
+    "t_total_wall": 0.04908,
+    "gpu_gb": 0.18,
+    "blur": 0.03,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 6,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 6,
+    "m": null,
+    "error": null,
+    "cost_error": null,
+    "t_total_wall": 0.05322,
+    "gpu_gb": 0.18,
+    "blur": 0.01,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 100000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu",
+    "pick": "best"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 2,
+    "m": 0.32106758083070897,
+    "error": 0.32106758083070897,
+    "cost_error": 0.0006227551215787443,
+    "t_total_wall": 38.54782059194986,
+    "gpu_gb": null,
+    "blur": 0.003,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 100000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 2,
+    "m": 0.32106758083070897,
+    "error": 0.32106758083070897,
+    "cost_error": 0.0006227551215787443,
+    "t_total_wall": 38.54782059194986,
+    "gpu_gb": null,
+    "blur": 0.003,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 100000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu24",
+    "pick": "best"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 2,
+    "m": 0.2751831365217779,
+    "error": 0.2751831365217779,
+    "cost_error": 0.00019381983699272073,
+    "t_total_wall": 30.4149885319639,
+    "gpu_gb": null,
+    "blur": 0.001,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 100000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu24",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 2,
+    "m": 1.9609874103119316,
+    "error": 1.9609874103119316,
+    "cost_error": 0.01018084135312653,
+    "t_total_wall": 15.819451270159334,
+    "gpu_gb": null,
+    "blur": 0.003,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 100000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "best"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 2,
+    "m": 0.1789149977915996,
+    "error": 0.1789149977915996,
+    "cost_error": 8.47724605411444e-05,
+    "t_total_wall": 2.167611222015694,
+    "gpu_gb": 0.400390625,
+    "blur": 0.001,
+    "scaling": 0.99
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 100000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 2,
+    "m": 1.9621701826820646,
+    "error": 1.9621701826820646,
+    "cost_error": 0.010312549155595874,
+    "t_total_wall": 0.0941702479030937,
+    "gpu_gb": 1.166015625,
+    "blur": 0.01,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 100000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "best"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 2,
+    "m": 0.1789151703950281,
+    "error": 0.1789151703950281,
+    "cost_error": 8.466775365526658e-05,
+    "t_total_wall": 3.691605363972485,
+    "gpu_gb": 0.853515625,
+    "blur": 0.001,
+    "scaling": 0.99
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 100000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 2,
+    "m": 1.962164797351131,
+    "error": 1.962164797351131,
+    "cost_error": 0.010312507009957688,
+    "t_total_wall": 0.14158388692885637,
+    "gpu_gb": 0.884765625,
+    "blur": 0.01,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 100000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "cpu24",
+    "pick": "best"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 2,
+    "m": 0.23379850500686278,
+    "error": 0.23379850500686278,
+    "cost_error": 0.00032151132822841615,
+    "t_total_wall": 159.28092547110282,
+    "gpu_gb": null,
+    "blur": 0.001,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 100000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "cpu24",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 2,
+    "m": 1.9616289686949786,
+    "error": 1.9616289686949786,
+    "cost_error": 0.01019770123308447,
+    "t_total_wall": 77.11869078408927,
+    "gpu_gb": null,
+    "blur": 0.003,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 100000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "gpu",
+    "pick": "best"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 2,
+    "m": 0.09864531647969971,
+    "error": 0.09864531647969971,
+    "cost_error": 0.00022274969419634722,
+    "t_total_wall": 7.58247621008195,
+    "gpu_gb": 0.361328125,
+    "blur": 0.001,
+    "scaling": 0.99
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 100000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "gpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 2,
+    "m": 0.49004168531301384,
+    "error": 0.49004168531301384,
+    "cost_error": 0.0010758946389401636,
+    "t_total_wall": 0.28316455392632633,
+    "gpu_gb": 0.361328125,
+    "blur": 0.01,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 100000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "h100",
+    "pick": "best"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 2,
+    "m": 0.09864541250183329,
+    "error": 0.09864541250183329,
+    "cost_error": 0.0002225952681762625,
+    "t_total_wall": 12.314921097131446,
+    "gpu_gb": 0.876953125,
+    "blur": 0.001,
+    "scaling": 0.99
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 100000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "h100",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 2,
+    "m": 0.49004187598158316,
+    "error": 0.49004187598158316,
+    "cost_error": 0.0010758111135138555,
+    "t_total_wall": 0.4650516901165247,
+    "gpu_gb": 0.876953125,
+    "blur": 0.01,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 100000,
+    "dim": 3,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "best"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 3,
+    "m": 0.131,
+    "error": 0.131,
+    "cost_error": 0.0536,
+    "t_total_wall": 0.5023,
+    "gpu_gb": 0.35,
+    "blur": 0.01,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 100000,
+    "dim": 3,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 3,
+    "m": 0.365,
+    "error": 0.365,
+    "cost_error": 0.118,
+    "t_total_wall": 0.1384,
+    "gpu_gb": 0.37,
+    "blur": 0.03,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 100000,
+    "dim": 4,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "best"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 4,
+    "m": 0.103,
+    "error": 0.103,
+    "cost_error": 0.496,
+    "t_total_wall": 5.291,
+    "gpu_gb": 0.21,
+    "blur": 0.03,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 100000,
+    "dim": 4,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 4,
+    "m": 0.188,
+    "error": 0.188,
+    "cost_error": 0.542,
+    "t_total_wall": 1.357,
+    "gpu_gb": 0.21,
+    "blur": 0.03,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 100000,
+    "dim": 5,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 5,
+    "m": null,
+    "error": null,
+    "cost_error": null,
+    "t_total_wall": 1.673,
+    "gpu_gb": 0.21,
+    "blur": 0.01,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 100000,
+    "dim": 6,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 6,
+    "m": null,
+    "error": null,
+    "cost_error": null,
+    "t_total_wall": 1.963,
+    "gpu_gb": 0.21,
+    "blur": 0.01,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu24",
+    "pick": "best"
+   },
+   "results": {
+    "n": 1000000,
+    "dim": 2,
+    "m": 0.6041404859825703,
+    "error": 0.6041404859825703,
+    "cost_error": 0.0001274288759091661,
+    "t_total_wall": 1361.7948093009181,
+    "gpu_gb": null,
+    "blur": 0.003,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu24",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 1000000,
+    "dim": 2,
+    "m": 6.0111186692116805,
+    "error": 6.0111186692116805,
+    "cost_error": 0.008691113587647762,
+    "t_total_wall": 1161.0518099248875,
+    "gpu_gb": null,
+    "blur": 0.003,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "best"
+   },
+   "results": {
+    "n": 1000000,
+    "dim": 2,
+    "m": 0.25779943920769177,
+    "error": 0.25779943920769177,
+    "cost_error": 5.402604159154413e-05,
+    "t_total_wall": 92.38462462800089,
+    "gpu_gb": 0.416015625,
+    "blur": 0.001,
+    "scaling": 0.99
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 1000000,
+    "dim": 2,
+    "m": 0.7374796602230361,
+    "error": 0.7374796602230361,
+    "cost_error": 0.00019033613081472894,
+    "t_total_wall": 2.9516817149706185,
+    "gpu_gb": 0.416015625,
+    "blur": 0.01,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "best"
+   },
+   "results": {
+    "n": 1000000,
+    "dim": 2,
+    "m": 0.257800450860819,
+    "error": 0.257800450860819,
+    "cost_error": 5.397733533555942e-05,
+    "t_total_wall": 125.90059258393012,
+    "gpu_gb": 0.998046875,
+    "blur": 0.001,
+    "scaling": 0.99
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 1000000,
+    "dim": 2,
+    "m": 0.7374800520213279,
+    "error": 0.7374800520213279,
+    "cost_error": 0.00019020428532667887,
+    "t_total_wall": 4.040559733053669,
+    "gpu_gb": 0.998046875,
+    "blur": 0.01,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 3000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "best"
+   },
+   "results": {
+    "n": 3000,
+    "dim": 2,
+    "m": 0.16677669587032534,
+    "error": 0.16677669587032534,
+    "cost_error": 0.011799581398303992,
+    "t_total_wall": 0.7864023719448596,
+    "gpu_gb": 0.32421875,
+    "blur": 0.01,
+    "scaling": 0.99
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 3000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 3000,
+    "dim": 2,
+    "m": 0.5664806747912322,
+    "error": 0.5664806747912322,
+    "cost_error": 0.037830694993855864,
+    "t_total_wall": 0.03301741403993219,
+    "gpu_gb": 0.3125,
+    "blur": 0.01,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 3000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "gpu",
+    "pick": "best"
+   },
+   "results": {
+    "n": 3000,
+    "dim": 2,
+    "m": 0.07998959767149177,
+    "error": 0.07998959767149177,
+    "cost_error": 0.0029425400447492685,
+    "t_total_wall": 1.0599856269545853,
+    "gpu_gb": 0.326171875,
+    "blur": 0.003,
+    "scaling": 0.99
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 3000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "gpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 3000,
+    "dim": 2,
+    "m": 0.5649709186024174,
+    "error": 0.5649709186024174,
+    "cost_error": 0.03823924307235503,
+    "t_total_wall": 0.035910603939555585,
+    "gpu_gb": 0.337890625,
+    "blur": 0.01,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 30000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "best"
+   },
+   "results": {
+    "n": 30000,
+    "dim": 2,
+    "m": 0.16484830882458437,
+    "error": 0.16484830882458437,
+    "cost_error": 0.0010384716270354396,
+    "t_total_wall": 1.1538130299886689,
+    "gpu_gb": 0.390625,
+    "blur": 0.003,
+    "scaling": 0.99
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 30000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 30000,
+    "dim": 2,
+    "m": 1.24132810311845,
+    "error": 1.24132810311845,
+    "cost_error": 0.013944885109310502,
+    "t_total_wall": 0.050895983004011214,
+    "gpu_gb": 0.787109375,
+    "blur": 0.01,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 30000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "gpu",
+    "pick": "best"
+   },
+   "results": {
+    "n": 30000,
+    "dim": 2,
+    "m": 0.08014808173335482,
+    "error": 0.08014808173335482,
+    "cost_error": 0.00030480962391147556,
+    "t_total_wall": 2.0504020990338176,
+    "gpu_gb": 0.369140625,
+    "blur": 0.001,
+    "scaling": 0.99
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 30000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "gpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 30000,
+    "dim": 2,
+    "m": 1.240686558283353,
+    "error": 1.240686558283353,
+    "cost_error": 0.013971028042679738,
+    "t_total_wall": 0.07254180300515145,
+    "gpu_gb": 1.24609375,
+    "blur": 0.01,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 300000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "best"
+   },
+   "results": {
+    "n": 300000,
+    "dim": 2,
+    "m": 0.17016987367851158,
+    "error": 0.17016987367851158,
+    "cost_error": 0.0001106384956475345,
+    "t_total_wall": 10.262064276030287,
+    "gpu_gb": 0.408203125,
+    "blur": 0.001,
+    "scaling": 0.99
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 300000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 300000,
+    "dim": 2,
+    "m": 0.5918432105432119,
+    "error": 0.5918432105432119,
+    "cost_error": 0.00044047571153572564,
+    "t_total_wall": 0.3772002140758559,
+    "gpu_gb": 0.408203125,
+    "blur": 0.01,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 300000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "gpu",
+    "pick": "best"
+   },
+   "results": {
+    "n": 300000,
+    "dim": 2,
+    "m": 0.1655982589432708,
+    "error": 0.1655982589432708,
+    "cost_error": 0.00011853629917856868,
+    "t_total_wall": 56.104099338990636,
+    "gpu_gb": 0.45703125,
+    "blur": 0.001,
+    "scaling": 0.99
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 300000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "gpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 300000,
+    "dim": 2,
+    "m": 0.5918409156991329,
+    "error": 0.5918409156991329,
+    "cost_error": 0.0004460873087814605,
+    "t_total_wall": 1.7471578549593687,
+    "gpu_gb": 0.45703125,
+    "blur": 0.01,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sdot",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu",
+    "pick": "exact"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 3.1006449444555644e-06,
+    "error": 3.1006449444555644e-06,
+    "cost_error": 7.938919430602656e-07,
+    "t_total_wall": 0.05997580895200372,
+    "gpu_gb": null,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sdot",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu24",
+    "pick": "exact"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 3.1006449442913882e-06,
+    "error": 3.1006449442913882e-06,
+    "cost_error": 7.938919440174317e-07,
+    "t_total_wall": 0.055987554835155606,
+    "gpu_gb": null,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sdot",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "exact"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 8.74614114583208e-06,
+    "error": 8.74614114583208e-06,
+    "cost_error": 6.05615016370401e-07,
+    "t_total_wall": 0.04368017998058349,
+    "gpu_gb": 0.2265625,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sdot",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "exact"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 8.74614114583208e-06,
+    "error": 8.74614114583208e-06,
+    "cost_error": 6.05615016370401e-07,
+    "t_total_wall": 0.040425963001325727,
+    "gpu_gb": 0.693359375,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sdot",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu",
+    "pick": "exact"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 1.8963372538063513e-06,
+    "error": 1.8963372538063513e-06,
+    "cost_error": 2.714494613526895e-08,
+    "t_total_wall": 0.1743442330043763,
+    "gpu_gb": null,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sdot",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu24",
+    "pick": "exact"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 1.8963372532276525e-06,
+    "error": 1.8963372532276525e-06,
+    "cost_error": 2.7144945563589582e-08,
+    "t_total_wall": 0.1325866540428251,
+    "gpu_gb": null,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sdot",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "exact"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 3.285864357776121e-06,
+    "error": 3.285864357776121e-06,
+    "cost_error": 1.1120399712841914e-07,
+    "t_total_wall": 0.08846921299118549,
+    "gpu_gb": 0.26171875,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sdot",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "exact"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 3.285864357776121e-06,
+    "error": 3.285864357776121e-06,
+    "cost_error": 1.1120399712841914e-07,
+    "t_total_wall": 0.06469761207699776,
+    "gpu_gb": 0.73046875,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sdot",
+    "n": 10000,
+    "dim": 3,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "exact"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 3,
+    "m": 0.0,
+    "error": 0.0,
+    "cost_error": 5.63e-10,
+    "t_total_wall": 0.1017,
+    "gpu_gb": 0.62,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sdot",
+    "n": 10000,
+    "dim": 4,
+    "ratio": 1,
+    "device": "cpu",
+    "pick": "exact"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 4,
+    "m": 0.0,
+    "error": 0.0,
+    "cost_error": 8.65e-10,
+    "t_total_wall": 4.849,
+    "gpu_gb": null,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sdot",
+    "n": 10000,
+    "dim": 5,
+    "ratio": 1,
+    "device": "cpu",
+    "pick": "exact"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 5,
+    "m": 0.0,
+    "error": 0.0,
+    "cost_error": 4.22e-07,
+    "t_total_wall": 91.72,
+    "gpu_gb": null,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sdot",
+    "n": 100000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu",
+    "pick": "exact"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 2,
+    "m": 1.608141101174103e-09,
+    "error": 1.608141101174103e-09,
+    "cost_error": 6.052332003614796e-12,
+    "t_total_wall": 0.924671035958454,
+    "gpu_gb": null,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sdot",
+    "n": 100000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu24",
+    "pick": "exact"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 2,
+    "m": 1.6081462092234535e-09,
+    "error": 1.6081462092234535e-09,
+    "cost_error": 6.052731076013821e-12,
+    "t_total_wall": 0.5660557099618018,
+    "gpu_gb": null,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sdot",
+    "n": 100000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "exact"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 2,
+    "m": 1.3362083011915003e-06,
+    "error": 1.3362083011915003e-06,
+    "cost_error": 1.5378506511580143e-08,
+    "t_total_wall": 0.2126029699575156,
+    "gpu_gb": 0.392578125,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sdot",
+    "n": 100000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "exact"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 2,
+    "m": 1.3362083011915003e-06,
+    "error": 1.3362083011915003e-06,
+    "cost_error": 1.5378506511580143e-08,
+    "t_total_wall": 0.1425280950497836,
+    "gpu_gb": 0.861328125,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sdot",
+    "n": 100000,
+    "dim": 3,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "exact"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 3,
+    "m": 0.0,
+    "error": 0.0,
+    "cost_error": 1.45e-07,
+    "t_total_wall": 0.553,
+    "gpu_gb": 0.96,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sdot",
+    "n": 100000,
+    "dim": 4,
+    "ratio": 1,
+    "device": "cpu",
+    "pick": "exact"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 4,
+    "m": 0.0,
+    "error": 0.0,
+    "cost_error": 1.37e-09,
+    "t_total_wall": 52.27,
+    "gpu_gb": null,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sdot",
+    "n": 1000000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu24",
+    "pick": "exact"
+   },
+   "results": {
+    "n": 1000000,
+    "dim": 2,
+    "m": 4.117992763363715e-09,
+    "error": 4.117992763363715e-09,
+    "cost_error": 6.580723201717397e-13,
+    "t_total_wall": 5.121036802884191,
+    "gpu_gb": null,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sdot",
+    "n": 1000000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "exact"
+   },
+   "results": {
+    "n": 1000000,
+    "dim": 2,
+    "m": 5.875673176270292e-07,
+    "error": 5.875673176270292e-07,
+    "cost_error": 1.4847091361240966e-09,
+    "t_total_wall": 1.6496950710425153,
+    "gpu_gb": 1.21484375,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sdot",
+    "n": 1000000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "exact"
+   },
+   "results": {
+    "n": 1000000,
+    "dim": 2,
+    "m": 5.875673176270292e-07,
+    "error": 5.875673176270292e-07,
+    "cost_error": 1.4847091361240966e-09,
+    "t_total_wall": 0.6698236020747572,
+    "gpu_gb": 1.68359375,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sdot",
+    "n": 10000000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu24",
+    "pick": "exact"
+   },
+   "results": {
+    "n": 10000000,
+    "dim": 2,
+    "m": null,
+    "error": null,
+    "cost_error": null,
+    "t_total_wall": 165.92017435608432,
+    "gpu_gb": null,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sdot",
+    "n": 10000000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "exact"
+   },
+   "results": {
+    "n": 10000000,
+    "dim": 2,
+    "m": null,
+    "error": null,
+    "cost_error": null,
+    "t_total_wall": 32.02931020199321,
+    "gpu_gb": 9.728515625,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sdot",
+    "n": 3000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "exact"
+   },
+   "results": {
+    "n": 3000,
+    "dim": 2,
+    "m": 6.8445236110338835e-06,
+    "error": 6.8445236110338835e-06,
+    "cost_error": 4.2070694733503277e-07,
+    "t_total_wall": 0.054480049991980195,
+    "gpu_gb": 0.251953125,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sdot",
+    "n": 30000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "exact"
+   },
+   "results": {
+    "n": 30000,
+    "dim": 2,
+    "m": 2.3633388485481965e-06,
+    "error": 2.3633388485481965e-06,
+    "cost_error": 9.522899922947497e-09,
+    "t_total_wall": 0.10970522905699909,
+    "gpu_gb": 0.55078125,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sdot",
+    "n": 300000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "exact"
+   },
+   "results": {
+    "n": 300000,
+    "dim": 2,
+    "m": 1.0861511022203058e-06,
+    "error": 1.0861511022203058e-06,
+    "cost_error": 2.0009831118174315e-09,
+    "t_total_wall": 0.5513944510603324,
+    "gpu_gb": 1.328125,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sdot",
+    "n": 3000000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu24",
+    "pick": "exact"
+   },
+   "results": {
+    "n": 3000000,
+    "dim": 2,
+    "m": null,
+    "error": null,
+    "cost_error": null,
+    "t_total_wall": 22.306906120153144,
+    "gpu_gb": null,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sdot",
+    "n": 3000000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "exact"
+   },
+   "results": {
+    "n": 3000000,
+    "dim": 2,
+    "m": null,
+    "error": null,
+    "cost_error": null,
+    "t_total_wall": 4.858717564959079,
+    "gpu_gb": 3.673828125,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sdot",
+    "n": 50000000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "exact"
+   },
+   "results": {
+    "n": 50000000,
+    "dim": 2,
+    "m": null,
+    "error": null,
+    "cost_error": null,
+    "t_total_wall": 257.6277412818745,
+    "gpu_gb": 45.755859375,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sinkhorn",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu24",
+    "pick": "best"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.19354668427213667,
+    "error": 0.19354668427213667,
+    "cost_error": 0.02568883651254575,
+    "t_total_wall": 40.32418940612115,
+    "gpu_gb": null,
+    "blur": 0.01,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sinkhorn",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu24",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.19354668427213667,
+    "error": 0.19354668427213667,
+    "cost_error": 0.02568883651254575,
+    "t_total_wall": 40.32418940612115,
+    "gpu_gb": null,
+    "blur": 0.01,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sinkhorn",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "best"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.19354550258518727,
+    "error": 0.19354550258518727,
+    "cost_error": 0.025688775594783962,
+    "t_total_wall": 1.238477314938791,
+    "gpu_gb": 0.20703125,
+    "blur": 0.01,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sinkhorn",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.19354550258518727,
+    "error": 0.19354550258518727,
+    "cost_error": 0.025688775594783962,
+    "t_total_wall": 1.238477314938791,
+    "gpu_gb": 0.20703125,
+    "blur": 0.01,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sinkhorn",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "best"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.19354668427213642,
+    "error": 0.19354668427213642,
+    "cost_error": 0.025688836512542685,
+    "t_total_wall": 0.9849334750324488,
+    "gpu_gb": 0.7265625,
+    "blur": 0.01,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sinkhorn",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.19354668427213642,
+    "error": 0.19354668427213642,
+    "cost_error": 0.025688836512542685,
+    "t_total_wall": 0.9849334750324488,
+    "gpu_gb": 0.7265625,
+    "blur": 0.01,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sinkhorn",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "cpu24",
+    "pick": "best"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.1281724057541199,
+    "error": 0.1281724057541199,
+    "cost_error": 0.018313972692191764,
+    "t_total_wall": 104.78344233497046,
+    "gpu_gb": null,
+    "blur": 0.01,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sinkhorn",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "cpu24",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.1281724057541199,
+    "error": 0.1281724057541199,
+    "cost_error": 0.018313972692191764,
+    "t_total_wall": 104.78344233497046,
+    "gpu_gb": null,
+    "blur": 0.01,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sinkhorn",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "gpu",
+    "pick": "best"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.12817262381237146,
+    "error": 0.12817262381237146,
+    "cost_error": 0.018306658589269092,
+    "t_total_wall": 3.833419342059642,
+    "gpu_gb": 0.2578125,
+    "blur": 0.01,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sinkhorn",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "gpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.12817262381237146,
+    "error": 0.12817262381237146,
+    "cost_error": 0.018306658589269092,
+    "t_total_wall": 3.833419342059642,
+    "gpu_gb": 0.2578125,
+    "blur": 0.01,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sinkhorn",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "h100",
+    "pick": "best"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.12817240575411973,
+    "error": 0.12817240575411973,
+    "cost_error": 0.018313972692184106,
+    "t_total_wall": 2.085482880938798,
+    "gpu_gb": 0.7890625,
+    "blur": 0.01,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sinkhorn",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "h100",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.12817240575411973,
+    "error": 0.12817240575411973,
+    "cost_error": 0.018313972692184106,
+    "t_total_wall": 2.085482880938798,
+    "gpu_gb": 0.7890625,
+    "blur": 0.01,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sinkhorn",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "best"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 0.36338956211481777,
+    "error": 0.36338956211481777,
+    "cost_error": 0.03689226360193388,
+    "t_total_wall": 79.93301883304957,
+    "gpu_gb": 1.748046875,
+    "blur": 0.01,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sinkhorn",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 0.36338956211481777,
+    "error": 0.36338956211481777,
+    "cost_error": 0.03689226360193388,
+    "t_total_wall": 79.93301883304957,
+    "gpu_gb": 1.748046875,
+    "blur": 0.01,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sinkhorn",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "best"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 0.36339015865939256,
+    "error": 0.36339015865939256,
+    "cost_error": 0.036870215812810504,
+    "t_total_wall": 29.34335546498187,
+    "gpu_gb": 3.96875,
+    "blur": 0.01,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sinkhorn",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 0.36339015865939256,
+    "error": 0.36339015865939256,
+    "cost_error": 0.036870215812810504,
+    "t_total_wall": 29.34335546498187,
+    "gpu_gb": 3.96875,
+    "blur": 0.01,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sinkhorn",
+    "n": 3000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "best"
+   },
+   "results": {
+    "n": 3000,
+    "dim": 2,
+    "m": 0.24118349545190207,
+    "error": 0.24118349545190207,
+    "cost_error": 0.03255687597595461,
+    "t_total_wall": 8.123023106949404,
+    "gpu_gb": 0.380859375,
+    "blur": 0.01,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sinkhorn",
+    "n": 3000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 3000,
+    "dim": 2,
+    "m": 0.24118349545190207,
+    "error": 0.24118349545190207,
+    "cost_error": 0.03255687597595461,
+    "t_total_wall": 8.123023106949404,
+    "gpu_gb": 0.380859375,
+    "blur": 0.01,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sinkhorn",
+    "n": 3000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "gpu",
+    "pick": "best"
+   },
+   "results": {
+    "n": 3000,
+    "dim": 2,
+    "m": 0.23618654693956354,
+    "error": 0.23618654693956354,
+    "cost_error": 0.03145054026774807,
+    "t_total_wall": 28.1016219999874,
+    "gpu_gb": 0.83203125,
+    "blur": 0.01,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sinkhorn",
+    "n": 3000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "gpu",
+    "pick": "fastest"
+   },
+   "results": {
+    "n": 3000,
+    "dim": 2,
+    "m": 0.23618654693956354,
+    "error": 0.23618654693956354,
+    "cost_error": 0.03145054026774807,
+    "t_total_wall": 28.1016219999874,
+    "gpu_gb": 0.83203125,
+    "blur": 0.01,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "emd",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.4859631329848627,
+    "error": 0.4859631329848627,
+    "cost_error": 0.010457758072007712,
+    "t_total_wall": 0.12277268501929939,
+    "gpu_gb": 0.2265625,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "emd",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "gpu",
+    "pick": "l03"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.1349879375542581,
+    "error": 0.1349879375542581,
+    "cost_error": 0.001786553027644977,
+    "t_total_wall": 0.7085241749882698,
+    "gpu_gb": 0.30078125,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "emd",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 0.48541681989265,
+    "error": 0.48541681989265,
+    "cost_error": 0.0010679654631972051,
+    "t_total_wall": 22.44110137107782,
+    "gpu_gb": 2.46484375,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "emd",
+    "n": 3000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 3000,
+    "dim": 2,
+    "m": 0.4927220054401316,
+    "error": 0.4927220054401316,
+    "cost_error": 0.004185355943947934,
+    "t_total_wall": 1.4491510570514947,
+    "gpu_gb": 0.431640625,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "emd",
+    "n": 3000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "gpu",
+    "pick": "l03"
+   },
+   "results": {
+    "n": 3000,
+    "dim": 2,
+    "m": 0.1400377083725495,
+    "error": 0.1400377083725495,
+    "cost_error": 0.0006897613833861876,
+    "t_total_wall": 8.278680777992122,
+    "gpu_gb": 1.109375,
+    "blur": null,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.3953625594275377,
+    "error": 0.3953625594275377,
+    "cost_error": 0.0006697627691795685,
+    "t_total_wall": 1.142976570990868,
+    "gpu_gb": null,
+    "blur": 0.003,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu24",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.6837818623249281,
+    "error": 0.6837818623249281,
+    "cost_error": 0.07199381022601396,
+    "t_total_wall": 0.12342879199422896,
+    "gpu_gb": null,
+    "blur": 0.003,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 4,
+    "device": "cpu24",
+    "pick": "l03"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.1732071570673558,
+    "error": 0.1732071570673558,
+    "cost_error": 0.007283466584180288,
+    "t_total_wall": 2.2098394660279155,
+    "gpu_gb": null,
+    "blur": 0.003,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.683792242256102,
+    "error": 0.683792242256102,
+    "cost_error": 0.07199354502913155,
+    "t_total_wall": 0.008597976993769407,
+    "gpu_gb": 0.234375,
+    "blur": 0.003,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "l03"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.22549462201578382,
+    "error": 0.22549462201578382,
+    "cost_error": 0.014487585313606234,
+    "t_total_wall": 0.02599190000910312,
+    "gpu_gb": 0.234375,
+    "blur": 0.01,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.5858649439960535,
+    "error": 0.5858649439960535,
+    "cost_error": 0.08160857378533885,
+    "t_total_wall": 0.006546300835907459,
+    "gpu_gb": 0.80859375,
+    "blur": 0.01,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "l03"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.22549806575324818,
+    "error": 0.22549806575324818,
+    "cost_error": 0.014487564948886483,
+    "t_total_wall": 0.020162357948720455,
+    "gpu_gb": 0.80859375,
+    "blur": 0.01,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 0.2731590618180295,
+    "error": 0.2731590618180295,
+    "cost_error": 0.0016589933285898226,
+    "t_total_wall": 2.4879894950427115,
+    "gpu_gb": null,
+    "blur": 0.003,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu",
+    "pick": "l03"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 0.2731590618180295,
+    "error": 0.2731590618180295,
+    "cost_error": 0.0016589933285898226,
+    "t_total_wall": 2.4879894950427115,
+    "gpu_gb": null,
+    "blur": 0.003,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu24",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 0.8166283752015293,
+    "error": 0.8166283752015293,
+    "cost_error": 0.016532665212922064,
+    "t_total_wall": 0.7732795088086277,
+    "gpu_gb": null,
+    "blur": 0.003,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu24",
+    "pick": "l03"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 0.27315915355221504,
+    "error": 0.27315915355221504,
+    "cost_error": 0.0016588619020628831,
+    "t_total_wall": 1.4441396929323673,
+    "gpu_gb": null,
+    "blur": 0.003,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 0.7933866763298165,
+    "error": 0.7933866763298165,
+    "cost_error": 0.019489089050893214,
+    "t_total_wall": 0.04034759697970003,
+    "gpu_gb": 0.462890625,
+    "blur": 0.01,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "l03"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 0.2731591870933226,
+    "error": 0.2731591870933226,
+    "cost_error": 0.001658788716573409,
+    "t_total_wall": 0.12482109805569053,
+    "gpu_gb": 0.369140625,
+    "blur": 0.003,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 0.7933884740901225,
+    "error": 0.7933884740901225,
+    "cost_error": 0.01948920635322114,
+    "t_total_wall": 0.04222037992440164,
+    "gpu_gb": 0.873046875,
+    "blur": 0.01,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "l03"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 0.273159153552217,
+    "error": 0.273159153552217,
+    "cost_error": 0.0016588619020626925,
+    "t_total_wall": 0.14756240393035114,
+    "gpu_gb": 0.87109375,
+    "blur": 0.003,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 3,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 3,
+    "m": 0.256,
+    "error": 0.256,
+    "cost_error": 0.262,
+    "t_total_wall": 0.05245,
+    "gpu_gb": 0.39,
+    "blur": 0.03,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 3,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "l03"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 3,
+    "m": 0.256,
+    "error": 0.256,
+    "cost_error": 0.262,
+    "t_total_wall": 0.05245,
+    "gpu_gb": 0.39,
+    "blur": 0.03,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 4,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 4,
+    "m": 0.301,
+    "error": 0.301,
+    "cost_error": 0.245,
+    "t_total_wall": 0.04629,
+    "gpu_gb": 0.18,
+    "blur": 0.03,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 4,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "l03"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 4,
+    "m": 0.229,
+    "error": 0.229,
+    "cost_error": 0.182,
+    "t_total_wall": 0.1425,
+    "gpu_gb": 0.18,
+    "blur": 0.03,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 10000,
+    "dim": 5,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 5,
+    "m": 0.479,
+    "error": 0.479,
+    "cost_error": 0.108,
+    "t_total_wall": 0.04908,
+    "gpu_gb": 0.18,
+    "blur": 0.03,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 100000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 2,
+    "m": 0.32106758083070897,
+    "error": 0.32106758083070897,
+    "cost_error": 0.0006227551215787443,
+    "t_total_wall": 38.54782059194986,
+    "gpu_gb": null,
+    "blur": 0.003,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 100000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu24",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 2,
+    "m": 0.32106186824295846,
+    "error": 0.32106186824295846,
+    "cost_error": 0.0006226634310433563,
+    "t_total_wall": 17.804346197051927,
+    "gpu_gb": null,
+    "blur": 0.003,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 100000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu24",
+    "pick": "l03"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 2,
+    "m": 0.2751831365217779,
+    "error": 0.2751831365217779,
+    "cost_error": 0.00019381983699272073,
+    "t_total_wall": 30.4149885319639,
+    "gpu_gb": null,
+    "blur": 0.001,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 100000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 2,
+    "m": 0.4901260976879926,
+    "error": 0.4901260976879926,
+    "cost_error": 0.0010587546099146724,
+    "t_total_wall": 0.13554526399821043,
+    "gpu_gb": 0.400390625,
+    "blur": 0.01,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 100000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "l03"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 2,
+    "m": 0.27518535842822334,
+    "error": 0.27518535842822334,
+    "cost_error": 0.0001938258952158311,
+    "t_total_wall": 0.23927446897141635,
+    "gpu_gb": 0.400390625,
+    "blur": 0.001,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 100000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 2,
+    "m": 0.4901245882525342,
+    "error": 0.4901245882525342,
+    "cost_error": 0.0010587187269922758,
+    "t_total_wall": 0.2076272601261735,
+    "gpu_gb": 0.853515625,
+    "blur": 0.01,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 100000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "l03"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 2,
+    "m": 0.27518313652177645,
+    "error": 0.27518313652177645,
+    "cost_error": 0.00019381983699232167,
+    "t_total_wall": 0.42337844986468554,
+    "gpu_gb": 0.853515625,
+    "blur": 0.001,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 100000,
+    "dim": 3,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 3,
+    "m": 0.365,
+    "error": 0.365,
+    "cost_error": 0.118,
+    "t_total_wall": 0.1384,
+    "gpu_gb": 0.37,
+    "blur": 0.03,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 100000,
+    "dim": 3,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "l03"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 3,
+    "m": 0.273,
+    "error": 0.273,
+    "cost_error": 0.0964,
+    "t_total_wall": 0.3047,
+    "gpu_gb": 0.35,
+    "blur": 0.03,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 100000,
+    "dim": 4,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 4,
+    "m": 0.188,
+    "error": 0.188,
+    "cost_error": 0.542,
+    "t_total_wall": 1.357,
+    "gpu_gb": 0.21,
+    "blur": 0.03,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 100000,
+    "dim": 4,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "l03"
+   },
+   "results": {
+    "n": 100000,
+    "dim": 4,
+    "m": 0.188,
+    "error": 0.188,
+    "cost_error": 0.542,
+    "t_total_wall": 1.357,
+    "gpu_gb": 0.21,
+    "blur": 0.03,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu24",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 1000000,
+    "dim": 2,
+    "m": 0.6041404859825703,
+    "error": 0.6041404859825703,
+    "cost_error": 0.0001274288759091661,
+    "t_total_wall": 1361.7948093009181,
+    "gpu_gb": null,
+    "blur": 0.003,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 1000000,
+    "dim": 2,
+    "m": 0.7374796602230361,
+    "error": 0.7374796602230361,
+    "cost_error": 0.00019033613081472894,
+    "t_total_wall": 2.9516817149706185,
+    "gpu_gb": 0.416015625,
+    "blur": 0.01,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "l03"
+   },
+   "results": {
+    "n": 1000000,
+    "dim": 2,
+    "m": 0.25779943920769177,
+    "error": 0.25779943920769177,
+    "cost_error": 5.402604159154413e-05,
+    "t_total_wall": 92.38462462800089,
+    "gpu_gb": 0.416015625,
+    "blur": 0.001,
+    "scaling": 0.99
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 1000000,
+    "dim": 2,
+    "m": 0.7374800520213279,
+    "error": 0.7374800520213279,
+    "cost_error": 0.00019020428532667887,
+    "t_total_wall": 4.040559733053669,
+    "gpu_gb": 0.998046875,
+    "blur": 0.01,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 1000000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "l03"
+   },
+   "results": {
+    "n": 1000000,
+    "dim": 2,
+    "m": 0.257800450860819,
+    "error": 0.257800450860819,
+    "cost_error": 5.397733533555942e-05,
+    "t_total_wall": 125.90059258393012,
+    "gpu_gb": 0.998046875,
+    "blur": 0.001,
+    "scaling": 0.99
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 3000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 3000,
+    "dim": 2,
+    "m": 0.5664806747912322,
+    "error": 0.5664806747912322,
+    "cost_error": 0.037830694993855864,
+    "t_total_wall": 0.03301741403993219,
+    "gpu_gb": 0.3125,
+    "blur": 0.01,
+    "scaling": 0.5
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 3000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "l03"
+   },
+   "results": {
+    "n": 3000,
+    "dim": 2,
+    "m": 0.2187639733784269,
+    "error": 0.2187639733784269,
+    "cost_error": 0.013458081430944997,
+    "t_total_wall": 0.09118952497374266,
+    "gpu_gb": 0.326171875,
+    "blur": 0.01,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 30000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 30000,
+    "dim": 2,
+    "m": 0.3904724400521726,
+    "error": 0.3904724400521726,
+    "cost_error": 0.0026470919636361447,
+    "t_total_wall": 0.10128995892591774,
+    "gpu_gb": 0.390625,
+    "blur": 0.01,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 30000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "l03"
+   },
+   "results": {
+    "n": 30000,
+    "dim": 2,
+    "m": 0.2449909176159753,
+    "error": 0.2449909176159753,
+    "cost_error": 0.0012942989035772518,
+    "t_total_wall": 0.14440665196161717,
+    "gpu_gb": 0.390625,
+    "blur": 0.003,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 300000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 300000,
+    "dim": 2,
+    "m": 0.5918432105432119,
+    "error": 0.5918432105432119,
+    "cost_error": 0.00044047571153572564,
+    "t_total_wall": 0.3772002140758559,
+    "gpu_gb": 0.408203125,
+    "blur": 0.01,
+    "scaling": 0.9
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "geomloss",
+    "n": 300000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "l03"
+   },
+   "results": {
+    "n": 300000,
+    "dim": 2,
+    "m": 0.17016987367851158,
+    "error": 0.17016987367851158,
+    "cost_error": 0.0001106384956475345,
+    "t_total_wall": 10.262064276030287,
+    "gpu_gb": 0.408203125,
+    "blur": 0.001,
+    "scaling": 0.99
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sinkhorn",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu24",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.19354668427213667,
+    "error": 0.19354668427213667,
+    "cost_error": 0.02568883651254575,
+    "t_total_wall": 40.32418940612115,
+    "gpu_gb": null,
+    "blur": 0.01,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sinkhorn",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "cpu24",
+    "pick": "l03"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.19354668427213667,
+    "error": 0.19354668427213667,
+    "cost_error": 0.02568883651254575,
+    "t_total_wall": 40.32418940612115,
+    "gpu_gb": null,
+    "blur": 0.01,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sinkhorn",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.19354550258518727,
+    "error": 0.19354550258518727,
+    "cost_error": 0.025688775594783962,
+    "t_total_wall": 1.238477314938791,
+    "gpu_gb": 0.20703125,
+    "blur": 0.01,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sinkhorn",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "l03"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.19354550258518727,
+    "error": 0.19354550258518727,
+    "cost_error": 0.025688775594783962,
+    "t_total_wall": 1.238477314938791,
+    "gpu_gb": 0.20703125,
+    "blur": 0.01,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sinkhorn",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.19354668427213642,
+    "error": 0.19354668427213642,
+    "cost_error": 0.025688836512542685,
+    "t_total_wall": 0.9849334750324488,
+    "gpu_gb": 0.7265625,
+    "blur": 0.01,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sinkhorn",
+    "n": 1000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "l03"
+   },
+   "results": {
+    "n": 1000,
+    "dim": 2,
+    "m": 0.19354668427213642,
+    "error": 0.19354668427213642,
+    "cost_error": 0.025688836512542685,
+    "t_total_wall": 0.9849334750324488,
+    "gpu_gb": 0.7265625,
+    "blur": 0.01,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sinkhorn",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 0.36338956211481777,
+    "error": 0.36338956211481777,
+    "cost_error": 0.03689226360193388,
+    "t_total_wall": 79.93301883304957,
+    "gpu_gb": 1.748046875,
+    "blur": 0.01,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sinkhorn",
+    "n": 10000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "h100",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 10000,
+    "dim": 2,
+    "m": 0.36339015865939256,
+    "error": 0.36339015865939256,
+    "cost_error": 0.036870215812810504,
+    "t_total_wall": 29.34335546498187,
+    "gpu_gb": 3.96875,
+    "blur": 0.01,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sinkhorn",
+    "n": 3000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "l1"
+   },
+   "results": {
+    "n": 3000,
+    "dim": 2,
+    "m": 0.24118349545190207,
+    "error": 0.24118349545190207,
+    "cost_error": 0.03255687597595461,
+    "t_total_wall": 8.123023106949404,
+    "gpu_gb": 0.380859375,
+    "blur": 0.01,
+    "scaling": null
+   }
+  },
+  {
+   "env": "lmo",
+   "job": "discrete",
+   "kind": "gpu",
+   "status": "PASS",
+   "params": {
+    "method": "sinkhorn",
+    "n": 3000,
+    "dim": 2,
+    "ratio": 1,
+    "device": "gpu",
+    "pick": "l03"
+   },
+   "results": {
+    "n": 3000,
+    "dim": 2,
+    "m": 0.24118349545190207,
+    "error": 0.24118349545190207,
+    "cost_error": 0.03255687597595461,
+    "t_total_wall": 8.123023106949404,
+    "gpu_gb": 0.380859375,
+    "blur": 0.01,
+    "scaling": null
+   }
+  }
+ ]
+}
