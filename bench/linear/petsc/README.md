@@ -8,7 +8,7 @@ prints its table and keeps it in `rows.jsonl` ( not `results.jsonl`: errand's ow
     errand run --env lmo-jax --cpus 4 --ram 8G sdot-ffi/bench/linear/petsc/dump_systems.py case=uniform dim=3 n=100000 out=/data/petsc-systems
     errand run -o --env n14-petsc sdot-ffi/bench/linear/petsc/petsc_bench.py systems=/workdir2/hugo.leclerc/petsc-systems stage=seq rebuild=1 procs=8,32
 
-The environments `n14-petsc` and `lmo-petsc` are in `errand-envs.py`. The systems are kept in `lmo:/data/petsc-systems` and
+The environments `n14-petsc` and `lmo-petsc` are in `~/Projects/errand-conf.py`. The systems are kept in `lmo:/data/petsc-systems` and
 `node14:/workdir2/hugo.leclerc/petsc-systems` ( 1.9 GB ). Six cases: uniform 1e5 and 1e6 in 2D and 3D, `lines_voronoi`, `planes_voronoi`.
 
 ## A whole Newton solve's linear systems ( s; node14, EPYC 7763; residual 1e-6 )

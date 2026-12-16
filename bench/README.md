@@ -76,7 +76,7 @@ micromamba --root-prefix ~/.mamba run -n prj-jax errand -k bench --env jax --no-
 ```
 
 On `lmo` (an rsync of the whole `~/Projects` tree to `/home/leclerc/Projects-rsync`, environments
-`lmo-numpy`, `lmo-torch`, `lmo-jax` of `errand-envs.py`). `lmo-numpy` is the CPU (by construction); `lmo-jax` is the GPU
+`lmo-numpy`, `lmo-torch`, `lmo-jax` of `~/Projects/errand-conf.py`). `lmo-numpy` is the CPU (by construction); `lmo-jax` is the GPU
 environment: there `bench_diagram` times the card's cells and `bench_newton` the card's solve ( a box; in 2D a constant
 density, an image or gaussians, the width continuation; in 3D a constant density and the step `trials`: `gpu/Newton2D.cuh` ),
 see "On the GPU" below.

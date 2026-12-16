@@ -39,7 +39,7 @@ program that cannot be built makes its rows failed, and the page shows a dash.
 
 = On a new machine
 
-1. A `Machine( ... )` line in `errand-envs.py` ( its prefix, say `xyz`, names the environments `xyz-numpy`, `xyz-jax` ),
+1. A `Machine( ... )` line in `~/Projects/errand-conf.py` ( its prefix, say `xyz`, names the environments `xyz-numpy`, `xyz-jax` ),
    then `errand setup --env xyz-numpy` ( or `xyz-jax` alone for a card: it runs both suites ).
 2. `python3 sdot-ffi/bench/page.py xyz-numpy --quick`: every job, small, in a few minutes ( `docs/guide/bench/xyz-quick.json` ).
 3. `python3 sdot-ffi/bench/page.py xyz-numpy xyz-jax`: the page's numbers, `docs/guide/bench/xyz.json`. The page shows every
