@@ -330,6 +330,18 @@ if test( "periodicity_descriptions" ):
     assert numpy.allclose( wrap( [ [ 1.25, 0.25 ] ], klein, unit ), [ [ 0.25, 0.75 ] ] )
 
 
+if test( "a target glued by its own domain, through the public names" ):
+    # ( what comes out of `target.domain` is in the framework of the user, and comes back in as tensors of loom )
+    import numpy
+    import sdot
+    t = numpy.arange( 6 ) * numpy.pi / 3
+    target = sdot.ConvexHull( numpy.stack( [ numpy.cos( t ), numpy.sin( t ) ], -1 ) )
+    source = sdot.SumOfDiracs( numpy.random.default_rng( 6 ).uniform( -0.5, 0.5, size = ( 40, 2 ) ) )
+    given  = sdot.plan( source, target, periodicity = target.domain ).cost
+    asked  = sdot.plan( source, target, periodicity = [ [ 1.5, numpy.sqrt( 3 ) / 2 ], [ 0.0, numpy.sqrt( 3 ) ] ] ).cost
+    assert abs( float( given ) - float( asked ) ) < 1e-5 * float( asked )
+
+
 if test( "domain_gluings_match_the_copies" ):
     # `periodicity = target.domain`: each facet is sent ONTO its opposite one -- along the side of a parallelogram, not across it --
     # and the three pairs of sides of a hexagon give a lattice of rank 2
@@ -586,7 +598,7 @@ if test( "periodic_cells_are_drawn_whole_around_the_given_diracs" ):
     import numpy
     from sdot.distributions.Box import Box
     from sdot.PowerDiagram import PowerDiagram
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     # the cells are those of the diracs as given ( outside the domain, away from the others ), their moments too; the rings of the
     # group and the dashed outline are what a display repeats
     rng = numpy.random.default_rng( 13 )

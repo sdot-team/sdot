@@ -186,7 +186,7 @@ def generators_of( periodicity, d, support = None ):
 
     # half-spaces `( directions, offsets )`: `g.domain`
     if isinstance( periodicity, tuple ) and len( periodicity ) == 2 and np.ndim( periodicity[ 0 ] ) == 2 and np.ndim( periodicity[ 1 ] ) == 1 \
-            and np.shape( periodicity[ 0 ] ) == ( len( periodicity[ 1 ] ), d ):
+            and tuple( np.shape( periodicity[ 0 ] ) ) == ( len( periodicity[ 1 ] ), d ):           # ( of a loom tensor, the shape is a list )
         return translations( _pairs_of_facets( *periodicity ) )
 
     gens = [ _as_isometry( g, d ) for g in periodicity ]
