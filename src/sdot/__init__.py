@@ -76,8 +76,9 @@ from .radial_funcs import RadialExp as RadialExp
 
 from .quantization import quantization as quantization
 
-from .viz.Visualizer import Visualizer as Visualizer
-from .viz.convergence import write_convergence_html as write_convergence_html
+from .drawing.Visualizer import Visualizer as Visualizer
+from .drawing.convergence import write_convergence as write_convergence
+from .drawing.convergence import write_convergence_html as write_convergence_html
 
 
 from .OtProblem import plan as plan

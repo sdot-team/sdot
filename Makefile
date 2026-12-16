@@ -1,11 +1,12 @@
 # The loom website lives under docs/ ( VitePress ), with its own package.json, so the project root
 # stays a Python package root. `npm install` is idempotent, so there is no separate step to remember.
 
-.PHONY: help viewer site site-build site-deploy api-docs anim version bump_version kernels wheels wheels_all check_wheels publish
+.PHONY: help viewer figures-js site site-build site-deploy api-docs anim version bump_version kernels wheels wheels_all check_wheels publish
 
 help:
 	@echo "  make site          the website, live reloading   ( docs/, VitePress )"
 	@echo "  make site-build    the website into docs/.vitepress/dist"
+	@echo "  make figures-js    the JavaScript of the figures of the docs, from sviz, into docs/public/sviz"
 	@echo "  make api-docs      the API reference ( docs/api/*.md ) from the docstrings"
 	@echo "  make site-deploy   site-build, then push it to the gh-pages branch ( https://sdot-team.github.io/sdot/ )"
 	@echo "  make version       print the version ( and the loom it requires )"
@@ -28,6 +29,11 @@ site-build: docs/node_modules
 # Every published bundle stays in docs/public/viewer ( committed ): stores written by older versions still find theirs.
 viewer:
 	$(PYTHON) -m sdot.viz.sviz bundle docs/public/viewer --publish
+
+# the JavaScript of the figures, which they share ( `modules_from` of their scripts ), each file named by its hash: the figures written with another sviz still find theirs
+figures-js:
+	$(PYTHON) -c "import sviz; sviz.View.copy_modules( 'docs/public/sviz' )"
+	$(PYTHON) -m sviz refresh docs/public
 
 # the API reference ( docs/api/*.md ), from the docstrings -- `tests/test_api_docs.py` says when it is stale
 api-docs:

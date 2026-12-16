@@ -13,7 +13,7 @@ if test( "basic" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     c = Cell.make_hypercube( 2, [ 0, 0 ], [ [ 2, 0 ], [ 0, 1 ] ] )
@@ -33,7 +33,7 @@ if test( "basic_1D" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     from sdot.Cell_1 import Cell_1
@@ -55,7 +55,7 @@ if test( "unbounded_1D" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     c = Cell.make_unbounded( 1 )
@@ -72,7 +72,7 @@ if test( "batch" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     c = Cell.make_hypercube( 2, [ 0, 0 ], [ [ 2, 0 ], [ 0, 1 ] ], batch_axes = [ new_batch_axis( 2 ) ] )
@@ -97,7 +97,7 @@ if test( "grad_measure" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     need( "grad" )
@@ -115,7 +115,7 @@ if p := test( "cut" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     c = Cell.make_hypercube( 2, [ 0, 0 ], [ [ 1, 0 ], [ 0, 1 ] ] )
@@ -139,7 +139,7 @@ if test( "cut_keeps_the_edge_to_cut_correspondence" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     c = Cell.make_hypercube( 2, [ 0, 0 ], [ [ 1, 0 ], [ 0, 1 ] ] )
@@ -169,7 +169,7 @@ if test( "cut_direction_is_not_normalized" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     a = Cell.make_hypercube( 2, [ 0, 0 ], [ [ 1, 0 ], [ 0, 1 ] ] )
@@ -190,7 +190,7 @@ if test( "cut_degenerate" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     c = Cell.make_hypercube( 2, [ 0, 0 ], [ [ 1, 0 ], [ 0, 1 ] ] )
@@ -213,7 +213,7 @@ if test( "cut_capacity_is_exact" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     c = Cell.make_hypercube( 2, [ 0, 0 ], [ [ 1, 0 ], [ 0, 1 ] ] )
@@ -235,7 +235,7 @@ if test( "cut_tangent" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     c = Cell.make_hypercube( 2, [ 0, 0 ], [ [ 1, 0 ], [ 0, 1 ] ] )
@@ -274,7 +274,7 @@ if test( "cut_unbounded_becomes_bounded" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     c = Cell.make_unbounded( 2 )
@@ -299,7 +299,7 @@ if test( "cut_unbounded_triangle" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     corners = ( ( 0, 0 ), ( 4, 1 ), ( 1, 3 ) )
@@ -324,7 +324,7 @@ if test( "cut_unbounded_far_from_the_origin" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     shift = numpy.array( [ 1000.0, -500.0 ] )
@@ -346,7 +346,7 @@ if test( "cut_batched" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     nb_items = 64
@@ -365,7 +365,7 @@ if test( "the_float_kernel_cuts_the_same_cells" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     corners = ( ( 0.1, 0.2 ), ( 0.9, 0.15 ), ( 0.8, 0.9 ), ( 0.2, 0.7 ) )
@@ -521,7 +521,7 @@ if test( "basic_3D" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     c = _unit_cube( 3 )
@@ -541,7 +541,7 @@ if test( "cut_3D" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     for extra in ( [ ( [ 1, 1, 1 ], 2.5 ) ],
@@ -567,7 +567,7 @@ if test( "cut_3D_random" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     rng = numpy.random.default_rng( 12345 )
@@ -593,7 +593,7 @@ if test( "cut_through_existing_vertices" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     for d in ( 3, 4 ):
@@ -614,7 +614,7 @@ if test( "cut_through_a_vertex_2D" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     origin, axes = [ 0.13, -0.27 ], [ [ 1.7, 0.29 ], [ -0.41, 1.13 ] ]
@@ -654,7 +654,7 @@ if test( "cut_5D" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     c, planes = _unit_cube( 5 ), _cube_planes( 5 )
@@ -670,7 +670,7 @@ if test( "cut_nd_empty" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     c = _unit_cube( 3 )
@@ -687,7 +687,7 @@ if test( "cut_nd_unbounded" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     for d in ( 3, 4 ):
@@ -708,7 +708,7 @@ if test( "cut_nd_capacity_is_exact" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     c = _unit_cube( 3 )
@@ -726,7 +726,7 @@ if test( "cut_nd_batched" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     nb_items = 64
@@ -814,7 +814,7 @@ if test( "measure_3D" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     c = _unit_cube( 3 )
@@ -830,7 +830,7 @@ if test( "measure_5D" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     c = _unit_cube( 5 )
@@ -846,7 +846,7 @@ if test( "measure_nd_vs_reference" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     rng = numpy.random.default_rng( 7 )
@@ -870,7 +870,7 @@ if test( "measure_nd_is_additive" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     rng = numpy.random.default_rng( 3 )
@@ -889,7 +889,7 @@ if test( "measure_nd_degenerate" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     for d in ( 3, 4 ):
@@ -909,7 +909,7 @@ if test( "measure_nd_unbounded_and_empty" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     assert float( Cell.make_unbounded( 3 ).measure ) > 1e300
@@ -924,7 +924,7 @@ if test( "grad_measure_nd" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     need( "grad" )
@@ -946,7 +946,7 @@ if test( "measure_nd_batched" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     nb_items = 48
@@ -973,7 +973,7 @@ if test( "viz_drops_the_infinite_planes" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     asked = ( ( [ 1.0, 0.0 ], 1.0 ), ( [ 0.0, 1.0 ], 1.0 ), ( [ 0.0, -1.0 ], 0.0 ) )
@@ -1006,7 +1006,7 @@ if test( "viz_dashes_what_runs_off_and_hides_what_is_made_up" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     c = Cell.make_unbounded( 2 )
@@ -1044,10 +1044,10 @@ if test( "viz_the_clipping_box_is_not_geometry" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
-    from sdot.viz.polytope import polytope_mesh
+    from sdot.drawing.polytope import polytope_mesh
 
     lim = 2.0
     verts, edges, faces = polytope_mesh( [ [ 1, 0, 0 ], [ 0, 1, 0 ], [ 0, 0, 1 ] ], [ 1.0, 1.0, 1.0 ],
@@ -1073,7 +1073,7 @@ if test( "viz_of_a_bounded_cell_is_untouched" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     v = Visualizer()
@@ -1092,7 +1092,7 @@ if test( "viz_of_a_batch_uses_each_item_own_counts" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     from sdot.Voronoi import Voronoi
@@ -1116,11 +1116,11 @@ if test( "viz_colors_are_the_seed_and_nothing_else" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     from sdot.PowerDiagram import PowerDiagram
-    from sdot.viz.Visualizer import scale_color
+    from sdot.drawing.Palette import scale_color
 
     pos = numpy.array( [ [ 0.2, 0.5 ], [ 0.5, 0.5 ], [ 0.8, 0.5 ] ] )
     box = ( [ 0, 0 ], [ 1, 1 ] )
@@ -1148,7 +1148,7 @@ if test( "viz_colors_do_not_drift_from_one_frame_to_the_next" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     from sdot.Voronoi import Voronoi
@@ -1196,7 +1196,7 @@ if p := experiment( "viz 2D" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     v = Visualizer( title = "Cell 2D" )
@@ -1215,7 +1215,7 @@ if p := experiment( "viz 3D" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     c = _unit_cube( 3 )
@@ -1235,7 +1235,7 @@ if p := experiment( "viz 5D" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     c = _unit_cube( 5 )
@@ -1255,7 +1255,7 @@ if p := experiment( "viz unbounded" ):
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     v = Visualizer( title = "Unbounded cells" )
@@ -1282,7 +1282,7 @@ if p := experiment( "viz cut by cut",
     import loom
     from loom import new_batch_axis
     from sdot.Cell import Cell, set_kernel_dtype
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.PowerDiagram import box_half_spaces
     set_kernel_dtype( "FP64" )
     d   = p.dim

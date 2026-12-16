@@ -101,7 +101,7 @@ from loom.util import Aggregate
 
 from .CellScratch import fp_size
 from .PowerDiagram import PowerDiagram
-from .viz.Displayable import Displayable
+from .drawing.Displayable import Displayable
 
 
 # what `stats` carries, in the order of `sdotplan/Solve.h::Stat`
@@ -2589,7 +2589,7 @@ class SdotPlanNd( Displayable ):
         to see another one ), its seeds, and -- when `transport` -- the segment from each seed to
         the barycenter of its cell ( only with the fitted weights ). `target`: the target density
         adds what it knows of itself ( `Distribution.add_to_viz` ). `kwargs` are those of
-        `PowerDiagram.add_to_viz`. For the quick ways to look at it -- `write_html`, `write_pvd`,
+        `PowerDiagram.add_to_viz`. For the quick ways to look at it -- `write_view`, `write_pvd`,
         `show` -- see `Displayable`."""
         self.power_diagram( weights ).add_to_viz( viz, seeds = seeds, **kwargs )
         if transport:

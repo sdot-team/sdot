@@ -49,7 +49,7 @@ if test( "basic_2D" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -66,7 +66,7 @@ if test( "one_seed_takes_everything" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -86,7 +86,7 @@ if test( "sum_is_the_domain" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -110,7 +110,7 @@ if test( "matches_the_cell_by_cell_build" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -133,7 +133,7 @@ if test( "is_the_nearest_seed_partition" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -156,7 +156,7 @@ if test( "an_off_centre_box" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -183,7 +183,7 @@ if test( "a_box_domain_survives_driver_jit" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -210,7 +210,7 @@ if test( "a_domain_that_is_not_a_box" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -232,7 +232,7 @@ if test( "no_domain_leaves_the_cells_infinite" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -250,7 +250,7 @@ if test( "more_seeds_than_work_items" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -274,7 +274,7 @@ if test( "a_capacity_too_small_is_grown_and_retried" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -300,7 +300,7 @@ if test( "seeds_on_a_grid" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -318,7 +318,7 @@ if test( "seeds_on_a_3D_grid" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -338,7 +338,7 @@ if test( "a_seed_outside_the_domain_has_no_cell" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -367,7 +367,7 @@ if test( "the_bisector_is_shifted_by_the_weight_gap" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -391,7 +391,7 @@ if test( "equal_weights_are_no_weights" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -415,7 +415,7 @@ if test( "a_shift_of_every_weight_changes_nothing" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -439,7 +439,7 @@ if test( "weighted_cells_still_tile_the_domain" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -462,7 +462,7 @@ if test( "is_the_least_power_distance_partition" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -486,7 +486,7 @@ if test( "matches_the_cell_by_cell_build_with_weights" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -510,7 +510,7 @@ if test( "a_dominated_seed_loses_its_cell" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -531,7 +531,7 @@ if test( "a_big_enough_weight_swallows_the_domain" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -553,7 +553,7 @@ if test( "the_memory_changes_nothing_but_the_cost" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -605,7 +605,7 @@ if test( "voronoi_is_the_power_diagram_without_weights" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -689,7 +689,7 @@ if test( "measures_derive_wrt_the_seeds" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -712,7 +712,7 @@ if test( "measures_derive_wrt_positions_alone" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -734,7 +734,7 @@ if test( "measures_derive_wrt_weights_alone" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -757,7 +757,7 @@ if test( "the_weight_jacobian_is_the_facet_over_the_gap" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -796,7 +796,7 @@ if test( "the_position_jacobian_is_the_facet_moment" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -836,7 +836,7 @@ if test( "the_domain_carries_no_gradient" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -880,7 +880,7 @@ if test( "cells_are_the_cells" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -913,7 +913,7 @@ if test( "cells_measure_like_measures" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -937,7 +937,7 @@ if test( "cells_of_an_unbounded_diagram" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -959,7 +959,7 @@ if test( "weighted_cells_are_the_weighted_cells" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -1013,7 +1013,7 @@ if test( "the_bsp_holds_every_seed_exactly_once" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -1050,7 +1050,7 @@ if test( "the_tree_shape_does_not_depend_on_the_data" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -1087,7 +1087,7 @@ if test( "a_bsp_node_contains_its_subtree" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -1129,7 +1129,7 @@ if test( "the_weight_majorant_majorates" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -1248,7 +1248,7 @@ if test( "an_accelerator_for_other_seeds_is_refused" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -1273,7 +1273,7 @@ if test( "the_accelerator_changes_nothing_to_the_measures" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -1308,7 +1308,7 @@ if test( "the_accelerator_keeps_every_facet" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -1333,7 +1333,7 @@ if test( "the_accelerator_survives_the_degenerate_layouts" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -1377,7 +1377,7 @@ if test( "the_accelerator_survives_concurrent_bisectors" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -1415,7 +1415,7 @@ if test( "the_generic_cell_survives_almost_coincident_seeds" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -1449,7 +1449,7 @@ if test( "an_unbounded_diagram_falls_back_to_the_full_sweep" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -1476,7 +1476,7 @@ if test( "a_domain_that_is_not_a_box_is_accelerated_too" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -1502,7 +1502,7 @@ if test( "an_accelerator_built_on_other_weights_is_still_right" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -1541,7 +1541,7 @@ if test( "the_accelerator_changes_nothing_to_the_derivatives" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -1590,7 +1590,7 @@ if test( "an_accelerated_diagram_draws_the_same_cells" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -1630,7 +1630,7 @@ if p := bench( "pd accelerated",
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -1736,7 +1736,7 @@ if p := experiment( "vor 2D",
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -1760,7 +1760,7 @@ if p := experiment( "vor 2D open",
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -1783,7 +1783,7 @@ if p := experiment( "vor 3D",
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -1812,7 +1812,7 @@ if p := experiment( "vor 3D open",
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -1841,7 +1841,7 @@ if p := experiment( "vor moving seeds",
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -1877,7 +1877,7 @@ if p := experiment( "pd 2D weights",
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -1950,7 +1950,7 @@ if test( "a_constant_image_is_the_volume_up_to_its_mass" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -1982,7 +1982,7 @@ if test( "no_distribution_is_still_the_plain_volume" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -2007,7 +2007,7 @@ if test( "an_image_integrates_what_a_sampling_says" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -2036,7 +2036,7 @@ if test( "an_image_integrates_what_a_sampling_says_with_weights" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -2101,7 +2101,7 @@ if test( "an_image_honors_its_origin_frame_and_knots" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -2147,7 +2147,7 @@ if test( "an_unbounded_diagram_is_finite_against_an_image" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -2176,7 +2176,7 @@ if test( "an_image_leaves_the_derivatives_right" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -2205,7 +2205,7 @@ if test( "the_density_carries_its_own_derivative" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -2236,7 +2236,7 @@ if test( "the_support_of_a_distribution_bounds_the_cells" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -2269,7 +2269,7 @@ if test( "the_support_intersects_a_given_domain" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -2327,7 +2327,7 @@ if test( "a_smooth_density_integrates_what_a_sampling_says" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -2364,7 +2364,7 @@ if test( "a_smooth_density_is_exact_on_an_affine_one" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -2394,7 +2394,7 @@ if test( "a_smooth_density_leaves_the_derivatives_right" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -2429,7 +2429,7 @@ if test( "the_gaussians_carry_their_own_derivatives" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -2507,7 +2507,7 @@ if test( "the_exact_2d_gaussian_holds_where_a_quadrature_could_not" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -2545,7 +2545,7 @@ if test( "the_exact_2d_gaussian_survives_the_awkward_placements" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -2575,7 +2575,7 @@ if test( "the_exact_2d_gaussian_derives_right_too" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -2618,7 +2618,7 @@ if test( "the_quadrature_subdivides_until_it_sees_the_density" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -2648,7 +2648,7 @@ if test( "the_subdivided_quadrature_derives_right" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -2734,7 +2734,7 @@ if test( "the_float_kernel_tiles_the_domain" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -2762,7 +2762,7 @@ if test( "the_float_kernel_is_accelerated_the_same" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )
@@ -2785,7 +2785,7 @@ if test( "the_float_kernel_derives_well_enough" ):
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     from sdot.Voronoi import Voronoi
     from sdot.Cell import set_kernel_dtype
     set_kernel_dtype( "FP64" )

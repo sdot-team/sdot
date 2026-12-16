@@ -40,7 +40,7 @@ import numpy as np
 
 from .Cell import INFINITE, SUPPORT
 from loom.tensor import Axis, IntTensor, RealTensor, ShapeVar
-from .viz.Displayable import Displayable
+from .drawing.Displayable import Displayable
 
 
 class CellComplex:

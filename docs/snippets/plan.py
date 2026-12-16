@@ -13,4 +13,4 @@ p.cell_masses         # [ 100 ]: the mass of each cell ( the mass of its dirac )
 p.weights             # [ 100 ]: the weights of the power diagram
 p.converged           # True
 
-p.write_html( "plan.html" )    # the cells, the seeds and the density, in a self-contained page
+p.write_view( "plan.view" )    # the cells, the seeds and the density: a page, which `sviz.show( "plan.view" )` opens

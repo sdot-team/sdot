@@ -27,7 +27,7 @@ from loom.util import Aggregate
 
 from .CellScratch import CellScratch, fp_size
 from . import cell_viz
-from .viz.Displayable import Displayable
+from .drawing.Displayable import Displayable
 
 # the cut identifiers that do not designate a seed -- see `cell/Ids.h`, which is authoritative
 INFINITE = -2 ** 31          # a wall of the replacement simplex of an unbounded cell
@@ -365,7 +365,7 @@ class Cell( Aggregate, Displayable ):
 
     def add_to_viz( self, viz, color = None, opacity = 1.0, faces = True, edges = True, points = False,
                     owners = None, nb_colors = None, frames = True, edge_opacity = 1.0 ):
-        """Draws itself into a `Visualizer` ( see `sdot.viz.Visualizer`, and `cell_viz` for what an
+        """Draws itself into a `Visualizer` ( see `sdot.Visualizer`, and `cell_viz` for what an
         unbounded cell drops ). Each item takes its color from its RANK IN THE BATCH,
         on a block reserved in advance : the color of a cell of a diagram says WHICH seed.
         `owners`: the rank to take the color from, per item, on a block of `nb_colors` -- the

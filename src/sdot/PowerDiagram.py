@@ -37,7 +37,7 @@ from loom.util import Aggregate
 from .Cell import BOUNDARY, Cell
 from .CellScratch import CellScratch, fp_size
 from .StartCell import start_cell
-from .viz.Displayable import Displayable
+from .drawing.Displayable import Displayable
 
 
 def diagram_class_for( positions, weights, accelerator, nb_boxes = None ):
@@ -1541,7 +1541,7 @@ class PowerDiagram( Aggregate, Displayable ):
                     **kwargs ):
         """Draws itself into a `Visualizer`: all the cells, in one call ( see `cells` ), and the
         seeds as points when `seeds` ( `seed_color` ). `kwargs` are those of `Cell.add_to_viz`
-        ( `opacity`, `faces`, `edges`, ... ). The quick ways to look at it -- `write_html`,
+        ( `opacity`, `faces`, `edges`, ... ). The quick ways to look at it -- `write_view`,
         `write_pvd`, `show` -- are those of `Displayable`.
 
         `support_only`: the cells only where the distribution has mass ( `support_pieces`, with

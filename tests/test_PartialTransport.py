@@ -295,7 +295,7 @@ if test( "a_partial_plan_is_drawn_with_its_balls" ):
     from sdot.distributions.Box import Box
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.PowerDiagram import _disc_in_polygon
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     need( "cpu" )
     pos = numpy.random.default_rng( 1 ).uniform( 0, 1, size = ( 10, 2 ) )
     viz = ot_solve( SumOfDiracs( pos, target_mass = 0.3 ), Box() ).add_to_viz( Visualizer() )

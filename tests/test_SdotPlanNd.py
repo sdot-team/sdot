@@ -51,8 +51,8 @@ if test( "newton_matches_the_target_masses" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     need( "cpu" )
     # the basic test: the masses of the CELLS, once the fit is done, must fall back on
@@ -81,8 +81,8 @@ if test( "ot_solve_and_the_warm_start_is_a_PLAN_not_weights" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     need( "cpu" )
     # `ot_solve` is ONLY the shortcut: same plan, up to the last digits. And the warm start
@@ -159,8 +159,8 @@ if test( "starting_from_nonzero_weights_still_converges" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     need( "cpu" )
     # the starting point should only be a matter of speed, not of result -- here we
@@ -187,8 +187,8 @@ if test( "no_cell_dies_even_with_scattered_targets" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     need( "cpu" )
     # the HARD case ( `_scattered_target` ): without a floor, this scenario empties several cells and gets
@@ -218,8 +218,8 @@ if test( "the_hessian_rows_are_the_jacobian_of_the_measures" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     rng = numpy.random.default_rng( 31 )
     n = 25
@@ -255,8 +255,8 @@ if test( "the_hessian_rows_hold_in_3d_too" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     rng = numpy.random.default_rng( 32 )
     n = 14
@@ -287,8 +287,8 @@ if test( "newton_converges_quadratically_on_an_image" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     need( "cpu" )
     # on an image, a few steps suffice, the residual drops quadratically at the end, and a warm
@@ -326,8 +326,8 @@ if test( "newton_starts_from_a_similarity_when_the_voronoi_has_empty_cells" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     need( "cpu" )
     # diracs OUTSIDE the domain ( their Voronoi cell restricted to the domain is empty ): the
@@ -360,8 +360,8 @@ if test( "newton_works_in_3d" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     need( "cpu" )
     # the same promise in 3D, without a distribution ( Lebesgue on the cube ): the facet is a face
@@ -384,8 +384,8 @@ if test( "the_log_residual_and_the_lin_residual_reach_the_same_plan" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     need( "cpu" )
     # `residual = "log"` ( the default: the log residual, then the lin one as soon as `max|a-nu|/nu <= 2` ), `"lin"`
@@ -412,8 +412,8 @@ if test( "the_limits_step_reaches_the_same_plan_with_fewer_diagrams" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     need( "cpu" )
     # `step = "limits"` ( the default in 2D ): the same weights as KMT's trials ( `"trials"` ), and
@@ -441,8 +441,8 @@ if test( "the_continuation_solves_what_direct_newton_cannot" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     need( "cpu" )
     # NARROW bumps ( the bench's hard case, `solvers_des_familles` README § 9 ): cells with no
@@ -554,8 +554,8 @@ if test( "the_domain_comes_from_the_density_alone" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     need( "cpu" )
     # Gaussians: the domain is the support they DECLARE ( `centers +- 6 sigma` ), not
@@ -589,8 +589,8 @@ if test( "the_plain_storage_gives_the_same_plan" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     need( "cpu" )
     # `accelerator = "plain"`: the same weights as the BSP tree, up to rounding ( the acceleration
@@ -617,8 +617,8 @@ if test( "moments_are_the_closed_forms" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     pd = PowerDiagram( numpy.array( [ [ 0.3, 0.6 ] ] ), boundaries = box_half_spaces( [ 0, 0 ], [ 1, 1 ] ),
                        kernel_dtype = "FP64" )
@@ -658,8 +658,8 @@ if test( "the_transport_cost_derives_by_the_envelope_theorem" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     need( "cpu" )
     # `cost_and_position_grad`: the derivative of the cost with respect to the dirac positions, at the
@@ -699,8 +699,8 @@ if test( "the_multigrid_reaches_the_cholesky_plan_in_2d_and_3d" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     need( "cpu" )
     # `linear_solver = "mg"` ( `sdotplan/Multigrid.h` ): the in-house multigrid. `mg_stop` small, so that the hierarchy has SEVERAL
@@ -731,8 +731,8 @@ if test( "the_multigrid_without_a_tree_order_and_the_unknown_solver" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     need( "cpu" )
     # the `plain` storage has no tree: the aggregation then follows the order of the identifiers ( worse, but exact )
@@ -801,8 +801,8 @@ if test( "the_card_solves_the_transport" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     from errand import skip
     if not _card():
@@ -980,8 +980,8 @@ if test( "the_card_linear_solver_solves" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     from errand import skip
     if not _card():
@@ -1035,8 +1035,8 @@ if test( "the_card_majorants_bound_the_weights" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     from errand import skip
     if not _card():
@@ -1076,8 +1076,8 @@ if test( "the_card_solve_runs_under_jit" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     from errand import skip
     if not _card():
@@ -1111,8 +1111,8 @@ if test( "the_card_solve_builds_its_tree_in_the_jitted_call" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     from errand import skip
     if not _card():
@@ -1153,8 +1153,8 @@ if test( "the_card_solve_on_rings_in_batches_and_past_the_limit" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     from errand import skip
     if not _card():
@@ -1221,8 +1221,8 @@ if test( "the_card_refuses_what_it_does_not_solve" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     from errand import skip
     if not _card():
@@ -1345,8 +1345,8 @@ if test( "the_card_solves_an_image_as_the_cpu" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     from errand import skip
     if not _card():
@@ -1420,8 +1420,8 @@ if test( "the_card_solves_gaussians_as_the_cpu" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     from errand import skip
     if not _card():
@@ -1456,8 +1456,8 @@ if test( "the_card_density_solves_run_under_jit" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     from errand import skip
     if not _card():
@@ -1505,8 +1505,8 @@ if test( "the_card_memory_model_follows_the_solve" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     from errand import skip
     if not _card():
@@ -1538,8 +1538,8 @@ if test( "the_card_memory_check_counts_the_jitted_program" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     import sdot.CardMemory as cm
     from sdot.SdotPlanNd import SdotPlanNd
@@ -1572,8 +1572,8 @@ if test( "the_card_finish_store_by_chunks_gives_the_same_plan" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     from errand import skip
     if not _card():
@@ -1669,8 +1669,8 @@ if test( "the_card_refuses_a_solve_that_does_not_fit_at_once" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     from errand import skip
     if not _card():
@@ -1756,8 +1756,8 @@ if p := experiment( "ot 2D newton",
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     pos = numpy.random.default_rng( p.seed ).uniform( 0.1, 0.9, size = ( p.nb_points, 2 ) )
     src = SumOfDiracs( pos )
@@ -1782,8 +1782,8 @@ if p := experiment( "ot 2D newton scattered",
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     pos = numpy.random.default_rng( p.seed ).uniform( 0.1, 0.9, size = ( p.nb_points, 2 ) )
     src = SumOfDiracs( pos )
@@ -1886,8 +1886,8 @@ if test( "the_aggregation_merges_what_the_doubles_cannot_separate" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     need( "cpu" )
     for d, steps in ( ( 2, ( "trials", "limits" ) ), ( 3, ( "trials", ) ) ):
@@ -1912,8 +1912,8 @@ if test( "a_refused_log_step_falls_back_on_the_lin_residual" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     need( "cpu" )
     # three ALIGNED seeds 1e-10 apart: the middle Voronoi cell holds 5e-9 of its target. The log residual asks it for
@@ -2084,8 +2084,8 @@ if test( "the_aggregation_changes_nothing_without_such_seeds" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     need( "cpu" )
     # a cloud whose pairs the doubles separate: the same plan to the bit, the same counts, no cluster -- in 2D ( both steps )
@@ -2113,8 +2113,8 @@ if test( "the_card_aggregates_as_the_cpu" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     from errand import skip
     if not _card():
@@ -2235,8 +2235,8 @@ if test( "the_card_solves_the_transport_in_3d_as_the_cpu" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     from errand import skip
     if not _card():
@@ -2281,8 +2281,8 @@ if test( "the_card_solves_the_planes_in_3d_as_the_cpu" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     from errand import skip
     if not _card():
@@ -2385,8 +2385,8 @@ if test( "the_card_3d_solve_runs_under_jit" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     from errand import skip
     if not _card():
@@ -2504,8 +2504,8 @@ if test( "the_card_3d_solve_refuses_what_it_does_not_solve" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     from errand import skip
     if not _card():
@@ -2529,8 +2529,8 @@ if test( "the_card_3d_memory_model_follows_the_solve" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     from errand import skip
     if not _card():
@@ -2561,8 +2561,8 @@ if test( "the_card_refuses_a_3d_solve_that_does_not_fit_at_once" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     from errand import skip
     if not _card():
@@ -2643,8 +2643,8 @@ if test( "the_card_aggregates_in_3d_as_the_cpu" ):
     from sdot.PowerDiagram import PowerDiagram, box_half_spaces
     from sdot.distributions.SumOfDiracs import SumOfDiracs
     from sdot.distributions.SumOfGaussians import SumOfGaussians
-    from sdot.viz.Visualizer import Visualizer
-    from sdot.viz.convergence import write_convergence_html
+    from sdot.drawing.Visualizer import Visualizer
+    from sdot.drawing.convergence import write_convergence_html
     _CUBE = ( "image", dict( values = numpy.ones( ( 1, 1, 1 ) ), origin = [ 0.0, 0.0, 0.0 ], frame = numpy.eye( 3 ) ) )
     from errand import skip
     if not _card():
@@ -2881,7 +2881,7 @@ if test( "a_concave_crease_of_the_support_is_drawn" ):
     from loom.testing import need
     from sdot.distributions.Image import Image
     from sdot.PowerDiagram import PowerDiagram
-    from sdot.viz.Visualizer import Visualizer
+    from sdot.drawing.Visualizer import Visualizer
     need( "cpu" )
     # an L-shaped prism ( 2 x 2 x 1 voxels, one of them empty ) in ONE cell: the edges drawn are exactly the 18 edges of the
     # prism -- the CONCAVE one, where the border of the support folds on a seam, included, and none of the seams themselves
