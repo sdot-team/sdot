@@ -13,12 +13,10 @@
 const WORDS = {
   en: { whole: "whole", cut: "cut", settings: "settings", spheres: "balls", onCut: "on the cut", sum: "sum", through: "through", cloud: "cloud", volume: "volume", difference: "difference", colour: "colour", own: "own colours", depth: "depth",
     size: "size of the points", opacity: "opacity of the faces", hidden: "hidden edges", ghost: "pale", removed: "removed", all: "all seen", none: "no edge", relief: "relief", contact: "contact shadows", flat: "no perspective",
-    scale: "colour scale", here: "this instant", ever: "all", typed: "typed", top: "top of the sums", lines: "level lines", rims: "outlines", box: "edges of the box", axes: "axes", display: "display", colours: "colours", map: "colour map", auto: "automatic", shown: "shown", from: "of", old: "This browser has no WebGL 2.", at: "at",
-    help: "drag: turn ( in 2D: move ) · shift or right button: move · double click: the whole · with the navigation on, wheel: move, pinch or ctrl + wheel: closer" },
+    scale: "colour scale", here: "this instant", ever: "all", typed: "typed", top: "top of the sums", lines: "level lines", rims: "outlines", box: "edges of the box", axes: "axes", display: "display", colours: "colours", map: "colour map", auto: "automatic", shown: "shown", from: "of", old: "This browser has no WebGL 2.", at: "at" },
   fr: { whole: "tout voir", cut: "coupe", settings: "réglages", spheres: "boules", onCut: "sur la coupe", sum: "somme", through: "à travers", cloud: "nuage", volume: "volume", difference: "différence", colour: "couleur", own: "couleurs propres", depth: "profondeur",
     size: "taille des points", opacity: "opacité des faces", hidden: "arêtes cachées", ghost: "pâles", removed: "enlevées", all: "toutes vues", none: "aucune arête", relief: "relief", contact: "ombres de contact", flat: "sans perspective",
-    scale: "échelle des couleurs", here: "cet instant", ever: "tous", typed: "à la main", top: "haut des sommes", lines: "lignes de niveau", rims: "contours", box: "arêtes de la boîte", axes: "axes", display: "affichage", colours: "couleurs", map: "palette", auto: "automatique", shown: "vu", from: "de", old: "Ce navigateur n'a pas WebGL 2.", at: "à",
-    help: "glisser : tourner ( en 2D : déplacer ) · maj ou bouton droit : déplacer · double clic : tout voir · navigation allumée, molette : déplacer, pincer ou ctrl + molette : approcher" },
+    scale: "échelle des couleurs", here: "cet instant", ever: "tous", typed: "à la main", top: "haut des sommes", lines: "lignes de niveau", rims: "contours", box: "arêtes de la boîte", axes: "axes", display: "affichage", colours: "couleurs", map: "palette", auto: "automatique", shown: "vu", from: "de", old: "Ce navigateur n'a pas WebGL 2.", at: "à" },
 };
 
 // ── 1. maths ─────────────────────────────────────────────────────────────────
@@ -971,9 +969,9 @@ const CSS = `
 .sviz-scene{position:absolute;inset:0;overflow:hidden;border-radius:8px} .sviz-scene.fixed{position:relative} .sviz-scene canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;outline:none;cursor:grab} [data-sviz-nav=false] .sviz-window:not(.large) .sviz-scene canvas{touch-action:auto} .sviz-scene canvas:active{cursor:grabbing}
 .sviz-names{display:flex;flex-wrap:wrap;gap:3px 12px} .sviz-window .sviz-names button{border:0;padding:0;color:var(--sviz-fg);font-size:12px;display:inline-flex;align-items:center;gap:6px} .sviz-window .sviz-names button[aria-pressed=false]{color:var(--sviz-dim);text-decoration:line-through}
 .sviz-dot{width:9px;height:9px;border-radius:50%;flex:none} .sviz-dot.grid{border-radius:2px}
-.sviz-scales{position:absolute;inset:8px;pointer-events:none;font-size:12px;font-variant-numeric:tabular-nums} .sviz-stack{position:absolute;left:0;bottom:0;display:flex;flex-direction:column;gap:4px}
+.sviz-scales{position:absolute;inset:8px;pointer-events:none;font-size:12px;font-variant-numeric:tabular-nums} .sviz-stack{display:flex;flex-wrap:wrap;gap:3px 6px;min-width:0;font-size:12px;font-variant-numeric:tabular-nums} .sviz-window.over .sviz-stack{pointer-events:none} .sviz-stack:empty{display:none}
 .sviz-scale{display:flex;align-items:center;gap:7px;width:max-content;max-width:100%;box-sizing:border-box;padding:2px 7px;border-radius:5px;color:var(--sviz-fg);background:color-mix(in srgb,var(--sviz-bg) 70%,transparent);pointer-events:auto;cursor:pointer;user-select:none;-webkit-user-select:none} .sviz-scale:hover,.sviz-scale:focus-visible{outline:1px solid var(--sviz-dim)}
-.sviz-scale.placed{position:absolute} .sviz-scale i{width:110px;height:9px;border-radius:2px;flex:none}
+.sviz-scale.placed{position:absolute} .sviz-scale i{width:84px;height:9px;border-radius:2px;flex:none}
 .sviz-value{position:absolute;z-index:2;display:none;pointer-events:none;white-space:pre;background:var(--sviz-panel);border:1px solid var(--sviz-edge);border-radius:6px;padding:4px 8px;color:var(--sviz-fg);font-size:12px;font-variant-numeric:tabular-nums}
 `;
 let styled = false;
@@ -992,7 +990,7 @@ export function open(w) {
   if (!styled) { styled = true; element("style", "", document.head, CSS); }
   if (options.smooth) clock.smooth = true;
   const nav = w.nav; w.box.classList.add("over");
-  const box = element("div", "sviz-scene", w.body), canvas = element("canvas", "", box), scales = element("div", "sviz-scales", box), stack = element("div", "sviz-stack", scales), tip = element("div", "sviz-value", box), ink = canvas.getContext("2d");
+  const box = element("div", "sviz-scene", w.body), canvas = element("canvas", "", box), scales = element("div", "sviz-scales", box), stack = element("div", "sviz-stack", w.tools), tip = element("div", "sviz-value", box), ink = canvas.getContext("2d");
   const height = options.height || (view.pin.embedded ? 420 : 0); if (height) { box.classList.add("fixed"); box.style.height = height + "px"; }
   canvas.tabIndex = 0; canvas.setAttribute("role", "img"); canvas.setAttribute("aria-label", w.name || "scene"); canvas.title = "";
 
@@ -1107,7 +1105,7 @@ export function open(w) {
     const seen = onScreen; onScreen = true; paintNow(1); out.width = W; out.height = H; s.ratio = k;
     try { render(W, H, to); } finally { if (W > w0 || H > h0) { card.canvas.width = w0; card.canvas.height = h0; } onScreen = seen; last = null; }
     to.scale(k, k); to.font = "12px Helvetica, Arial, sans-serif"; to.textBaseline = "middle"; const from = box.getBoundingClientRect(), [fg, bg] = ["--sviz-fg", "--sviz-bg"].map(n => getComputedStyle(box).getPropertyValue(n).trim());
-    for (const e of scales.querySelectorAll(".sviz-scale")) {
+    for (const e of [...stack.children, ...scales.children]) {
       const b = e.getBoundingClientRect(), [x, y] = [b.left - from.left, b.top - from.top]; to.globalAlpha = .7; to.fillStyle = bg; to.beginPath(); to.roundRect(x, y, b.width, b.height, 5); to.fill(); to.globalAlpha = 1;
       for (const c of e.children) {
         const q = c.getBoundingClientRect(), [u, v] = [q.left - from.left, q.top - from.top];
@@ -1212,7 +1210,7 @@ export function open(w) {
     if (key) { e.preventDefault(); key(); moved(); }
   });
 
-  // ── the scales of colours: moved where one wants, and a click says what they show
+  // ── the scales of colours: beside the title, or where one puts them over the scene ( dropped on the title, they go back ); a click says what they show
   const placed = new Map(), pop = view.panel(w, words.colours); pop.section("", kit => colours(kit)); let built = "", sums = null;
   addEventListener("pointerdown", e => { if (pop.open && !pop.box.contains(e.target) && !e.target.closest(".sviz-scale")) pop.toggle(false); }, true);
   function sync(now) {
@@ -1220,7 +1218,7 @@ export function open(w) {
     const rows = []; if (s.field && s.range && !(sums && sums.clouds.length)) rows.push([s.ramp, s.range, s.field, "field"]);
     for (const t of s.things) if (t.item.kind === "image" && !t.made.rgb) rows.push([s.mapOf(t), s.rangeOf(t), t.item.name, "image " + t.item.id]);
     if (sums) rows.push(sums.source === 2 ? ["difference", [-s.shownTop, s.shownTop], words.difference, "sums"] : ["inferno", [0, s.shownTop], "", "sums"]);
-    const text = JSON.stringify(rows); if (text === scales.dataset.said) return; scales.dataset.said = text; for (const e of scales.querySelectorAll(".sviz-scale")) e.remove();
+    const text = JSON.stringify(rows); if (text === scales.dataset.said) return; scales.dataset.said = text; stack.textContent = scales.textContent = "";
     rows.forEach((row, k) => {
       const [map, [lo, hi], name, key] = row, at = placed.get(key), r = element("div", "sviz-scale", at ? scales : stack); r.row = row; r.tabIndex = 0; r.setAttribute("role", "button"); r.setAttribute("aria-label", words.colours);
       element("span", "", r, short(lo, 3)); element("i", "", r).style.background = RAMPS[map] ? rampStyle(map) : "linear-gradient(90deg,#5999ff,transparent,#ff664d)"; element("span", "", r, short(hi, 3)); if (name) view.write(element("span", "", r), name);
@@ -1229,6 +1227,7 @@ export function open(w) {
       view.drag(r, {
         start: () => { const b = r.getBoundingClientRect(), o = scales.getBoundingClientRect(); return { x: b.left - o.left, y: b.top - o.top, w: o.width - b.width, h: o.height - b.height }; },
         move: (dx, dy, f) => { const part = (v, room) => room > 0 ? Math.max(0, Math.min(1, v / room)) : 0, q = [part(f.x + dx, f.w), part(f.y + dy, f.h)]; if (r.parentNode !== scales) scales.append(r); placed.set(key, q); put(q); }, click: ask,
+        end: m => { const h = w.title.getBoundingClientRect(); if (m.clientY > h.bottom + 4 || m.clientX > h.right + 160) return; placed.delete(key); r.classList.remove("placed"); r.removeAttribute("style"); stack.append(r); },
       });
       r.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); ask(); } };
     });
@@ -1270,7 +1269,6 @@ export function open(w) {
       check(words.relief, look.relief, v => { look.relief = v; }); check(words.contact, look.contact, v => { look.contact = v; }); check(words.flat, rig.camera.parallel, v => { rig.camera.parallel = v; });
     }
     if (sums) { if (has(t => t.item.options.density !== undefined)) check(words.rims, look.rims, v => { look.rims = v; }); if (has(t => t.item.kind === "volume")) check(words.lines, look.lines, v => { look.lines = v; }); if (!s.flat) check(words.box, look.box, v => { look.box = v; }); }
-    kit.text(words.help);
   });
   const extentAlong = k => { let lo = Infinity, hi = -Infinity; for (const o of rig.scenes) for (const { item } of o.things) for (const x of item.states) for (const p of partsOf(x)) if (p.box && p.box[0][k] !== undefined) { lo = Math.min(lo, p.box[0][k]); hi = Math.max(hi, p.box[1][k]); } return lo < hi ? [lo, hi] : [-1, 1]; };
 

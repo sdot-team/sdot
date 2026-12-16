@@ -8,7 +8,7 @@
 //   6. follow       the journal, as it gets longer
 //
 // A module of windows exports `open( w )`, with
-//   w.body, w.tools      the elements it fills: the window, the right of its title
+//   w.body, w.tools      the elements it fills: the window, the right of its title ( names of curves, scales of colours )
 //   w.panel              `w.panel.section( name, kit => … )`: what is set for this window
 //   w.nav                `w.nav.on()`: the wheel, the pinch and the fingers are for the window; else they are for the page, and `w.nav.pulse()` says it
 //   w.options, w.settings, w.clock, w.view
@@ -23,10 +23,10 @@
 
 const WORDS = {
   en: { running: "running", quiet: "no news for", gone: "the server does not answer", again: "This page was written again.", reload: "Load it", play: "play", large: "the whole page",
-    panel: "settings of this window", back: "back to its size ( Esc )", exports: "save", size: "size", light: "light background", along: "film along", busy: "a moment…", close: "close",
+    panel: "click: the settings of this window", back: "back to its size ( Esc )", exports: "save", size: "size", light: "light background", along: "film along", busy: "a moment…", close: "close",
     navOn: "the wheel, the pinch and the fingers move the scenes; a click gives them back to the page", navOff: "the wheel, the pinch and the fingers are for the page; a click gives them to the scenes" },
   fr: { running: "en cours", quiet: "sans nouvelles depuis", gone: "le serveur ne répond plus", again: "Cette page a été réécrite.", reload: "La recharger", play: "dérouler", large: "toute la page",
-    panel: "réglages de cette fenêtre", back: "reprendre sa taille ( Échap )", exports: "enregistrer", size: "taille", light: "fond clair", along: "film selon", busy: "un instant…", close: "fermer",
+    panel: "clic : les réglages de cette fenêtre", back: "reprendre sa taille ( Échap )", exports: "enregistrer", size: "taille", light: "fond clair", along: "film selon", busy: "un instant…", close: "fermer",
     navOn: "la molette, le pincement et les doigts bougent les scènes ; un clic les rend à la page", navOff: "la molette, le pincement et les doigts sont pour la page ; un clic les donne aux scènes" },
 };
 
@@ -43,15 +43,16 @@ const CSS = `
 .sviz-window.large{position:fixed!important;inset:8px!important;z-index:60!important;width:auto!important;height:auto!important}
 .sviz-place{margin:1em 0}
 .sviz-head{display:flex;flex-wrap:wrap;align-items:center;gap:3px 6px;padding:6px 8px 2px;min-height:24px;box-sizing:border-box;z-index:4}
-.sviz-window:not(.over) .sviz-head{padding-right:72px} .sviz-icons{position:absolute;right:7px;top:6px;z-index:5;display:flex;gap:5px}
-.sviz-window.over .sviz-head{position:absolute;left:0;top:0;max-width:calc(100% - 72px);pointer-events:none} .sviz-window.over .sviz-head>*{pointer-events:auto}
-.sviz-title{font-weight:600;color:var(--sviz-strong);padding:1px 7px;border-radius:5px;background:color-mix(in srgb,var(--sviz-bg) 70%,transparent)} .sviz-title:empty{display:none}
+.sviz-window:not(.over) .sviz-head{padding-right:40px} .sviz-window.large:not(.over) .sviz-head{padding-right:72px} .sviz-icons{position:absolute;right:7px;top:6px;z-index:5;display:flex;gap:5px}
+.sviz-window.over .sviz-head{position:absolute;left:0;top:0;max-width:calc(100% - 40px);pointer-events:none} .sviz-window.over.large .sviz-head{max-width:calc(100% - 72px)} .sviz-window.over .sviz-head>*{pointer-events:auto}
+.sviz-title{font-weight:600;color:var(--sviz-strong);padding:1px 7px;border-radius:5px;background:color-mix(in srgb,var(--sviz-bg) 70%,transparent);cursor:pointer;user-select:none;-webkit-user-select:none} .sviz-title:focus-visible{outline:1px solid var(--sviz-dim)}
+.sviz-title::after{content:"▾";margin-left:5px;font-weight:400;color:var(--sviz-dim);opacity:0;transition:opacity .12s} .sviz-title:empty::after{content:"⠿";margin:0} .sviz-window:hover .sviz-title::after,.sviz-title:focus-visible::after,.sviz-window.open .sviz-title::after{opacity:1} @media (hover:none){.sviz-title::after{opacity:1}}
 .sviz-window .sviz-icon{padding:2px 5px;line-height:0;opacity:0;transition:opacity .12s;background:color-mix(in srgb,var(--sviz-bg) 70%,transparent)} .sviz-icon svg{width:14px;height:14px}
 .sviz-window:hover .sviz-icon,.sviz-icon:focus-visible,.sviz-window .sviz-icon.pulse,.sviz-window.open .sviz-icon,.sviz-window.large .sviz-icon{opacity:1} @media (hover:none){.sviz-window .sviz-icon{opacity:1}} .sviz-window:not(.large) .sviz-small{display:none}
 .sviz-tools{display:contents} .sviz-news{color:var(--sviz-dim);font-size:12px} .sviz-news:empty{display:none}
 .sviz-panel{position:absolute;right:8px;top:34px;z-index:30;display:flex;flex-direction:column;width:264px;max-width:calc(100% - 16px);overflow:auto;scrollbar-width:thin;scrollbar-color:var(--sviz-line) transparent;box-sizing:border-box;padding:0 12px 10px;
   background:color-mix(in srgb,var(--sviz-panel) 94%,transparent);border:1px solid var(--sviz-edge);border-radius:8px;box-shadow:0 6px 22px #0007;color:var(--sviz-fg);font:12px/1.4 -apple-system,system-ui,sans-serif}
-.sviz-grip{position:sticky;top:0;z-index:1;display:flex;align-items:center;justify-content:space-between;margin:0 -12px;padding:5px 8px 5px 12px;cursor:grab;touch-action:none;background:var(--sviz-panel);color:var(--sviz-dim);user-select:none;-webkit-user-select:none} .sviz-window .sviz-grip button{border:0;padding:0 4px}
+.sviz-grip{position:sticky;top:0;z-index:1;display:flex;align-items:center;justify-content:space-between;margin:0 -12px;padding:5px 8px 5px 12px;cursor:grab;touch-action:none;background:var(--sviz-panel);color:var(--sviz-dim);user-select:none;-webkit-user-select:none} .sviz-window .sviz-grip button{border:0;padding:0 4px} .sviz-panel .sviz-grip select{border:0;padding:0;background:none;color:var(--sviz-strong);font-weight:600;max-width:80%;field-sizing:content;cursor:pointer}
 .sviz-panel details{display:block;margin:0;padding:0;border:0;background:none} .sviz-panel summary{cursor:pointer;color:var(--sviz-strong);font-weight:600;padding:5px 0 3px;margin:0} .sviz-fields{display:flex;flex-direction:column;gap:6px;padding:2px 0 6px}
 .sviz-row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0;color:var(--sviz-fg);font-size:12px;font-weight:400} .sviz-row>span:first-child:empty{display:none}
 .sviz-panel input[type=range]{width:120px;accent-color:var(--sviz-accent);margin:0} .sviz-panel input[type=checkbox]{accent-color:var(--sviz-accent);margin:0}
@@ -85,10 +86,12 @@ export function drag(e, { start, move, end, click }) {
     if (d.button || d.target !== e && d.target.closest("button,select,input,a")) return;
     const from = start ? start(d) : null; if (from === false) return; d.preventDefault(); d.stopPropagation(); let far = false;
     const go = m => { if (m.pointerId !== d.pointerId) return; far ||= Math.hypot(m.clientX - d.clientX, m.clientY - d.clientY) > 4; if (far && move) move(m.clientX - d.clientX, m.clientY - d.clientY, from, m); };
-    const stop = m => { if (m.pointerId !== d.pointerId) return; for (const k of ["pointermove", "pointerup", "pointercancel"]) removeEventListener(k, k === "pointermove" ? go : stop); if (far) { if (end) end(m, from); } else if (click && m.type === "pointerup") click(m); };
+    const stop = m => { if (m.pointerId !== d.pointerId) return; for (const k of ["pointermove", "pointerup", "pointercancel"]) removeEventListener(k, k === "pointermove" ? go : stop); if (far) { hush(); if (end) end(m, from); } else if (click && m.type === "pointerup") click(m); };
     addEventListener("pointermove", go); addEventListener("pointerup", stop); addEventListener("pointercancel", stop);
   });
 }
+
+const hush = () => { const no = e => { e.stopPropagation(); e.preventDefault(); }; addEventListener("click", no, true); setTimeout(() => removeEventListener("click", no, true)); };      // the click that a browser makes of the end of a drag
 
 const sleep = ms => new Promise(ok => setTimeout(ok, ms));
 const short = v => String(+v.toPrecision(6));
@@ -224,7 +227,7 @@ class Panel {                                // over a window, moved by its top
     if (!on) { if (this.box) this.box.remove(); this.box = null; if (main) this.frame.box.classList.remove("open"); return; }
     if (this.box) return;
     this.box = element("div", "sviz-panel", this.frame.box); this.box.addEventListener("keydown", e => { if (e.key === "Escape") { e.stopPropagation(); this.toggle(false); } });
-    const grip = element("div", "sviz-grip", this.box), { view } = this.frame; view.write(element("span", "", grip), this.title); this.content = element("div", "", this.box);
+    const grip = element("div", "sviz-grip", this.box), { view } = this.frame; this.head = element("span", "", grip); this.content = element("div", "", this.box);
     const close = element("button", "", grip, "✕"); close.type = "button"; close.title = view.words.close; close.setAttribute("aria-label", close.title); close.onclick = () => this.toggle(false);
     drag(grip, { start: () => [this.box.offsetLeft, this.box.offsetTop], move: (dx, dy, [a, b]) => Object.assign(this.box.style, { left: a + dx + "px", top: b + dy + "px" }) });
     if (main) this.frame.box.classList.add("open");
@@ -235,7 +238,8 @@ class Panel {                                // over a window, moved by its top
     Object.assign(this.box.style, { maxHeight: Math.min(high, innerHeight - 16) + "px", top: top + "px", left: Math.max(4, Math.min(x, r.width - this.box.offsetWidth - 8)) + "px", right: "auto" });
   }
   fill() {
-    if (!this.box) return; const top = this.box.scrollTop; this.content.textContent = "";
+    if (!this.box) return; const top = this.box.scrollTop, { view } = this.frame, main = this === this.frame.panel; this.content.textContent = "";
+    const shows = main && view.desk && view.desk.contents(this.frame); if (shows) { if (shows.outerHTML !== this.head.outerHTML) { this.head.replaceWith(shows); this.head = shows; } } else view.write(this.head, this.title);
     for (const s of this.sections) {
       let parent = this.content;
       if (s.name) { parent = element("details", "", this.content); element("summary", "", parent, s.name); parent.open = !this.closed.has(s.name); parent.ontoggle = () => { parent.open ? this.closed.delete(s.name) : this.closed.add(s.name); }; }
@@ -248,7 +252,6 @@ class Panel {                                // over a window, moved by its top
 // ── 4. Item, Frame ───────────────────────────────────────────────────────────
 
 const ICONS = Object.fromEntries(Object.entries({
-  set: "M3 5h8M15 5h2M3 10h2M9 10h8M3 15h7M14 15h3M13 3.2v3.6M7 8.2v3.6M12 13.2v3.6",
   move: "M10 2v16M2 10h16M7.5 4.5 10 2l2.5 2.5M7.5 15.5 10 18l2.5-2.5M4.5 7.5 2 10l2.5 2.5M15.5 7.5 18 10l-2.5 2.5",
   small: "M17 3l-6 6M11 4v5h5M3 17l6-6M9 16v-5H4",
   large: "M12 3h5v5M17 3l-6 6M8 17H3v-5M3 17l6-6",
@@ -288,12 +291,13 @@ class Frame {                                // a window: its title, its tools, 
     if (!place) { console.warn(`sviz: no place in the page for the window ${id} ( ${title} )`); return; }
     this.box = element("section", "sviz-window", place);
     const { words } = view, head = element("div", "sviz-head", this.box), icons = element("div", "sviz-icons", this.box), icon = (name, svg, title, click) => { const b = element("button", "sviz-icon " + name, icons); b.type = "button"; b.innerHTML = svg; b.title = title; b.setAttribute("aria-label", title); b.onclick = click; return b; };
-    this.head = head; this.title = view.write(element("span", "sviz-title", head), title); this.name = title || "";
+    this.head = head; this.title = view.write(element("span", "sviz-title", head), title); this.name = title || ""; this.title.tabIndex = 0; this.title.title = words.panel; this.title.setAttribute("role", "button");
+    this.title.onclick = () => { this.panel.toggle(undefined, 8, this.title.offsetTop + this.title.offsetHeight + 6); if (this.panel.open) view.load("export").catch(() => { }); };
+    this.title.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); this.title.onclick(); } };
     icon("sviz-small", ICONS.small, words.back, () => this.enlarge(false));
-    icon("sviz-set", ICONS.set, words.panel, () => { this.panel.toggle(); if (this.panel.open) view.load("export").catch(() => { }); });
     this.nav = view.navigation(icon("sviz-nav", ICONS.move, "", () => view.navigate(!view.navigates)), this);
     this.news = element("span", "sviz-news", head); this.tools = element("div", "sviz-tools", head); this.body = element("div", "sviz-body", this.box);
-    this.panel = new Panel(this, title || words.panel);
+    this.panel = new Panel(this, title || "");
     this.settings = { ...view.pin.profile[view.pin.kinds[kind]] };
     if (view.clock) this.clock = view.clock; else bar(this.clock = new Clock(view.pin.axes), view, this.box);
     view.load(view.pin.kinds[kind]).then(m => { this.module = m.open(this); this.common(); this.items.forEach(i => this.module.item(i)); view.redraw(); })

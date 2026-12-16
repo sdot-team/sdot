@@ -6,12 +6,12 @@ This page goes through the usual cases. The figures are written by [`visualizer_
 
 ## The page
 
-Over each window, its title. With the pointer in the window, two icons appear at the right:
+Over each window, its title, then its color scales, or the names of its curves:
 
-- **the panel**, where everything that can be set is: first the window itself (large, floating, duplicated, put away) and what it shows, then how: what is drawn or hidden, the colors, the cut, the light, the projection, and at last what can be saved (PNG, GIF or WebM along the frames, SVG and CSV for a curve);
-- **the navigation switch**, the four-arrow icon: whether the wheel, the pinch and the fingers are for the view or for the page around it. A view alone in its page starts with it on, a view in a frame, as below, with it off.
+- **a click on the title** opens the panel, where everything that can be set is: at its top, what the window shows; then the window itself (large, floating, duplicated, put away); then how it shows it: what is drawn or hidden, the colors, the cut, the light, the projection, and at last what can be saved (PNG, GIF or WebM along the frames, SVG and CSV for a curve);
+- **the navigation switch**, the four-arrow icon that appears at the right with the pointer in the window: whether the wheel, the pinch and the fingers are for the view or for the page around it. A view alone in its page starts with it on, a view in a frame, as below, with it off.
 
-A drag turns a 3D scene and moves a 2D one, whatever the switch says. **The frames** have a slider below the windows, one per axis. A **color scale** moves where one wants, and a click on it opens its settings. With several windows, each one moves by its title, beside another one or in its place, and the gap between two of them sets their sizes: the browser remembers it.
+A drag turns a 3D scene and moves a 2D one, whatever the switch says; with Shift or the right button it moves both, and a double click shows the whole. With the switch on, the wheel moves, a pinch or Ctrl + wheel gets closer. **The frames** have a slider below the windows, one per axis. A **color scale** moves from the title to where one wants over the scene, and a click on it opens its settings. With several windows, each one moves by its title, beside another one or in its place, and the gap between two of them sets their sizes: the browser remembers it.
 
 ## Looking at one object
 

@@ -2,7 +2,7 @@
 //
 //   a title dragged onto the edge of a tile: beside it; onto its middle: they change places; the gap between two tiles: their sizes. Nearer to an edge that is also
 //   the one of a group of tiles, beside the group; at the very edge of the page, all along the page
-//   in the panel of a window: what it shows, make it float, put it away ( its name stays below ), another one on the same things, all as at the start
+//   in the panel of a window, which a click on the title opens: what it shows, at its top; make it float, put it away ( its name stays below ), another one on the same things, all as at the start
 //
 // What one does is kept by the browser, for this page. Until then the windows are where the program said ( `layout`, rows of titles ), and in
 // rows as they come for the others.
@@ -10,12 +10,11 @@
 // A tile is { w } or { across, parts, sizes }, w the key of a window: its number and its title.
 
 const WORDS = {
-  en: { float: "float", tile: "among the tiles", away: "put away", gone: "remove", twin: "duplicate", first: "layout of the start", move: "move", content: "shows" },
-  fr: { float: "détacher", tile: "remettre dans les tuiles", away: "ranger", gone: "supprimer", twin: "dupliquer", first: "disposition d'origine", move: "déplacer", content: "affiche" },
+  en: { float: "float", tile: "among the tiles", away: "put away", gone: "remove", twin: "duplicate", first: "layout of the start", move: "click: the settings · drag: move", content: "shows" },
+  fr: { float: "détacher", tile: "remettre dans les tuiles", away: "ranger", gone: "supprimer", twin: "dupliquer", first: "disposition d'origine", move: "clic : les réglages · glisser : déplacer", content: "affiche" },
 };
 const CSS = `
 .sviz-grid.sviz-desk{display:block;position:relative;flex:1 0 auto} .sviz-desk>.sviz-window{position:absolute}
-.sviz-desk .sviz-title{cursor:grab;user-select:none;-webkit-user-select:none} .sviz-desk .sviz-title:empty{display:inline} .sviz-desk .sviz-title:empty::before{content:"⠿"} .sviz-window.large .sviz-title{cursor:default}
 .sviz-desk>.sviz-window.floating{box-shadow:0 6px 26px #0007;border-color:var(--sviz-edge)} .sviz-desk>.sviz-window.open{z-index:40!important}
 .sviz-grow{position:absolute;right:0;bottom:0;width:16px;height:16px;cursor:nwse-resize;z-index:5;display:none} .sviz-window.floating:not(.large) .sviz-grow{display:block}
 .sviz-gap{position:absolute;z-index:2;border-radius:3px} .sviz-gap:hover{background:var(--sviz-accent);opacity:.5}
@@ -151,7 +150,13 @@ export function start(view, { layout } = {}) {
       kit.icon("twin", words.twin, () => { const key = twin(f, fresh()); if (rects.has(k)) tree = beside(tree, key, [k], "right"); else last(key); keep(); }, row);
       kit.icon(f.twin ? "gone" : "away", f.twin ? words.gone : words.away, () => { gone(f); keep(); }, row);
       if (chosen) kit.icon("first", words.first, () => { f.panel.toggle(false); chosen = null; try { localStorage.removeItem(place); } catch { } for (const [key, o] of [...known]) if (o.twin) { known.delete(key); view.remove(o); } twins = []; arrange(); }, row);
-      const all = [...view.frames.values()].filter(o => o.box && !o.twin); if (all.length > 1) kit.select(words.content, all.map(o => [o.id, o.name || `${o.kind} ${o.id}`]), f.twin ? f.twin.of : f.id, id => become(f, +id));
+    },
+    contents(f) {                            // the choice of what it shows, or null: nothing else to show
+      const all = [...view.frames.values()].filter(o => o.box && !o.twin); if (all.length < 2 || !keys.has(f) || f.box.classList.contains("large")) return null;
+      const e = element("select"); e.setAttribute("aria-label", words.content); e.title = words.content;
+      for (const o of all) { const c = element("option", "", e, o.name || `${o.kind} ${o.id}`); c.value = o.id; if (o.id === (f.twin ? f.twin.of : f.id)) c.setAttribute("selected", ""); }
+      e.onchange = () => become(f, +e.value);
+      return e;
     },
   };
   for (const f of [...view.frames.values()]) if (f.box) view.desk.come(f);

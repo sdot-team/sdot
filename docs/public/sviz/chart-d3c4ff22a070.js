@@ -5,10 +5,8 @@
 //   3. open       the window
 
 const WORDS = {
-  en: { log: "log", table: "table", whole: "whole", out: "values ≤ 0 not shown", display: "display", low: "low", high: "high",
-    help: "drag sideways: zoom · double click: the whole · with the navigation on, pinch or ctrl + wheel: zoom, wheel: move", rows: (a, b) => `the last ${a} rows of ${b}`, at: "at" },
-  fr: { log: "log", table: "tableau", whole: "tout voir", out: "valeurs ≤ 0 non affichées", display: "affichage", low: "bas", high: "haut",
-    help: "glisser de côté : zoomer · double clic : tout voir · navigation allumée, pincer ou ctrl + molette : zoomer, molette : déplacer", rows: (a, b) => `les ${a} dernières lignes sur ${b}`, at: "à" },
+  en: { log: "log", table: "table", whole: "whole", out: "values ≤ 0 not shown", display: "display", low: "low", high: "high", rows: (a, b) => `the last ${a} rows of ${b}`, at: "at" },
+  fr: { log: "log", table: "tableau", whole: "tout voir", out: "valeurs ≤ 0 non affichées", display: "affichage", low: "bas", high: "haut", rows: (a, b) => `les ${a} dernières lignes sur ${b}`, at: "à" },
 };
 
 const CSS = `
@@ -141,7 +139,7 @@ export function open(w) {
 
   w.panel.section(words.display, kit => {
     const row = kit.buttons(); kit.button(words.log, () => { log = !log; kit.again(); view.redraw(); }, row, log); kit.button(words.table, () => { table = !table; kit.again(); view.redraw(); }, row, table);
-    kit.button(words.whole, () => { zoom = null; view.redraw(); }, row); kit.text(words.help);
+    kit.button(words.whole, () => { zoom = null; view.redraw(); }, row);
   });
 
   // the samples seen now, one entry per visible series that has some
