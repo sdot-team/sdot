@@ -223,7 +223,7 @@ class Kit {                                  // the rows of a panel; what is cho
 
 class Panel {                                // over a window, moved by its top
   constructor(frame, title, up = false) { Object.assign(this, { frame, title, up, box: null, sections: [], closed: new Set() }); }
-  section(name, fill, open = true, first = false) { this.sections[first ? "unshift" : "push"]({ name, fill }); if (!open) this.closed.add(name); this.fill(); }
+  section(name, fill, open = true, first = false) { this.sections[first ? "unshift" : "push"]({ name, fill }); if (!open) this.closed.add(name); this.fill(); this.within(); }
   get open() { return !!this.box; }
   toggle(on = !this.box, x, y) {
     const main = this === this.frame.panel;
@@ -240,6 +240,9 @@ class Panel {                                // over a window, moved by its top
     const r = this.frame.box.getBoundingClientRect(); if (this.up) { const t = this.frame.icons.getBoundingClientRect().top; return Object.assign(this.box.style, { top: "auto", right: 0, bottom: r.bottom - t + 6 + "px", maxHeight: t - 14 + "px" }); }
     const high = Math.max(r.height - y - 8, 340), top = Math.min(y, Math.max(8 - r.top, innerHeight - 8 - r.top - Math.min(high, this.box.scrollHeight + 2)));
     Object.assign(this.box.style, { maxHeight: Math.min(high, innerHeight - 16) + "px", top: top + "px", left: Math.max(4, Math.min(x, r.width - this.box.offsetWidth - 8)) + "px", right: "auto" });
+  }
+  within() {                                 // a section that comes once it is open makes it longer: up, if the page no longer holds it
+    if (!this.box || this.up) return; const past = this.box.getBoundingClientRect().bottom - (innerHeight - 8); if (past > 0) this.box.style.top = this.box.offsetTop - past + "px";
   }
   fill() {
     if (!this.box) return; const top = this.box.scrollTop, { view } = this.frame, main = this === this.frame.panel; this.content.textContent = "";

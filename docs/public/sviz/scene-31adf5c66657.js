@@ -7,15 +7,16 @@
 //   4_card      the one WebGL context of the page: programs, buffers, textures, and what they cost
 //   5_shapes    clouds, edges, faces, cells: from the arrays of a state to what is drawn
 //   6_pictures  images and volumes; the scales of colour
-//   7_paint     one picture of a scene
-//   8_window    open: the canvas, the gestures, the tools
+//   7_light     what the light that comes from everywhere reaches
+//   8_paint     one picture of a scene
+//   9_window    open: the canvas, the gestures, the tools
 
 const WORDS = {
   en: { whole: "whole", cut: "cut", settings: "settings", spheres: "balls", onCut: "on the cut", sum: "sum", through: "through", cloud: "cloud", volume: "volume", difference: "difference", colour: "colour", own: "own colours", depth: "depth",
-    size: "size of the points", opacity: "opacity of the faces", hidden: "hidden edges", ghost: "pale", removed: "removed", all: "all seen", none: "no edge", relief: "relief", contact: "contact shadows", flat: "no perspective",
+    size: "size of the points", opacity: "opacity of the faces", hidden: "hidden edges", ghost: "pale", removed: "removed", all: "all seen", none: "no edge", relief: "relief", contact: "contact shadows", occlusion: "ambient occlusion", entire: "whole elements", flat: "no perspective",
     scale: "colour scale", here: "this instant", ever: "all", typed: "typed", top: "top of the sums", lines: "level lines", rims: "outlines", box: "edges of the box", axes: "axes", display: "display", colours: "colours", map: "colour map", auto: "automatic", shown: "shown", from: "of", old: "This browser has no WebGL 2.", at: "at" },
   fr: { whole: "tout voir", cut: "coupe", settings: "réglages", spheres: "boules", onCut: "sur la coupe", sum: "somme", through: "à travers", cloud: "nuage", volume: "volume", difference: "différence", colour: "couleur", own: "couleurs propres", depth: "profondeur",
-    size: "taille des points", opacity: "opacité des faces", hidden: "arêtes cachées", ghost: "pâles", removed: "enlevées", all: "toutes vues", none: "aucune arête", relief: "relief", contact: "ombres de contact", flat: "sans perspective",
+    size: "taille des points", opacity: "opacité des faces", hidden: "arêtes cachées", ghost: "pâles", removed: "enlevées", all: "toutes vues", none: "aucune arête", relief: "relief", contact: "ombres de contact", occlusion: "occlusion ambiante", entire: "éléments entiers", flat: "sans perspective",
     scale: "échelle des couleurs", here: "cet instant", ever: "tous", typed: "à la main", top: "haut des sommes", lines: "lignes de niveau", rims: "contours", box: "arêtes de la boîte", axes: "axes", display: "affichage", colours: "couleurs", map: "palette", auto: "automatique", shown: "vu", from: "de", old: "Ce navigateur n'a pas WebGL 2.", at: "à" },
 };
 
@@ -175,7 +176,8 @@ class Camera {
 
 // ── 3. programs ──────────────────────────────────────────────────────────────
 //
-// An attribute has the same place in all of them: 0 the position, 1 a second one, 2 the radius, 3 the colour, 4 the value, 5 the ellipse, 6 the density.
+// An attribute has the same place in all of them: 0 the position, 1 a second one, 2 the radius, 3 the colour, 4 the value, 5 the ellipse, 6 the density,
+// 7 the middle of the element: where it is for the cut, when the cut takes whole elements away ( uEntire ).
 // A value that is not a number is NONE ( a card may be built not to know them ).
 
 const NONE = -3e38;
@@ -199,7 +201,7 @@ const POINT = `#version 300 es
 layout(location = 0) in vec3 aPos; layout(location = 1) in vec3 aNext; layout(location = 2) in float aRad; layout(location = 3) in vec4 aCol;
 layout(location = 4) in float aVal; layout(location = 5) in vec4 aMat; layout(location = 6) in float aAmp;
 uniform mat4 uAll; uniform mat4 uView; uniform float uPixels; uniform float uParallel; uniform vec2 uHalf; uniform float uScale; uniform float uDot; uniform float uMix; uniform float uGrow;
-uniform float uByDepth; uniform vec2 uDepth; uniform float uBall;
+uniform float uByDepth; uniform vec2 uDepth; uniform float uBall; uniform float uEntire; uniform vec3 uCutS; uniform vec3 uCutC;
 out vec4 vCol; out vec3 vC; out float vR; out vec2 vD; out float vAmp;` + COLOUR + `
 // a point is a square of its size ON SCREEN, one instance ( gl_PointSize stops at 64 to 511 pixels )
 const vec2 CORNER[6] = vec2[6](vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
@@ -209,6 +211,7 @@ vec3 byDepth(float t) {                                // warm in front, cool be
 }
 void main() {
   vec3 p = uMix > 0.0 ? mix(aPos, aNext, uMix) : aPos;
+  if (uEntire > 0.5 && all(greaterThan((p - uCutC) * uCutS, vec3(0.0)))) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   vec4 c = uAll * vec4(p, 1.0), q = uView * vec4(p, 1.0);
   float perWorld = uPixels / (uParallel > 0.5 ? 1.0 : max(-q.z, 1e-30));                                  // pixels per unit of length, there
   float r = aRad > 0.0 ? aRad * uScale : uDot / perWorld, px = max(r * perWorld, 0.5);                    // without a radius: so many pixels
@@ -278,9 +281,9 @@ void main() {
 }`],
 
   faces: [`#version 300 es
-layout(location = 0) in vec3 aPos; layout(location = 1) in vec3 aNrm; layout(location = 3) in vec4 aCol; layout(location = 4) in float aVal;
-uniform mat4 uAll; uniform mat4 uView; out vec4 vCol; out vec3 vN; out vec3 vW;` + COLOUR + `
-void main() { vW = aPos; gl_Position = uAll * vec4(aPos, 1.0); vN = mat3(uView) * aNrm; vCol = painted(aCol, aVal); }`, `#version 300 es
+layout(location = 0) in vec3 aPos; layout(location = 1) in vec3 aNrm; layout(location = 3) in vec4 aCol; layout(location = 4) in float aVal; layout(location = 7) in vec3 aMid;
+uniform mat4 uAll; uniform mat4 uView; uniform float uEntire; out vec4 vCol; out vec3 vN; out vec3 vW;` + COLOUR + `
+void main() { vW = uEntire > 0.5 ? aMid : aPos; gl_Position = uAll * vec4(aPos, 1.0); vN = mat3(uView) * aNrm; vCol = painted(aCol, aVal); }`, `#version 300 es
 precision highp float;
 in vec4 vCol; in vec3 vN; in vec3 vW; out vec4 oCol; uniform float uBall;` + CUT + `
 void main() {                                          // lit from the front on BOTH sides: the inside of an open shape stays readable
@@ -289,11 +292,11 @@ void main() {                                          // lit from the front on 
 }`],
 
   edges: [`#version 300 es
-layout(location = 0) in vec3 aPos; layout(location = 1) in vec3 aNext; layout(location = 3) in vec4 aCol; layout(location = 4) in float aVal;
-uniform mat4 uAll; uniform vec2 uHalf; uniform float uWidth; uniform vec4 uTint; out vec4 vCol; out vec3 vW; out float vAlong;` + COLOUR + `
+layout(location = 0) in vec3 aPos; layout(location = 1) in vec3 aNext; layout(location = 3) in vec4 aCol; layout(location = 4) in float aVal; layout(location = 7) in vec3 aMid;
+uniform mat4 uAll; uniform float uEntire; uniform vec2 uHalf; uniform float uWidth; uniform vec4 uTint; out vec4 vCol; out vec3 vW; out float vAlong;` + COLOUR + `
 const vec2 CORNER[6] = vec2[6](vec2(0.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(0.0, -1.0), vec2(1.0, 1.0), vec2(0.0, 1.0));
 void main() {                                          // an edge is one instance, widened ON SCREEN ( a card draws lines of one pixel )
-  vec2 k = CORNER[gl_VertexID]; vW = mix(aPos, aNext, k.x);
+  vec2 k = CORNER[gl_VertexID]; vW = uEntire > 0.5 ? aMid : mix(aPos, aNext, k.x);
   vec4 a = uAll * vec4(aPos, 1.0), b = uAll * vec4(aNext, 1.0), c = mix(a, b, k.x);
   vec2 d = b.xy / max(b.w, 1e-30) * uHalf - a.xy / max(a.w, 1e-30) * uHalf; float l = length(d); d = l > 1e-6 ? d / l : vec2(1.0, 0.0);
   c.xy += vec2(-d.y, d.x) * (uWidth * 0.5 * k.y) / uHalf * c.w;
@@ -407,8 +410,23 @@ void main() {
 precision highp float; precision highp int;
 uniform sampler2D uPicture; uniform sampler2D uDepths; uniform float uNear; uniform float uFar; uniform float uParallel; uniform float uRef; uniform float uRelief; uniform float uStep;
 uniform float uContact; uniform float uReach; uniform float uPixels; uniform vec2 uSize; out vec4 oCol;
+uniform mat4 uP; uniform mat4 uView; uniform highp sampler2DArrayShadow uSky; uniform vec3 uSkyTo[64]; uniform int uSkyNb; uniform vec4 uSkyBall;
 float depth(ivec2 p) { float z = 2.0 * texelFetch(uDepths, p, 0).r - 1.0; return uParallel > 0.5 ? 0.5 * (uNear + uFar + z * (uFar - uNear)) : 2.0 * uNear * uFar / (uFar + uNear - z * (uFar - uNear)); }
 ivec2 near(ivec2 c, vec2 d) { return clamp(c + ivec2(round(d)), ivec2(0), ivec2(uSize) - 1); }
+vec3 seen(ivec2 p) { float z = depth(p); vec2 q = ((vec2(p) + 0.5) / uSize * 2.0 - 1.0) / vec2(uP[0][0], uP[1][1]); return vec3(uParallel > 0.5 ? q : q * z, -z); }      // what this pixel shows, for the camera
+vec3 along(ivec2 c, vec3 p, vec2 d) {                  // from a pixel to the next one, on the side where the surface goes on
+  vec3 a = seen(near(c, d)) - p, b = p - seen(near(c, -d)); return a == vec3(0.0) ? b : b == vec3(0.0) || abs(a.z) < abs(b.z) ? a : b;
+}
+float lit(ivec2 c) {                                   // the part of the light from everywhere that reaches this pixel ( see 7_light )
+  vec3 p = seen(c), n = normalize(cross(along(c, p, vec2(1.0, 0.0)), along(c, p, vec2(0.0, 1.0)))); mat3 turn = transpose(mat3(uView)); n = turn * n;
+  vec3 q = (turn * (p - uView[3].xyz) - uSkyBall.xyz) / uSkyBall.w + 0.006 * n; float sum = 0.0, all_ = 1e-6;      // ( a little off the surface, more than a pixel of the depths )
+  for (int i = 0; i < uSkyNb; i++) {
+    vec3 to = uSkyTo[i]; float k = dot(n, to); if (k <= 0.0) continue;
+    vec3 side = normalize(cross(abs(to.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0), to)), up = cross(to, side);
+    all_ += k; sum += k * texture(uSky, vec4(0.5 + 0.5 * dot(side, q), 0.5 + 0.5 * dot(up, q), float(i), 0.5 - 0.5 * dot(to, q)));
+  }
+  return sum / all_;
+}
 void main() {
   ivec2 c = ivec2(gl_FragCoord.xy); float z = depth(c), s = 0.0, shade, ref = uParallel > 0.5 ? uRef : z;      // ( in perspective, relative to the depth )
   for (int i = 0; i < 8; i++) { float a = 0.7853982 * float(i); s += max(0.0, z - depth(near(c, uStep * vec2(cos(a), sin(a))))) / ref; }
@@ -421,6 +439,7 @@ void main() {
     }
     shade *= 1.0 - uContact * sum / 24.0;
   }
+  if (uSkyNb > 0 && texelFetch(uDepths, c, 0).r < 0.99999) shade *= 0.12 + 0.98 * lit(c);
   oCol = vec4(texelFetch(uPicture, c, 0).rgb * shade, 1.0);
 }`],
 };
@@ -461,7 +480,7 @@ class Card {
         case gl.FLOAT_VEC4: gl.uniform4fv(u.at, v); break;
         case gl.FLOAT_MAT4: gl.uniformMatrix4fv(u.at, false, v); break;
         case gl.INT: gl.uniform1i(u.at, v); break;
-        default: gl.activeTexture(gl.TEXTURE0 + u.unit); gl.bindTexture(u.type === gl.SAMPLER_3D ? gl.TEXTURE_3D : gl.TEXTURE_2D, v);
+        default: gl.activeTexture(gl.TEXTURE0 + u.unit); gl.bindTexture(u.type === gl.SAMPLER_3D ? gl.TEXTURE_3D : u.type === gl.SAMPLER_2D_ARRAY_SHADOW ? gl.TEXTURE_2D_ARRAY : gl.TEXTURE_2D, v);
       }
     }
   }
@@ -476,7 +495,7 @@ class Card {
     const uniforms = {}; let unit = 0; gl.useProgram(it);
     for (let i = 0; i < gl.getProgramParameter(it, gl.ACTIVE_UNIFORMS); i++) {
       const { name, type } = gl.getActiveUniform(it, i), u = uniforms[name.replace("[0]", "")] = { type, at: gl.getUniformLocation(it, name) };
-      if (type === gl.SAMPLER_2D || type === gl.SAMPLER_3D) gl.uniform1i(u.at, u.unit = unit++);
+      if (type === gl.SAMPLER_2D || type === gl.SAMPLER_3D || type === gl.SAMPLER_2D_ARRAY_SHADOW) gl.uniform1i(u.at, u.unit = unit++);
     }
     return { it, uniforms };
   }
@@ -573,6 +592,7 @@ class Layer {
   }
   colours() { return this.column(this.made.view.theme, 4, () => this.made.colours()); }
   values(field) { return this.column("=" + field, 1, () => this.made.values(field)); }
+  middles() { return this.column(" middles", 3, () => this.made.middles); }
 }
 
 // What was made of one state of an item: its layers, the box it fills, and what its elements say.
@@ -636,17 +656,17 @@ const MAKERS = {
     const got = arraysOf(view, parts, ["position", "edge"]); if (!got) return null;
     const m = new Made(view, parts, got.map(([, e]) => e.a.length / 2)), a = [], b = [];
     got.forEach(([p, e]) => { const q = project(p, sight.axes), [x, y] = ends(q, e.a, m.box); a.push(x); b.push(y); });
-    lines(m, null, sized(m.n, 3, a), sized(m.n, 3, b));
+    const l = lines(m, null, sized(m.n, 3, a), sized(m.n, 3, b)); m.middles = l.a.map((v, i) => (v + l.b[i]) / 2);
     return m;
   },
 
   faces(view, item, parts, sight) {
     const got = arraysOf(view, parts, ["position", "corner", "start"]); if (!got) return null;
-    const m = new Made(view, parts, got.map(([, , s]) => Math.max(0, s.a.length - 1))), t = new Triangles(m.box), a = [], b = [], of = []; let first = 0;
+    const m = new Made(view, parts, got.map(([, , s]) => Math.max(0, s.a.length - 1))), t = new Triangles(m.box), a = [], b = [], of = []; let first = 0; m.middles = new Float32Array(3 * m.n);
     got.forEach(([p, c, s], k) => {
       const q = project(p, sight.axes), at = i => [q[3 * i], q[3 * i + 1], q[3 * i + 2]], sides = new Set(), nb = q.length / 3;
       for (let f = 0; f < m.counts[k]; f++) {
-        const i0 = s.a[f], i1 = s.a[f + 1];
+        const i0 = s.a[f], i1 = s.a[f + 1]; m.middles.set(middleOf(Array.from(c.a.subarray(i0, i1), at)), 3 * (first + f));
         for (let i = i0 + 1; i + 1 < i1; i++) t.add(at(c.a[i0]), at(c.a[i]), at(c.a[i + 1]), first + f);
         if (item.options.edges) for (let i = i0; i < i1; i++) {                                   // ( once each )
           const u = c.a[i], v = c.a[i + 1 < i1 ? i + 1 : i0], key = Math.min(u, v) * nb + Math.max(u, v); if (sides.has(key)) continue;
@@ -661,10 +681,11 @@ const MAKERS = {
 
   cells(view, item, parts, sight) {
     const got = arraysOf(view, parts, ["direction", "offset", "start"]); if (!got) return null;
-    const m = new Made(view, parts, got.map(([, , s]) => Math.max(0, s.a.length - 1))), t = new Triangles(m.box), a = [], b = [], of = [], around = sight.box.wider(.05); let first = 0;
+    const m = new Made(view, parts, got.map(([, , s]) => Math.max(0, s.a.length - 1))), t = new Triangles(m.box), a = [], b = [], of = [], around = sight.box.wider(.05); let first = 0; m.middles = new Float32Array(3 * m.n);
     got.forEach(([d, o, s], k) => {
       for (let c = 0; c < m.counts[k]; c++) {
         const planes = slice(d, o.a, s.a[c], s.a[c + 1], sight), solid = planes && (sight.axes[2] < 0 ? polygon(planes, around) : polyhedron(planes, around)); if (!solid) continue;
+        m.middles.set(middleOf(solid.corners), 3 * (first + c));
         for (const f of solid.faces) for (let i = 1; i + 1 < f.length; i++) t.add(solid.corners[f[0]], solid.corners[f[i]], solid.corners[f[i + 1]], first + c);
         if (!item.options.bare) for (const [u, v] of solid.edges) { a.push(...solid.corners[u]); b.push(...solid.corners[v]); of.push(first + c); }
       }
@@ -684,6 +705,7 @@ function ends(q, e, box) {
   }
   return [a, b];
 }
+const middleOf = corners => corners.reduce((s, p) => plus(s, p, 1 / corners.length), [0, 0, 0]);
 function lines(m, of, a, b) { const l = m.lines = m.layer(a.length / 3, 1, of, { 0: [a, 3], 1: [b, 3] }); l.a = a; l.b = b; return l; }
 
 class Triangles {                            // each with its own corners: the light is that of a flat face
@@ -694,6 +716,27 @@ class Triangles {                            // each with its own corners: the l
     this.p.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]); this.n.push(...u, ...u, ...u); this.of.push(element, element, element); this.box.add(a).add(b).add(c);
   }
   into(m) { if (!this.of.length) return; const p = Float32Array.from(this.p); m.faces = m.layer(this.of.length, 0, Int32Array.from(this.of), { 0: [p, 3], 1: [Float32Array.from(this.n), 3] }); m.faces.p = p; }
+}
+
+// ── what is shown, as plain arrays, for another program: { scene, camera, stamp: what it depends on, but for the camera }. A cut that takes whole elements is done here
+function solidsOf(s, cameraOnly) {
+  const c = s.camera, camera = { eye: c.eye, right: c.right, up: c.up, front: c.front, parallel: c.parallel, half: c.half, opening: OPENING }; if (cameraOnly) return { camera };
+  const { look, cut } = s, entire = cut.on && cut.entire, pixel = c.pixel(c.far), a = (array, ...shape) => ({ array, shape }), scene = { faces: [], balls: [], edges: [], cut: cut.on && !entire ? { at: cut.at.slice(), side: cut.side } : null, background: s.background.slice(0, 3), radius: s.box.radius };
+  const gone = (made, e) => { const middles = made.middles || made.positions; if (!middles) return false; for (let k = 0; k < 3; k++) if (!((middles[3 * e + k] - cut.at[k]) * cut.side[k] > 0)) return false; return true; };
+  for (const t of s.things) {
+    const { made } = t; if (!made.parts) continue;
+    const own = made.colours(), value = s.field && made.values(s.field), colour = e => { const v = value ? value[e] : NONE, rgb = v > NONE / 2 ? rampAt(s.ramp, (v - s.range[0]) / (s.range[1] - s.range[0])) : own ? [0, 1, 2].map(k => own[4 * e + k] / 255) : t.colour.slice(0, 3); return [...rgb, t.colour[3] * (own && !(v > NONE / 2) ? own[4 * e + 3] / 255 : 1)]; };
+    const left = (n, of) => { const l = []; for (let i = 0; i < n; i++) if (!entire || !gone(made, of(i))) l.push(i); return l; };
+    const taken = (from, size, l) => { const r = new Float32Array(size * l.length); l.forEach((i, j) => r.set(from.subarray(size * i, size * i + size), size * j)); return a(r, ...(size === 1 ? [l.length] : size === 9 ? [3 * l.length, 3] : [l.length, size])); };
+    const coloured = (l, of, more = c => c) => { const r = new Float32Array(4 * l.length); l.forEach((i, j) => r.set(more(colour(of(i))), 4 * j)); return a(r, l.length, 4); };
+    if (made.faces) { const { p, of } = made.faces, e = i => of[3 * i], l = left(p.length / 9, e); if (l.length) scene.faces.push({ corners: taken(p, 9, l), colours: coloured(l, e, c => [...c.slice(0, 3), c[3] * look.opacity]) }); }
+    if (made.positions) { const e = i => i, l = left(made.n, e), dot = look.dot * pixel, r = Float32Array.from(l, i => (made.radii && made.radii[i] || dot) * look.size); if (l.length) scene.balls.push({ centres: taken(made.positions, 3, l), radii: a(r, l.length), colours: coloured(l, e) }); }
+    if (made.lines && !(made.lines.contour && look.hidden === "none")) {
+      const { a: from, b: to, of, contour } = made.lines, e = i => of ? of[i] : i, l = left(from.length / 3, e), ink = s.dark ? s.background : [0, 0, 0];
+      if (l.length) scene.edges.push({ from: taken(from, 3, l), to: taken(to, 3, l), width: (t.item.options.width || 1.6) * pixel, colours: coloured(l, e, c => contour ? [...c.slice(0, 3).map((v, k) => .35 * v + .65 * ink[k]), 1] : c) });
+    }
+  }
+  return { scene, camera, stamp: [...s.things.map(t => t.made), JSON.stringify([cut, look, s.field, s.range, s.ramp, s.background, s.things.map(t => t.colour), scene.edges.length || s.things.some(t => t.made.positions && !t.made.radii) ? pixel.toPrecision(2) : 0])] };
 }
 
 // ── the cells, from what bounds them
@@ -810,7 +853,54 @@ function toHalf(v) {
   return e >= 31 ? s | 0x7c00 : e > 0 ? (s | e << 10 | f >> 13) + (f >> 12 & 1) : e < -10 ? s : s | (f | 0x800000) >> 14 - e;
 }
 
-// ── 7. paint ─────────────────────────────────────────────────────────────────
+// ── 7. light ─────────────────────────────────────────────────────────────────
+//
+// Ambient occlusion: how much of a light that comes from everywhere reaches each point. The scene is drawn from SKY directions, spread over the sphere, for its depths
+// alone; a point that is seen on the screen is then lit by the directions from which nothing hides it. These depths do not depend on where one looks from: they are made
+// once for a state, a few directions for each picture, so that nothing waits for them. Any first ones of the directions are spread too: the light is right at once, then smoother.
+
+const SKY = 64, SKY_SIDE = 512, SKY_EACH = 12;
+
+const SKY_TO = Array.from({ length: SKY }, (_, i) => { const z = 1 - 2 * ((.5 + i * .7548776662) % 1), a = 2 * Math.PI * ((.5 + i * .569840291) % 1), r = Math.sqrt(1 - z * z); return [r * Math.cos(a), r * Math.sin(a), z]; });
+
+class Light {
+  constructor() {
+    const { gl } = card, T = gl.TEXTURE_2D_ARRAY; this.depths = gl.createTexture(); this.f = gl.createFramebuffer(); this.bytes = 2 * SKY * SKY_SIDE ** 2; this.start("", [], null);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(T, this.depths); gl.texStorage3D(T, 1, gl.DEPTH_COMPONENT16, SKY_SIDE, SKY_SIDE, SKY);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE], [gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL]]) gl.texParameteri(T, k, v);
+  }
+  start(key, mades, box) { Object.assign(this, { key, mades, box, done: 0 }); }
+  free(gl) { gl.deleteTexture(this.depths); gl.deleteFramebuffer(this.f); }
+
+  // `nb` more directions: `draw( sight )` draws what stops the light, seen so
+  more(nb, cut, draw) {
+    const { gl } = card, half = SKY_SIDE / 2, end = Math.min(SKY, this.done + nb); if (this.done === end) return;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.f); gl.drawBuffers([gl.NONE]); gl.viewport(0, 0, SKY_SIDE, SKY_SIDE); gl.disable(gl.SCISSOR_TEST); gl.disable(gl.BLEND); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true);
+    for (; this.done < end; this.done++) {
+      const m = sightFrom(SKY_TO[this.done], this.box);
+      gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, this.depths, 0, this.done); gl.clear(gl.DEPTH_BUFFER_BIT);
+      draw({ uAll: m.all, uView: m.view, uP: m.P, uPixels: half / this.box.radius, uParallel: 1, uHalf: [half, half], uSize: [SKY_SIDE, SKY_SIDE], uCutP: cutPlanes(cut, m.view) });
+    }
+  }
+}
+
+// the box seen from far in the direction `to`, which fills the picture; its axes are those of `lit` in the program
+function sightFrom(to, box) {
+  const c = box.centre, side = unit(cross(Math.abs(to[2]) < .9 ? [0, 0, 1] : [1, 0, 0], to)), up = cross(to, side), k = 1 / box.radius;
+  const view = new Float32Array([side[0], up[0], to[0], 0, side[1], up[1], to[1], 0, side[2], up[2], to[2], 0, -dot(side, c), -dot(up, c), -dot(to, c), 1]), P = new Float32Array([k, 0, 0, 0, 0, k, 0, 0, 0, 0, -k, 0, 0, 0, 0, 1]);
+  return { view, P, all: product(P, view) };
+}
+
+// the light of a scene `s`, made again when what stops it changed; `draw` as above
+function lightOf(s, box, cut, draw) {
+  const mades = s.things.map(t => t.made), key = [s.look.size, s.look.opacity, cut && [s.cut.entire, s.cut.at, s.cut.side].join()].join("|"), light = card.keep(s, "", () => new Light());
+  if (light.key !== key || light.mades.length !== mades.length || light.mades.some((m, i) => m !== mades[i])) light.start(key, mades, box.wider(.01));
+  light.more(s.fully ? SKY : SKY_EACH, cut ? s.cut : null, draw);
+  if (light.done < SKY) s.later();
+  return light;
+}
+
+// ── 8. paint ─────────────────────────────────────────────────────────────────
 //
 // One picture of a scene `s`: what it shows ( s.things: { item, made, next, colour } ), from where ( s.camera ), and how ( s.look ). It is left in the canvas of the card, from its
 // lower left corner, w × h pixels.
@@ -821,14 +911,29 @@ function dotRadius({ things, flat, look, ratio }, w, h) {
   return ratio * Math.max(look.least, Math.min(look.dot, .08 * Math.sqrt(w * h / Math.max(1, nb)) / ratio));
 }
 
+// the three planes of the corner taken away, for a camera
+function cutPlanes(cut, view) {
+  return cut ? [0, 1, 2].flatMap(k => { const n = [0, 1, 2].map(r => cut.side[k] * view[4 * k + r]), q = [0, 1, 2].map(r => view[r] * cut.at[0] + view[4 + r] * cut.at[1] + view[8 + r] * cut.at[2] + view[12 + r]); return [...n, dot(n, q)]; }) : new Array(12).fill(0);
+}
+
 function paint(s, w, h) {
   const { gl } = card, { camera, things, look, flat } = s, box = things.reduce((b, t) => b.join(t.made.box), new Box().join(s.box));
   if (box.empty) box.add([-1, -1, flat ? 0 : -1], [1, 1, flat ? 0 : 1]);
   const m = camera.matrices(box), cut = !flat && s.cut.on, pixels = camera.parallel ? h / 2 / camera.half : h / 2 / Math.tan(OPENING / 2), of = kind => things.filter(t => t.item.kind === kind);
-  const corner = cut ? [0, 1, 2].flatMap(k => { const n = [0, 1, 2].map(r => s.cut.side[k] * m.view[4 * k + r]), q = [0, 1, 2].map(r => m.view[r] * s.cut.at[0] + m.view[4 + r] * s.cut.at[1] + m.view[8 + r] * s.cut.at[2] + m.view[12 + r]); return [...n, dot(n, q)]; }) : new Array(12).fill(0);
-  const size = [w, h], all = { uAll: m.all, uView: m.view, uP: m.P, uPixels: pixels, uParallel: +camera.parallel, uHalf: [w / 2, h / 2], uSize: size, uDepth: m.depth, uCut: +cut, uCutS: s.cut.side, uCutC: s.cut.at, uCutP: corner,
+  const entire = cut && s.cut.entire;         // ( the cut takes whole elements: a ball is there or not, then nothing cuts it )
+  const size = [w, h], all = { uAll: m.all, uView: m.view, uP: m.P, uPixels: pixels, uParallel: +camera.parallel, uHalf: [w / 2, h / 2], uSize: size, uDepth: m.depth, uCut: +cut, uCutS: s.cut.side, uCutC: s.cut.at, uCutP: cutPlanes(cut && s.cut, m.view), uEntire: +entire,
     uBall: +!flat, uFlat: +flat, uBoxLo: flat ? [-1e30, -1e30, -1e30] : s.box.lo, uBoxHi: flat ? [1e30, 1e30, 1e30] : s.box.hi, uScale: look.size, uDot: dotRadius(s, w, h) * look.size, uMix: 0, uGrow: 0, uByDepth: 0, uAlpha: 1, uDash: 0 };
-  const sums = sumOf(s, cut), shaded = !flat && (look.relief || look.contact) && !sums, last = shaded ? card.target("picture").f : null;
+  const sums = sumOf(s, cut), shaded = !flat && (look.relief || look.contact || look.occlusion) && !sums, last = shaded ? card.target("picture").f : null;
+
+  // what stops the light: the faces one does not see through, and the balls
+  const light = shaded && look.occlusion ? lightOf(s, box, cut, sight => {
+    for (const t of things) for (const l of [t.made.faces, t.made.radii && t.made.points]) {
+      if (!l || l === t.made.faces && t.colour[3] * look.opacity < .5) continue;
+      for (const p of [0, 1, 2, 3, 4, 5]) card.attribute(p, ...(p !== 1 && l.buffers[p] || [null]), l.each); if (entire) card.attribute(7, l.middles() || null, 3, l.each);
+      const ball = l === t.made.points; card.use(ball ? "points" : "faces", { ...all, ...sight, uCut: +(cut && !(ball && entire)), uPaint: 0, uCol: [1, 1, 1, 1] });
+      if (ball) gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, l.n); else gl.drawArrays(gl.TRIANGLES, 0, l.n);
+    }
+  }) : null;
 
   gl.bindFramebuffer(gl.FRAMEBUFFER, last); gl.viewport(0, 0, w, h); gl.enable(gl.SCISSOR_TEST); gl.scissor(0, 0, w, h);
   gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -837,6 +942,7 @@ function paint(s, w, h) {
   // the attributes of a layer, and the uniforms its colours ask for
   const dress = (layer, thing) => {
     for (const p of [0, 1, 2, 5]) if (layer.buffers[p]) card.attribute(p, ...layer.buffers[p], layer.each); else if (p) card.attribute(p, null);
+    if (entire) card.attribute(7, layer.middles() || null, 3, layer.each);
     const own = layer.colours(), value = s.field && layer.values(s.field);
     card.attribute(3, own || null, 4, layer.each, true); card.attribute(4, value || [NONE], 1, layer.each);
     return { uPaint: (own ? 1 : 0) + (value ? 2 : 0), uCol: thing.colour, uRamp: card.ramp(s.ramp), uRange: s.range || [0, 1] };
@@ -867,7 +973,7 @@ function paint(s, w, h) {
   const points = (t, more = {}) => {
     const l = t.made.points, own = dress(l, t), next = s.phase > 0 && t.next && t.next !== t.made && t.next.n === t.made.n ? t.next.points : null;
     if (next) card.attribute(1, ...next.buffers[0], 1);
-    return { ...all, ...own, uMix: next ? s.phase : 0, uByDepth: +(!flat && look.byDepth && !(own.uPaint & 2)), ...more };
+    return { ...all, ...own, uMix: next ? s.phase : 0, uByDepth: +(!flat && look.byDepth && !(own.uPaint & 2)), uCut: +(cut && !entire), ...more };
   };
   const under = t => flat && !!t.made.radii, clouds = when => {
     for (const t of of("cloud")) if (when(t) && !(sums && sums.clouds.includes(t))) { card.use("points", points(t)); gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, t.made.n); }
@@ -890,10 +996,10 @@ function paint(s, w, h) {
   clouds(t => !under(t));
 
   if (sums) {
-    const through = +sums.through, into = card.target("sums", true), balls = sums.source === 1 ? [] : sums.clouds, v = sums.volume && sums.volume.made;
+    const sliced = { uCut: +cut, uEntire: 0 }, through = +sums.through, into = card.target("sums", true), balls = sums.source === 1 ? [] : sums.clouds, v = sums.volume && sums.volume.made;
     const amp = t => { const d = t.item.options.density, a = typeof d === "string" ? t.made.points.values(d) : [d ?? 1]; card.attribute(6, a || [0], 1, 1); };
     gl.bindFramebuffer(gl.FRAMEBUFFER, into.f); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.disable(gl.DEPTH_TEST); gl.blendFunc(gl.ONE, gl.ONE);
-    for (const t of balls) { card.use("sum", points(t, { uThrough: through, uPower: t.item.options.power || 1, uGrow: .15, uScale: 1 })); amp(t); gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, t.made.n); }
+    for (const t of balls) { card.use("sum", points(t, { ...sliced, uThrough: through, uPower: t.item.options.power || 1, uGrow: .15, uScale: 1 })); amp(t); gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, t.made.n); }
     if (!s.top[sums.key] && s.settled) s.top[sums.key] = v ? (through && v.through || Math.max(...v.range.map(Math.abs))) : largest(w, h);      // ( what is compared to a volume is in its unit )
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.enable(gl.DEPTH_TEST); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     const level = v && look.lines && !through ? sums.volume.item.options.levels || [.15 * v.range[1], .6 * v.range[1]] : [], lo = v && [...v.box.lo], hi = v && [...v.box.hi];
@@ -902,13 +1008,13 @@ function paint(s, w, h) {
     card.use("shown", { ...all, uThrough: through, uSum: into.colour, uRamp: card.ramp("inferno"), uTop: s.shownTop, uDark: +s.dark, uSource: sums.source, uVolume: v ? v.texture : card.empty ??= card.texture(new Uint8Array(1), "u1", [1, 1, 1]).t, uUnit: v ? v.unit : 0,
       uVolumeLo: lo || [0, 0, 0], uVolumeHi: hi || [1, 1, 1], uLevels: [0, 1, 2, 3].map(k => level[k] ?? 0), uNbLevels: Math.min(4, level.length) });
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-    if (look.rims) for (const t of balls) { gl.disable(gl.DEPTH_TEST); card.use("rims", points(t, { uThrough: through, uGrow: .15, uScale: 1 })); gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, t.made.n); }
+    if (look.rims) for (const t of balls) { gl.disable(gl.DEPTH_TEST); card.use("rims", points(t, { ...sliced, uThrough: through, uGrow: .15, uScale: 1 })); gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, t.made.n); }
   }
 
   if (shaded) {
     const from = card.target("picture"), typical = Math.max(0, ...of("cloud").map(t => t.made.typical));
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND);
-    card.use("relief", { ...all, uPicture: from.colour, uDepths: from.depths, uNear: m.near, uFar: m.far, uRef: box.radius, uRelief: look.relief ? 200 : 0, uStep: 1.5 * s.ratio, uContact: look.contact ? .55 : 0, uReach: typical ? 5 * typical * look.size : .06 * box.radius });
+    card.use("relief", { ...all, uPicture: from.colour, uDepths: from.depths, uNear: m.near, uFar: m.far, uRef: box.radius, uRelief: look.relief ? 200 : 0, uStep: 1.5 * s.ratio, uContact: look.contact && !light ? .55 : 0, uSky: light && light.depths, uSkyNb: light ? light.done : 0, uSkyTo: SKY_TO.flat(), uSkyBall: light ? [...light.box.centre, light.box.radius] : [0, 0, 0, 1], uReach: typical ? 5 * typical * look.size : .06 * box.radius });
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
   gl.disable(gl.SCISSOR_TEST);
@@ -963,7 +1069,7 @@ function boxPaths(camera, all, box, cut, w, h) {
   return paths;
 }
 
-// ── 8. window ────────────────────────────────────────────────────────────────
+// ── 9. window ────────────────────────────────────────────────────────────────
 
 const CSS = `
 .sviz-scene{position:absolute;inset:0;overflow:hidden;border-radius:8px} .sviz-scene.fixed{position:relative} .sviz-scene canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;outline:none;cursor:grab} [data-sviz-nav=false] .sviz-window:not(.large) .sviz-scene canvas{touch-action:auto} .sviz-scene canvas:active{cursor:grabbing}
@@ -978,7 +1084,7 @@ let styled = false;
 const rigs = new Map();                      // of each window: the point of view and the cut, which several may share
 const short = (v, p = 4) => { const a = Math.abs(v); return v === 0 ? "0" : a >= 1e5 || a < 1e-3 ? (+v.toPrecision(p)).toExponential() : String(+v.toPrecision(p)); };
 
-const cutOf = o => ({ on: !!o.cut, at: Array.isArray(o.cut) ? o.cut.slice() : [0, 0, 0], moved: Array.isArray(o.cut), side: [...(o.octant || "+++")].map(c => c === "+" ? 1 : -1) });
+const cutOf = o => ({ on: !!o.cut, entire: !!o.entire, at: Array.isArray(o.cut) ? o.cut.slice() : [0, 0, 0], moved: Array.isArray(o.cut), side: [...(o.octant || "+++")].map(c => c === "+" ? 1 : -1) });
 function rigOf(w) {
   const o = w.options, rig = typeof o.camera === "number" && rigs.get(o.camera) || { scenes: new Set(), camera: null, dims: 0, axes: [0, 1, -1], slice: [], box: new Box(), key: "", start: typeof o.camera === "object" && o.camera || {}, cut: cutOf(o), waiting: false };
   rigs.set(w.id, rig);
@@ -995,12 +1101,12 @@ export function open(w) {
   canvas.tabIndex = 0; canvas.setAttribute("role", "img"); canvas.setAttribute("aria-label", w.name || "scene"); canvas.title = "";
 
   const s = {
-    options, things: [], look: { size: 1, dot: 3, least: 1.25, opacity: options.opacity ?? 1, hidden: "ghost", relief: true, contact: true, byDepth: !!options.by_depth, show: options.show || "spheres", map: "", source: options.source || null, top: 0, lines: true, rims: !!options.rims, box: true },
+    options, things: [], look: { size: 1, dot: 3, least: 1.25, opacity: options.opacity ?? 1, hidden: "ghost", relief: true, contact: true, occlusion: !!options.occlusion, byDepth: !!options.by_depth, show: options.show || "spheres", map: "", source: options.source || null, top: 0, lines: true, rims: !!options.rims, box: true },
     field: null, scale: "here", typed: [0, 1], range: null, ramp: "onDark", top: {}, phase: 0, settled: false, background: [0, 0, 0, 1], dark: true, ratio: 1,
     get camera() { return rig.camera; }, cut, get box() { return rig.box; }, get flat() { return rig.dims < 3; },
     maps: new Map(), mapOf: t => s.maps.get(t.item.id) || t.item.options.map || "grey",
     rangeOf(t) { const r = t.item.options.between || (s.scale === "ever" ? everOf(t.item) : t.made.range) || [0, 1]; return !t.item.options.between && s.mapOf(t) === "coolwarm" ? even(r) : r[1] > r[0] ? r : [r[0], r[0] + 1]; },
-    again() { last = null; draw(); },
+    again() { last = null; draw(); }, fully: false, later: () => rig.refresh(),      // ( a picture to save waits for nothing that comes little by little )
   };
   const even = r => { const a = Math.max(Math.abs(r[0]), Math.abs(r[1])) || 1; return [-a, a]; };
   const everOf = (item, field) => joinRanges(item.states.flatMap(x => partsOf(x).map(p => field ? p.range && p.range[field] : p.range)));
@@ -1103,7 +1209,7 @@ export function open(w) {
     const out = document.createElement("canvas"), to = out.getContext("2d"), { width: w0, height: h0 } = card.canvas, most = card.gl.getParameter(card.gl.MAX_RENDERBUFFER_SIZE), W = Math.round(canvas.clientWidth * k), H = Math.round(canvas.clientHeight * k);
     if (Math.max(W, H) > most) throw new Error(`${W} × ${H} pixels: this card draws ${most} in a direction`);
     const seen = onScreen; onScreen = true; paintNow(1); out.width = W; out.height = H; s.ratio = k;
-    try { render(W, H, to); } finally { if (W > w0 || H > h0) { card.canvas.width = w0; card.canvas.height = h0; } onScreen = seen; last = null; }
+    s.fully = true; try { render(W, H, to); } finally { s.fully = false; if (W > w0 || H > h0) { card.canvas.width = w0; card.canvas.height = h0; } onScreen = seen; last = null; }
     to.scale(k, k); to.font = "12px Helvetica, Arial, sans-serif"; to.textBaseline = "middle"; const from = box.getBoundingClientRect(), [fg, bg] = ["--sviz-fg", "--sviz-bg"].map(n => getComputedStyle(box).getPropertyValue(n).trim());
     for (const e of [...stack.children, ...scales.children]) {
       const b = e.getBoundingClientRect(), [x, y] = [b.left - from.left, b.top - from.top]; to.globalAlpha = .7; to.fillStyle = bg; to.beginPath(); to.roundRect(x, y, b.width, b.height, 5); to.fill(); to.globalAlpha = 1;
@@ -1120,6 +1226,7 @@ export function open(w) {
   // ── what is under a pixel: the faces first, exactly, then the edges and the points near enough: { p, t, element }
   function pick(x, y, near = 18) {
     const { o, d } = rig.camera.ray(x, y), gone = p => !s.flat && cut.on && p.every((v, k) => (v - cut.at[k]) * cut.side[k] > 0); let best = Infinity, found = null;
+    const part = (t, e, p) => cut.entire && t.made.middles ? t.made.middles.subarray(3 * e, 3 * e + 3) : p;
     const take = (far, t, element) => { best = far; found = { p: plus(o, d, far), t, element }; };
     for (const t of s.things) if (t.made.faces) {
       const l = t.made.faces, p = l.p;
@@ -1128,7 +1235,7 @@ export function open(w) {
         if (det === 0) continue;
         const wx = o[0] - ax, wy = o[1] - ay, wz = o[2] - az, u = (wx * hx + wy * hy + wz * hz) / det; if (u < 0 || u > 1) continue;
         const qx = wy * uz - wz * uy, qy = wz * ux - wx * uz, qz = wx * uy - wy * ux, v = (d[0] * qx + d[1] * qy + d[2] * qz) / det; if (v < 0 || u + v > 1) continue;
-        const far = (vx * qx + vy * qy + vz * qz) / det; if (far > 0 && far < best && !gone(plus(o, d, far))) take(far, t, l.of[i / 3]);
+        const far = (vx * qx + vy * qy + vz * qz) / det; if (far > 0 && far < best && !gone([...part(t, l.of[i / 3], plus(o, d, far))])) take(far, t, l.of[i / 3]);
       }
     }
     for (const t of s.things) if (t.item.kind === "image" && !s.flat) {
@@ -1234,6 +1341,7 @@ export function open(w) {
   }
 
   // ── what is set: first what is shown, then how
+  let asked = false;                         // whether Blender was: only a page of this machine may reach it
   const has = f => things.some(f), MAPS = ["viridis", "inferno", "coolwarm", "grey"].map(m => [m, m]);
   function colours(kit) {
     const clouds = has(t => t.item.kind === "cloud" && t.item.options.density !== undefined), volume = has(t => t.item.kind === "volume"), images = things.filter(t => t.item.kind === "image" && !s.things.some(o => o.item === t.item && o.made.rgb));
@@ -1250,14 +1358,15 @@ export function open(w) {
     if (sums) kit.range(words.top, -2, 2, s.look.top, v => { s.look.top = v; moved(); });
   }
   w.panel.section(words.display, kit => {
-    if (!rig.camera) return; const { look } = s, slide = change => v => { change(v); moved(); }, check = (name, on, change) => kit.check(name, on, v => { change(v); paintNow(); rig.refresh(); });
+    if (!rig.camera) return; if (!s.flat && !asked && view.pin.modules.blender && (/^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname) || /[?&]blender=/.test(location.search))) { asked = true; view.load("blender").then(m => m.attach(w)).catch(e => console.error(e)); }
+    const { look } = s, slide = change => v => { change(v); moved(); }, check = (name, on, change) => kit.check(name, on, v => { change(v); paintNow(); rig.refresh(); });
     const named = things.filter(t => t.item.name); if (named.length) {
       const names = element("div", "sviz-names", kit.box);
       for (const t of named.filter((t, k) => named.findIndex(o => o.item.name === t.item.name) === k)) { const b = kit.button("", () => { const on = t.hidden; for (const o of named) if (o.item.name === t.item.name) o.hidden = !on; b.setAttribute("aria-pressed", !t.hidden); last = null; view.redraw(); }, names, !t.hidden); element("i", "sviz-dot" + (t.grid ? " grid" : ""), b).style.background = t.grid ? rampStyle(s.mapOf(t)) : t.css; view.write(element("span", "", b), t.item.name); }
     }
     colours(kit);
     const row = kit.buttons(); if (!s.flat) kit.button(words.cut, () => { cut.on = !cut.on; kit.again(); rig.refresh(); }, row, cut.on); kit.button(words.whole, () => { whole(); rig.refresh(); }, row);
-    if (!s.flat && cut.on) "xyz".split("").forEach((name, k) => { const i = kit.range("", rig.box.lo[k], rig.box.hi[k], cut.at[k], slide(v => { cut.at[k] = v; cut.moved = true; })); i.before(kit.button(`${name} ${cut.side[k] > 0 ? ">" : "<"}`, () => { cut.side[k] *= -1; rig.refresh(); kit.again(); }, i.parentNode)); });
+    if (!s.flat && cut.on) { check(words.entire, cut.entire, v => { cut.entire = v; }); "xyz".split("").forEach((name, k) => { const i = kit.range("", rig.box.lo[k], rig.box.hi[k], cut.at[k], slide(v => { cut.at[k] = v; cut.moved = true; })); i.before(kit.button(`${name} ${cut.side[k] > 0 ? ">" : "<"}`, () => { cut.side[k] *= -1; rig.refresh(); kit.again(); }, i.parentNode)); }); }
     if (rig.dims > 3) {                      // three directions seen, the others cut somewhere
       const all = Array.from({ length: rig.dims }, (_, k) => [k, "x" + k]), r = kit.row(words.axes), change = () => { counted = ""; for (const o of scenes) o.again(); }; [0, 1, 2].map(k => kit.select("", all, rig.axes[k], v => { const other = rig.axes.indexOf(+v); if (other >= 0) rig.axes[other] = rig.axes[k]; rig.axes[k] = +v; rig.camera.touched = false; rig.key = ""; change(); }, r));
       for (const [k, name] of all) if (!rig.axes.includes(k)) kit.range(name, ...extentAlong(k), rig.slice[k] || 0, v => { rig.slice[k] = v; last = null; view.redraw(); });
@@ -1266,7 +1375,7 @@ export function open(w) {
     if (has(t => t.item.kind === "faces" || t.item.kind === "cells")) { kit.range(words.opacity, .05, 1, look.opacity, slide(v => { look.opacity = v; })); kit.select(words.hidden, [["ghost", words.ghost], ["removed", words.removed], ["all", words.all], ["none", words.none]], look.hidden, v => { look.hidden = v; update(); }); }
     if (!s.flat) {
       if (has(t => t.item.kind === "cloud")) check(words.depth, look.byDepth, v => { look.byDepth = v; });
-      check(words.relief, look.relief, v => { look.relief = v; }); check(words.contact, look.contact, v => { look.contact = v; }); check(words.flat, rig.camera.parallel, v => { rig.camera.parallel = v; });
+      check(words.relief, look.relief, v => { look.relief = v; }); check(words.occlusion, look.occlusion, v => { look.occlusion = v; kit.again(); }); if (!look.occlusion) check(words.contact, look.contact, v => { look.contact = v; }); check(words.flat, rig.camera.parallel, v => { rig.camera.parallel = v; });
     }
     if (sums) { if (has(t => t.item.options.density !== undefined)) check(words.rims, look.rims, v => { look.rims = v; }); if (has(t => t.item.kind === "volume")) check(words.lines, look.lines, v => { look.lines = v; }); if (!s.flat) check(words.box, look.box, v => { look.box = v; }); }
   });
@@ -1280,8 +1389,8 @@ export function open(w) {
       const grid = item.kind === "image" || item.kind === "volume", k = things.filter(t => !t.grid).length, css = item.options.color || (grid ? "var(--sviz-dim)" : `var(--sviz-${(item.hue ??= k) % 8 + 1})`);
       things.push({ item, grid, css, hidden: !!item.options.hidden, shown: null }); w.panel.fill();
     },
-    draw, picture, settled: () => s.settled,
-    twin() { const { camera: c } = rig, { camera, items, uncut, ...more } = w.options; return { ...more, opacity: s.look.opacity, by_depth: s.look.byDepth, rims: s.look.rims, camera: s.flat ? undefined : { toward: c.front, up: c.up, parallel: c.parallel }, cut: cut.on && (cut.moved ? cut.at.slice() : true), octant: cut.side.map(v => v > 0 ? "+" : "-").join(""), show: s.look.show, source: s.look.source, field: s.field || "" }; },
+    draw, picture, settled: () => s.settled, solids: cameraOnly => solidsOf(s, cameraOnly),
+    twin() { const { camera: c } = rig, { camera, items, uncut, ...more } = w.options; return { ...more, opacity: s.look.opacity, occlusion: s.look.occlusion, entire: cut.entire, by_depth: s.look.byDepth, rims: s.look.rims, camera: s.flat ? undefined : { toward: c.front, up: c.up, parallel: c.parallel }, cut: cut.on && (cut.moved ? cut.at.slice() : true), octant: cut.side.map(v => v > 0 ? "+" : "-").join(""), show: s.look.show, source: s.look.source, field: s.field || "" }; },
     close() { scenes.delete(s); rig.scenes.delete(me); pop.toggle(false); },
   };
 }

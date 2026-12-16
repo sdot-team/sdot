@@ -11,8 +11,11 @@ const frames = () => new Promise(ok => requestAnimationFrame(() => requestAnimat
 // ── 1. save ──────────────────────────────────────────────────────────────────
 
 export async function save(frame, kind, { scale = 1, light = false, axis = 0, say = () => { } } = {}) {
-  const b = await made(frame, kind, { scale, light, axis, say }), a = document.createElement("a"); a.href = URL.createObjectURL(b);
-  a.download = ((frame.name || document.title).normalize("NFC").replace(/\\[()]/g, "").replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "") || "window") + "." + kind;
+  keep(await made(frame, kind, { scale, light, axis, say }), frame.name, kind);
+}
+export function keep(blob, name, kind) {     // a file of the one who reads
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
+  a.download = ((name || document.title).normalize("NFC").replace(/\\[()]/g, "").replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "") || "window") + "." + kind;
   a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1e4);
 }
 export async function made(frame, kind, o) {
