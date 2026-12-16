@@ -4,8 +4,9 @@
 //   2. Clock, bar   the instants of one or several windows, and what moves them
 //   3. Kit, Panel   a small window over a window, where everything that can be set is
 //   4. Item, Frame  what the journal said of an item, of a window
-//   5. View         the page
-//   6. follow       the journal, as it gets longer
+//   5. Foot         what is common to the windows of a page: its instants, the navigation, which ones are seen, what is saved of them all
+//   6. View         the page
+//   7. follow       the journal, as it gets longer
 //
 // A module of windows exports `open( w )`, with
 //   w.body, w.tools      the elements it fills: the window, the right of its title ( names of curves, scales of colours )
@@ -23,10 +24,10 @@
 
 const WORDS = {
   en: { running: "running", quiet: "no news for", gone: "the server does not answer", again: "This page was written again.", reload: "Load it", play: "play", large: "the whole page",
-    panel: "click: the settings of this window", back: "back to its size ( Esc )", exports: "save", size: "size", light: "light background", along: "film along", busy: "a moment…", close: "close",
+    panel: "click: the settings of this window", back: "back to its size ( Esc )", exports: "save", size: "size", light: "light background", along: "film along", busy: "a moment…", close: "close", page: "all the windows, and what is saved of the whole page", windows: "windows", whole: "save the whole page", hidden: "not shown",
     navOn: "the wheel, the pinch and the fingers move the scenes; a click gives them back to the page", navOff: "the wheel, the pinch and the fingers are for the page; a click gives them to the scenes" },
   fr: { running: "en cours", quiet: "sans nouvelles depuis", gone: "le serveur ne répond plus", again: "Cette page a été réécrite.", reload: "La recharger", play: "dérouler", large: "toute la page",
-    panel: "clic : les réglages de cette fenêtre", back: "reprendre sa taille ( Échap )", exports: "enregistrer", size: "taille", light: "fond clair", along: "film selon", busy: "un instant…", close: "fermer",
+    panel: "clic : les réglages de cette fenêtre", back: "reprendre sa taille ( Échap )", exports: "enregistrer", size: "taille", light: "fond clair", along: "film selon", busy: "un instant…", close: "fermer", page: "toutes les fenêtres, et ce qu'on enregistre de la page entière", windows: "fenêtres", whole: "enregistrer la page entière", hidden: "non affichées",
     navOn: "la molette, le pincement et les doigts bougent les scènes ; un clic les rend à la page", navOff: "la molette, le pincement et les doigts sont pour la page ; un clic les donne aux scènes" },
 };
 
@@ -35,7 +36,7 @@ const CSS = `
   --sviz-1:#338ced;--sviz-2:#e76624;--sviz-3:#00a888;--sviz-4:#d28e05;--sviz-5:#e24d8b;--sviz-6:#0aac23;--sviz-7:#9887ef;--sviz-8:#eb6263}
 :where(:root[data-sviz-theme=light]){--sviz-bg:#fff;--sviz-fg:#222;--sviz-strong:#000;--sviz-dim:#555;--sviz-line:#ddd;--sviz-panel:#f7f7f7;--sviz-accent:#2266cc;--sviz-bad:#b3261e;--sviz-edge:#bbb}
 .sviz-page,.sviz-window{color-scheme:dark} :where(:root[data-sviz-theme=light]) :is(.sviz-page,.sviz-window){color-scheme:light}
-.sviz-page{box-sizing:border-box;min-height:100%;height:100%;display:flex;flex-direction:column;gap:8px;padding:8px}
+.sviz-page{box-sizing:border-box;min-height:100%;display:flex;flex-direction:column;gap:8px;padding:8px}
 .sviz-grid{flex:1;min-height:0;display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));grid-auto-rows:minmax(260px,1fr)}
 @media (min-width:914px) and (max-width:1362px){.sviz-grid>:last-child:nth-child(2n+3){grid-column:1/-1}}
 .sviz-window{box-sizing:border-box;min-width:0;display:flex;flex-direction:column;border:1px solid var(--sviz-line);border-radius:8px;background:var(--sviz-bg);color:var(--sviz-fg);
@@ -43,7 +44,7 @@ const CSS = `
 .sviz-window.large{position:fixed!important;inset:8px!important;z-index:60!important;width:auto!important;height:auto!important}
 .sviz-place{margin:1em 0}
 .sviz-head{display:flex;flex-wrap:wrap;align-items:center;gap:3px 6px;padding:6px 8px 2px;min-height:24px;box-sizing:border-box;z-index:4}
-.sviz-window:not(.over) .sviz-head{padding-right:40px} .sviz-window.large:not(.over) .sviz-head{padding-right:72px} .sviz-icons{position:absolute;right:7px;top:6px;z-index:5;display:flex;gap:5px}
+.sviz-place .sviz-window:not(.over) .sviz-head{padding-right:40px} .sviz-window.large:not(.over) .sviz-head{padding-right:72px} .sviz-icons{position:absolute;right:7px;top:6px;z-index:5;display:flex;gap:5px}
 .sviz-window.over .sviz-head{position:absolute;left:0;top:0;max-width:calc(100% - 40px);pointer-events:none} .sviz-window.over.large .sviz-head{max-width:calc(100% - 72px)} .sviz-window.over .sviz-head>*{pointer-events:auto}
 .sviz-title{font-weight:600;color:var(--sviz-strong);padding:1px 7px;border-radius:5px;background:color-mix(in srgb,var(--sviz-bg) 70%,transparent);cursor:pointer;user-select:none;-webkit-user-select:none} .sviz-title:focus-visible{outline:1px solid var(--sviz-dim)}
 .sviz-title::after{content:"▾";margin-left:5px;font-weight:400;color:var(--sviz-dim);opacity:0;transition:opacity .12s} .sviz-title:empty::after{content:"⠿";margin:0} .sviz-window:hover .sviz-title::after,.sviz-title:focus-visible::after,.sviz-window.open .sviz-title::after{opacity:1} @media (hover:none){.sviz-title::after{opacity:1}}
@@ -52,21 +53,23 @@ const CSS = `
 .sviz-tools{display:contents} .sviz-news{color:var(--sviz-dim);font-size:12px} .sviz-news:empty{display:none}
 .sviz-panel{position:absolute;right:8px;top:34px;z-index:30;display:flex;flex-direction:column;width:264px;max-width:calc(100% - 16px);overflow:auto;scrollbar-width:thin;scrollbar-color:var(--sviz-line) transparent;box-sizing:border-box;padding:0 12px 10px;
   background:color-mix(in srgb,var(--sviz-panel) 94%,transparent);border:1px solid var(--sviz-edge);border-radius:8px;box-shadow:0 6px 22px #0007;color:var(--sviz-fg);font:12px/1.4 -apple-system,system-ui,sans-serif}
-.sviz-grip{position:sticky;top:0;z-index:1;display:flex;align-items:center;justify-content:space-between;margin:0 -12px;padding:5px 8px 5px 12px;cursor:grab;touch-action:none;background:var(--sviz-panel);color:var(--sviz-dim);user-select:none;-webkit-user-select:none} .sviz-window .sviz-grip button{border:0;padding:0 4px} .sviz-panel .sviz-grip select{border:0;padding:0;background:none;color:var(--sviz-strong);font-weight:600;max-width:80%;field-sizing:content;cursor:pointer}
+.sviz-grip{position:sticky;top:0;z-index:1;display:flex;align-items:center;justify-content:space-between;margin:0 -12px;padding:5px 8px 5px 12px;cursor:grab;touch-action:none;background:var(--sviz-panel);color:var(--sviz-dim);user-select:none;-webkit-user-select:none} .sviz-panel .sviz-grip button{border:0;padding:0 4px} .sviz-panel .sviz-grip select{border:0;padding:0;background:none;color:var(--sviz-strong);font-weight:600;max-width:80%;field-sizing:content;cursor:pointer}
 .sviz-panel details{display:block;margin:0;padding:0;border:0;background:none} .sviz-panel summary{cursor:pointer;color:var(--sviz-strong);font-weight:600;padding:5px 0 3px;margin:0} .sviz-fields{display:flex;flex-direction:column;gap:6px;padding:2px 0 6px}
 .sviz-row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0;color:var(--sviz-fg);font-size:12px;font-weight:400} .sviz-row>span:first-child:empty{display:none}
 .sviz-panel input[type=range]{width:120px;accent-color:var(--sviz-accent);margin:0} .sviz-panel input[type=checkbox]{accent-color:var(--sviz-accent);margin:0}
 .sviz-panel input[type=number]{width:72px} .sviz-panel input[type=number],.sviz-panel select{font:12px -apple-system,system-ui,sans-serif;color:var(--sviz-fg);background:var(--sviz-bg);border:1px solid var(--sviz-line);border-radius:5px;padding:1px 4px;margin:0;max-width:12em}
-.sviz-window .sviz-panel .sviz-tool{padding:3px 5px;line-height:0} .sviz-tool svg{width:15px;height:15px;display:block} .sviz-panel p{margin:2px 0 0;color:var(--sviz-dim)} .sviz-buttons{display:flex;flex-wrap:wrap;gap:5px}
-.sviz-group{display:inline-flex} .sviz-window .sviz-group button{border-radius:0;margin-left:-1px} .sviz-window .sviz-group button:first-child{border-radius:5px 0 0 5px} .sviz-window .sviz-group button:last-child{border-radius:0 5px 5px 0} .sviz-window .sviz-group button[aria-pressed=true]{position:relative;z-index:1}
+.sviz-panel .sviz-buttons .sviz-tool{padding:3px 5px;line-height:0} .sviz-tool svg{width:15px;height:15px;display:block} .sviz-panel p{margin:2px 0 0;color:var(--sviz-dim)} .sviz-buttons{display:flex;flex-wrap:wrap;gap:5px}
+.sviz-group{display:inline-flex} .sviz-panel .sviz-group button{border-radius:0;margin-left:-1px} .sviz-panel .sviz-group button:first-child{border-radius:5px 0 0 5px} .sviz-panel .sviz-group button:last-child{border-radius:0 5px 5px 0} .sviz-panel .sviz-group button[aria-pressed=true]{position:relative;z-index:1}
 .sviz-news.live::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;background:var(--sviz-accent)}
 .sviz-body{flex:1;min-height:0;position:relative}
 .sviz-bar{display:flex;align-items:center;gap:10px;padding:4px 10px;color:var(--sviz-fg);font:13px -apple-system,system-ui,sans-serif} .sviz-bar input{flex:1;min-width:0;accent-color:var(--sviz-accent)}
+.sviz-foot{position:sticky;bottom:8px;z-index:45;display:flex;align-items:flex-end;gap:8px;background:var(--sviz-bg);color-scheme:inherit} .sviz-bars{flex:1;min-width:0} .sviz-common{display:flex;gap:5px;padding:4px 2px}
+.sviz-foot .sviz-icon span:empty{display:none} .sviz-foot .sviz-icon{display:flex;align-items:center;gap:4px;padding:2px 5px;min-height:20px;background:color-mix(in srgb,var(--sviz-bg) 70%,transparent)} .sviz-foot:has([data-bars="0"]){height:0;margin-top:-8px} .sviz-foot:has([data-bars="0"]) .sviz-common{position:absolute;right:5px;bottom:3px}
 .sviz-bar output{min-width:6em;font-variant-numeric:tabular-nums}
-.sviz-window button,.sviz-bar button,.sviz-again button{font:12px -apple-system,system-ui,sans-serif;color:var(--sviz-dim);background:none;border:1px solid var(--sviz-line);border-radius:5px;padding:1px 8px;margin:0;cursor:pointer}
-.sviz-window button:hover,.sviz-bar button:hover,.sviz-again button:hover{color:var(--sviz-fg);border-color:var(--sviz-dim)}
-.sviz-window button[aria-pressed=true]{color:var(--sviz-strong);border-color:var(--sviz-accent)}
-.sviz-window .sviz-nav.pulse{color:var(--sviz-strong);border-color:var(--sviz-accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--sviz-accent) 45%,transparent)}
+:is(.sviz-window,.sviz-foot,.sviz-again) button{font:12px -apple-system,system-ui,sans-serif;color:var(--sviz-dim);background:none;border:1px solid var(--sviz-line);border-radius:5px;padding:1px 8px;margin:0;cursor:pointer}
+:is(.sviz-window,.sviz-foot,.sviz-again) button:hover{color:var(--sviz-fg);border-color:var(--sviz-dim)}
+:is(.sviz-window,.sviz-foot) button[aria-pressed=true]{color:var(--sviz-strong);border-color:var(--sviz-accent)}
+:is(.sviz-window,.sviz-foot) .sviz-nav.pulse{color:var(--sviz-strong);border-color:var(--sviz-accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--sviz-accent) 45%,transparent)}
 .sviz-said{margin:0;padding:1em;white-space:pre-wrap;color:var(--sviz-bad);background:none}
 .sviz-again{position:fixed;right:16px;bottom:16px;z-index:9;display:flex;gap:10px;align-items:center;padding:8px 12px;border:1px solid var(--sviz-accent);border-radius:8px;background:var(--sviz-panel);color:var(--sviz-fg);font:13px -apple-system,system-ui,sans-serif}
 `;
@@ -178,7 +181,7 @@ function bar(clock, view, parent) {          // one row per axis
       if (c.length > 1) r.box.style.display = "";
       r.slider.max = c.length - 1; r.slider.value = clock.index(k); r.play.textContent = clock.playing === k ? "❚❚" : "▶"; r.label.textContent = `${r.name} ${v === null ? "" : short(v)}`.trim();
     });
-    view.redraw();
+    parent.dataset.bars = rows.filter(r => r.box.style.display !== "none").length; view.redraw();
   };
   const toggle = k => {
     if (view.pin.playable && !view.pin.playable[k]) return;
@@ -219,7 +222,7 @@ class Kit {                                  // the rows of a panel; what is cho
 }
 
 class Panel {                                // over a window, moved by its top
-  constructor(frame, title) { Object.assign(this, { frame, title, box: null, sections: [], closed: new Set() }); }
+  constructor(frame, title, up = false) { Object.assign(this, { frame, title, up, box: null, sections: [], closed: new Set() }); }
   section(name, fill, open = true, first = false) { this.sections[first ? "unshift" : "push"]({ name, fill }); if (!open) this.closed.add(name); this.fill(); }
   get open() { return !!this.box; }
   toggle(on = !this.box, x, y) {
@@ -229,12 +232,13 @@ class Panel {                                // over a window, moved by its top
     this.box = element("div", "sviz-panel", this.frame.box); this.box.addEventListener("keydown", e => { if (e.key === "Escape") { e.stopPropagation(); this.toggle(false); } });
     const grip = element("div", "sviz-grip", this.box), { view } = this.frame; this.head = element("span", "", grip); this.content = element("div", "", this.box);
     const close = element("button", "", grip, "✕"); close.type = "button"; close.title = view.words.close; close.setAttribute("aria-label", close.title); close.onclick = () => this.toggle(false);
-    drag(grip, { start: () => [this.box.offsetLeft, this.box.offsetTop], move: (dx, dy, [a, b]) => Object.assign(this.box.style, { left: a + dx + "px", top: b + dy + "px" }) });
+    drag(grip, { start: () => [this.box.offsetLeft, this.box.offsetTop], move: (dx, dy, [a, b]) => Object.assign(this.box.style, { left: a + dx + "px", top: b + dy + "px", right: "auto", bottom: "auto" }) });
     if (main) this.frame.box.classList.add("open");
     this.fill(); this.place(x, y);
   }
   place(x = Infinity, y = 34) {                     // it may go past a low window, not past the page one sees
-    const r = this.frame.box.getBoundingClientRect(), high = Math.max(r.height - y - 8, 340), top = Math.min(y, Math.max(8 - r.top, innerHeight - 8 - r.top - Math.min(high, this.box.scrollHeight + 2)));
+    const r = this.frame.box.getBoundingClientRect(); if (this.up) { const t = this.frame.icons.getBoundingClientRect().top; return Object.assign(this.box.style, { top: "auto", right: 0, bottom: r.bottom - t + 6 + "px", maxHeight: t - 14 + "px" }); }
+    const high = Math.max(r.height - y - 8, 340), top = Math.min(y, Math.max(8 - r.top, innerHeight - 8 - r.top - Math.min(high, this.box.scrollHeight + 2)));
     Object.assign(this.box.style, { maxHeight: Math.min(high, innerHeight - 16) + "px", top: top + "px", left: Math.max(4, Math.min(x, r.width - this.box.offsetWidth - 8)) + "px", right: "auto" });
   }
   fill() {
@@ -249,10 +253,30 @@ class Panel {                                // over a window, moved by its top
   }
 }
 
+// the section of a panel that saves what is seen of `of`: a window, or the foot for the whole page
+function saves(panel, of, title, open = false) {
+  const { view, module: m } = of, { words } = view;
+  const o = { scale: 2, light: !!m.svg, axis: of.clock.axes.length - 1 }; let said = null;
+  panel.section(title, kit => {
+    const row = kit.buttons(), films = of.clock.axes.map((name, k) => [k, name || "instant"]).filter(([k]) => of.clock.choices(k).length > 1);
+    const save = kind => async () => {
+      if (of.saving) return; of.saving = true; const say = t => { if (said) said.textContent = t; }; say(words.busy);
+      try { await (await view.load("export")).save(of, kind, { ...o, say }); say(""); } catch (e) { console.error(e); say(e.message); } finally { of.saving = false; }
+    };
+    if (m.picture) kit.button("PNG", save("png"), row); if (m.svg) kit.button("SVG", save("svg"), row); if (m.csv) kit.button("CSV", save("csv"), row);
+    if (m.picture && films.length) { kit.button("GIF", save("gif"), row); kit.button("WebM", save("webm"), row); if (!films.some(([k]) => k === o.axis)) o.axis = films.at(-1)[0]; }
+    if (m.picture) kit.select(words.size, [1, 2, 4].map(k => [k, "× " + k]), o.scale, v => { o.scale = +v; });
+    if (m.svg) kit.check(words.light, o.light, v => { o.light = v; });
+    if (m.picture && films.length > 1) kit.select(words.along, films, o.axis, v => { o.axis = +v; });
+    const was = said && said.textContent; said = kit.text(was || "");
+  }, open);
+}
+
 // ── 4. Item, Frame ───────────────────────────────────────────────────────────
 
 const ICONS = Object.fromEntries(Object.entries({
-  move: "M10 2v16M2 10h16M7.5 4.5 10 2l2.5 2.5M7.5 15.5 10 18l2.5-2.5M4.5 7.5 2 10l2.5 2.5M15.5 7.5 18 10l-2.5 2.5",
+  all: "M3 4h14v12H3zM3 8.6h14M9.5 8.6V16",
+  nav: "M10 2v16M2 10h16M7.5 4.5 10 2l2.5 2.5M7.5 15.5 10 18l2.5-2.5M4.5 7.5 2 10l2.5 2.5M15.5 7.5 18 10l-2.5 2.5",
   small: "M17 3l-6 6M11 4v5h5M3 17l6-6M9 16v-5H4",
   large: "M12 3h5v5M17 3l-6 6M8 17H3v-5M3 17l6-6",
   float: "M3 5h10v8H3zM16 8v8H7",
@@ -295,7 +319,7 @@ class Frame {                                // a window: its title, its tools, 
     this.title.onclick = () => { this.panel.toggle(undefined, 8, this.title.offsetTop + this.title.offsetHeight + 6); if (this.panel.open) view.load("export").catch(() => { }); };
     this.title.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); this.title.onclick(); } };
     icon("sviz-small", ICONS.small, words.back, () => this.enlarge(false));
-    this.nav = view.navigation(icon("sviz-nav", ICONS.move, "", () => view.navigate(!view.navigates)), this);
+    this.nav = view.navigation(view.foot ? view.foot.nav : icon("sviz-nav", ICONS.nav, "", () => view.navigate(!view.navigates)), this);
     this.news = element("span", "sviz-news", head); this.tools = element("div", "sviz-tools", head); this.body = element("div", "sviz-body", this.box);
     this.panel = new Panel(this, title || "");
     this.settings = { ...view.pin.profile[view.pin.kinds[kind]] };
@@ -308,27 +332,27 @@ class Frame {                                // a window: its title, its tools, 
   common() {
     const { view, panel } = this, { words } = view, m = this.module;
     panel.section("", kit => { const row = kit.buttons(); kit.icon("large", words.large, () => { this.enlarge(); panel.fill(); }, row, this.box.classList.contains("large")); if (view.desk) view.desk.tools(this, kit, row); }, true, true);
-    if (!m.picture && !m.svg && !m.csv) return;
-    const o = this.saved = { scale: 2, light: !!m.svg, axis: this.clock.axes.length - 1 }; let said = null;
-    panel.section(words.exports, kit => {
-      const row = kit.buttons(), films = this.clock.axes.map((name, k) => [k, name || "instant"]).filter(([k]) => this.clock.choices(k).length > 1);
-      const save = kind => async () => {
-        if (this.saving) return; this.saving = true; const say = t => { if (said) said.textContent = t; }; say(words.busy);
-        try { await (await view.load("export")).save(this, kind, { ...o, say }); say(""); } catch (e) { console.error(e); say(e.message); } finally { this.saving = false; }
-      };
-      if (m.picture) kit.button("PNG", save("png"), row); if (m.svg) kit.button("SVG", save("svg"), row); if (m.csv) kit.button("CSV", save("csv"), row);
-      if (m.picture && films.length) { kit.button("GIF", save("gif"), row); kit.button("WebM", save("webm"), row); if (!films.some(([k]) => k === o.axis)) o.axis = films.at(-1)[0]; }
-      if (m.picture) kit.select(words.size, [1, 2, 4].map(k => [k, "× " + k]), o.scale, v => { o.scale = +v; });
-      if (m.svg) kit.check(words.light, o.light, v => { o.light = v; });
-      if (m.picture && films.length > 1) kit.select(words.along, films, o.axis, v => { o.axis = +v; });
-      const was = said && said.textContent; said = kit.text(was || "");
-    }, false);
+    if (m.picture || m.svg || m.csv) saves(panel, this, words.exports);
   }
   enlarge(on = !this.box.classList.contains("large")) { this.box.classList.toggle("large", on); this.view.redraw(); }
   draw() { if (this.module) try { this.module.draw(this.clock.now); } catch (e) { console.error(e); } }
 }
 
-// ── 5. View ──────────────────────────────────────────────────────────────────
+// ── 5. Foot ──────────────────────────────────────────────────────────────────
+
+class Foot {                                 // it holds what a window holds ( view, clock, name, module, panel ), for all of them together
+  constructor(view, page) {
+    const { words } = view, box = element("div", "sviz-foot", page), shown = f => f.box && f.box.style.display !== "none"; this.bars = element("div", "sviz-bars", box); this.bars.dataset.bars = 0;
+    const icons = element("div", "sviz-common", box), icon = (name, title, click) => { const b = element("button", "sviz-icon sviz-" + name, icons); b.type = "button"; b.innerHTML = ICONS[name]; b.title = title; b.setAttribute("aria-label", title); b.onclick = click; return b; };
+    Object.assign(this, { view, box, icons, name: document.title, clock: view.clock, panel: new Panel(this, words.windows, true) });
+    this.all = icon("all", words.page, () => this.panel.toggle()); this.number = element("span", "", this.all); this.nav = icon("nav", "", () => view.navigate(!view.navigates));
+    this.module = { picture: async o => (await view.load("export")).page(view, o), settled: () => [...view.frames.values()].every(f => !shown(f) || !f.module || !f.module.settled || f.module.settled()) };
+    this.panel.section("", kit => { if (view.desk) view.desk.list(kit); }); saves(this.panel, this, words.whole, true);
+  }
+  count(n) { this.number.textContent = n || ""; this.all.title = this.view.words.page + (n ? ` ( ${n} ${this.view.words.hidden} )` : ""); }
+}
+
+// ── 6. View ──────────────────────────────────────────────────────────────────
 
 class View {
   constructor(pin, load) {
@@ -339,7 +363,7 @@ class View {
     addEventListener("keydown", e => { if (e.key === "Escape") for (const f of this.frames.values()) if (f.box && f.box.classList.contains("large")) f.enlarge(false); });
     if (pin.embedded) return;                // each window has its own instants there, the whole page has the same here
     const page = element("div", "sviz-page", document.body);
-    this.grid = element("div", "sviz-grid", page); bar(this.clock = new Clock(pin.axes), this, page);
+    this.grid = element("div", "sviz-grid", page); this.clock = new Clock(pin.axes); this.foot = new Foot(this, page); bar(this.clock, this, this.foot.bars);
   }
 
   get theme() { return document.documentElement.dataset.svizTheme || "dark"; }
@@ -348,10 +372,10 @@ class View {
   panel(frame, title) { return new Panel(frame, title); }
   element(...args) { return element(...args); }
 
-  // Who has the wheel, the pinch and the fingers: the page, which scrolls, or the windows. One switch for the page, shown in each window that
-  // moves with them; off at the start, unless the view is alone in its page. A window that fills the page has them anyway
+  // Who has the wheel, the pinch and the fingers: the page, which scrolls, or the windows. One switch for the page, at its foot; in each window when
+  // they are in a text; off at the start, unless the view is alone in its page. A window that fills the page has them anyway
   navigation(b, frame) {
-    let rest = 0; this.switches.push(b); this.navigate(this.navigates);
+    let rest = 0; if (!this.switches.includes(b)) { this.switches.push(b); this.navigate(this.navigates); }
     return { on: () => this.navigates || frame.box.classList.contains("large"), pulse: () => { b.classList.add("pulse"); clearTimeout(rest); rest = setTimeout(() => b.classList.remove("pulse"), 700); } };
   }
   navigate(on) {
@@ -438,7 +462,7 @@ class View {
   say(text, live) { for (const f of this.frames.values()) if (f.news && f.news.textContent !== text) { f.news.textContent = text; f.news.classList.toggle("live", !!live); } }
 }
 
-// ── 6. follow ────────────────────────────────────────────────────────────────
+// ── 7. follow ────────────────────────────────────────────────────────────────
 
 const duration = s => s < 100 ? `${Math.round(s)} s` : s < 6000 ? `${Math.round(s / 60)} min` : s < 172800 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 86400)} d`;
 

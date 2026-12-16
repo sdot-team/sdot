@@ -1,9 +1,10 @@
 // sviz, what is saved from a window: an image, a text, or a film along an axis of instants. Loaded when somebody opens the panel of a window.
 //
 //   1. save    which file, and its name
-//   2. film    each instant in turn, once all that is seen is there
-//   3. GIF     256 colours for the whole film, the box that changed at each instant
-//   4. WebM    the images the browser compresses, in the file that holds them: its duration is said, one can go anywhere in it
+//   2. page    the windows as they are in the page, in one picture
+//   3. film    each instant in turn, once all that is seen is there
+//   4. GIF     256 colours for the whole film, the box that changed at each instant
+//   5. WebM    the images the browser compresses, in the file that holds them: its duration is said, one can go anywhere in it
 
 const frames = () => new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(ok))), WORDS = { en: { none: "this browser does not compress films" }, fr: { none: "ce navigateur ne compresse pas de film" } };
 
@@ -22,7 +23,22 @@ export async function made(frame, kind, o) {
   return film(frame, kind === "gif" ? gif : webm, o);
 }
 
-// ── 2. film ──────────────────────────────────────────────────────────────────
+// ── 2. page ──────────────────────────────────────────────────────────────────
+
+export async function page(view, { scale: k = 1, film } = {}) {
+  const all = [...view.frames.values()].filter(f => f.module && f.module.picture && f.box.offsetWidth), large = all.find(f => f.box.classList.contains("large")), room = (large ? large.box : view.grid).getBoundingClientRect();
+  const out = document.createElement("canvas"), to = out.getContext("2d"), style = getComputedStyle(document.documentElement), [bg, strong, line] = ["bg", "strong", "line"].map(n => style.getPropertyValue("--sviz-" + n).trim());
+  out.width = Math.round(room.width * k); out.height = Math.round(room.height * k); to.scale(k, k); to.fillStyle = bg; to.fillRect(0, 0, room.width, room.height);
+  for (const f of large ? [large] : all.sort((a, b) => a.box.style.zIndex - b.box.style.zIndex)) {
+    const r = f.box.getBoundingClientRect(), t = f.title.getBoundingClientRect(), c = await f.module.picture({ scale: k, film }), s = Math.min(1 / k, r.width / c.width, r.height / c.height), [w, h] = [c.width * s, c.height * s];
+    to.save(); to.translate(r.left - room.left, r.top - room.top); to.beginPath(); to.roundRect(.5, .5, r.width - 1, r.height - 1, 8); to.fillStyle = bg; to.fill(); to.save(); to.clip(); to.drawImage(c, (r.width - w) / 2, (r.height - h) / 2, w, h);
+    if (f.box.classList.contains("over") && f.name) { to.font = "600 13px Helvetica, Arial, sans-serif"; to.textBaseline = "middle"; to.fillStyle = strong; to.fillText(f.name.replace(/\\[()]/g, ""), t.left - r.left + 7, t.top - r.top + t.height / 2); }
+    to.restore(); to.strokeStyle = line; to.stroke(); to.restore();
+  }
+  return out;
+}
+
+// ── 3. film ──────────────────────────────────────────────────────────────────
 
 async function film(frame, encode, { axis, say, ...o }) {
   const { clock, view, module: m } = frame, { now, following } = clock, n = clock.choices(axis).length, fps = view.pin.fps || Math.max(3, Math.min(25, n / 6));
@@ -35,7 +51,7 @@ async function film(frame, encode, { axis, say, ...o }) {
   try { return await encode({ n, fps, picture, say, view }); } finally { Object.assign(clock, { now, following, phase: 0 }); clock.changed(); }
 }
 
-// ── 3. GIF ───────────────────────────────────────────────────────────────────
+// ── 4. GIF ───────────────────────────────────────────────────────────────────
 
 class Bytes {
   constructor() { this.a = new Uint8Array(1 << 16); this.n = 0; }
@@ -93,7 +109,7 @@ function lzw(values, out) {                  // codes from 9 to 12 bits, in bloc
   out.push(8); const all = bytes.all; for (let i = 0; i < all.length; i += 255) { const b = all.subarray(i, i + 255); out.push(b.length); out.put(b); } out.push(0);
 }
 
-// ── 4. WebM ──────────────────────────────────────────────────────────────────
+// ── 5. WebM ──────────────────────────────────────────────────────────────────
 
 const join = parts => { const a = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let at = 0; for (const p of parts) { a.set(p, at); at += p.length; } return a; };
 const big = (v, n) => Uint8Array.from({ length: n }, (_, i) => Math.floor(v / 256 ** (n - 1 - i)) % 256);
