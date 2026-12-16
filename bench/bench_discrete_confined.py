@@ -84,6 +84,8 @@ if __name__ == "__main__":
     ap.add_argument( "--phis", default = "1e-2,1e-4" )
     ap.add_argument( "--ratio", type = float, default = 1.0 )
     ap.add_argument( "--stages", type = int, default = 9 )
+    ap.add_argument( "--step", type = float, default = 2 ** 0.5, help = "sigma is divided by this at each stage" )
+    ap.add_argument( "--finish", type = int, default = 16, help = "neighbours kept per point for the exact finish ( 0: none )" )
     a = ap.parse_args()
     out = os.environ.get( "ERRAND_OUT_DIR" ) or sys.exit( "run with errand -o" )
     rows = [ ]
@@ -114,12 +116,17 @@ if __name__ == "__main__":
             for phi in ( float( v ) for v in a.phis.split( "," ) ):
                 w = w_pix
                 for k in range( a.stages ):
-                    s = ( 1 / R ) * 2.0 ** ( -k / 2 )
+                    s = ( 1 / R ) * a.step ** ( -k )
                     M, nl = mesh_confined( y, P, cnt, R, s, a.ratio, phi, n )
                     w2, st, t = run( x, M, w, 1e-3 )
                     ok = str( st[ "status" ] ).startswith( "converged" )
                     near1 = candidates( x, y, w2, 1 ).reshape( -1 )
-                    add( kind = kind, n = n, phi = phi, k = k, s_over_h = s * numpy.sqrt( n ), leaves = nl, status = str( st[ "status" ] ), nb_iter = int( st[ "nb_iter" ] ), t = t,
+                    fin = { }
+                    if a.finish:
+                        t0 = time.time()
+                        _, rounds, edges, _ = exact_from( x, y, candidates( x, y, w2, a.finish ) )
+                        fin = dict( fin_t = time.time() - t0, fin_rounds = rounds, fin_edges = edges )
+                    add( kind = kind, n = n, phi = phi, k = k, **fin, s_over_h = s * numpy.sqrt( n ), leaves = nl, status = str( st[ "status" ] ), nb_iter = int( st[ "nb_iter" ] ), t = t,
                          hit = float( ( near1[ exact ] == numpy.arange( n ) ).mean() ) )
                     if not ok:
                         break
