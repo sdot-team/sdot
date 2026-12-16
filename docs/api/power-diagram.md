@@ -48,11 +48,11 @@ would have removed nothing, so the cells are the SAME, up to rounding errors.
 | `moments` | `( masses, first, second )`: for each cell, `int rho`, `int x rho` ( `[ n, d ]` ) and `int \|x\|^2 rho`. Not differentiable ( see `moment` ). |
 | `sphere_areas` | With a sink ( partial transport ): the measure of the SPHERE inside each cell, where the density is not zero -- a length in 2D, an area in 3D, `[ n ]`; zeros without a sink. What a surface energy counts. Differentiable like `measures`. |
 
-### `.add_to_viz(viz, seeds=True, seed_color='#000000', support_only=None, threshold=0.0, nb_periodicity_rings=1, opacity_periodicity_rings=0.25, fit_periodicity_rings=False, domain=None, domain_color='#000000', opacity_beyond_balls=0.2, ball_resolution=96, virtual_seeds=False, virtual_color='#888888', **kwargs)`
+### `.add_to_viz(viz, seeds=True, seed_color='#000000', support_only=None, threshold=0.0, nb_periodicity_rings=1, opacity_periodicity_rings=0.25, fit_periodicity_rings=False, domain=None, domain_color=('#000000', '#ffffff'), opacity_beyond_balls=0.2, ball_resolution=96, virtual_seeds=False, virtual_color='#888888', **kwargs)`
 
 Draws itself into a `Visualizer`: all the cells, in one call ( see `cells` ), and the
 seeds as points when `seeds` ( `seed_color` ). `kwargs` are those of `Cell.add_to_viz`
-( `opacity`, `faces`, `edges`, ... ). The quick ways to look at it -- `write_html`,
+( `opacity`, `faces`, `edges`, ... ). The quick ways to look at it -- `write_view`,
 `write_pvd`, `show` -- are those of `Displayable`.
 
 `support_only`: the cells only where the distribution has mass ( `support_pieces`, with
@@ -138,18 +138,13 @@ these weights, by the envelope theorem. One sweep, piece by piece ( cell x pixel
 ( `Image( degree = P )` ): the integral against each Bernstein basis function of each pixel, shaped like its `coeffs`.
 Not differentiable.
 
-### `.show(filename=None, title=None, height=500, **kwargs)`
+### `.show(title=None, height=500, **kwargs)`
 
-In a notebook ( Jupyter, VS Code, Colab, ... ): displays the page inline, in an iframe
-`height` pixels high -- the wheel and touch gestures are then left to the notebook, they
-can be switched back on from the menu. Elsewhere, or when `filename` is given: writes the
-HTML page ( `filename`, or a temporary file ) and opens it in the browser. Returns the
-path written ( None when nothing was written ).
+The page of this object, at once: in the notebook, in a frame of `height` pixels, else in the browser. Returns the directory of the view.
 
 ### `.to_viz(viz=None, title=None, **kwargs)`
 
-A `Visualizer` holding this object ( `viz`, when given: it is then completed ). `title`
-names a NEW scene; `kwargs` are those of `add_to_viz`.
+A `Visualizer` with this object in it: `viz`, or a new one called `title`
 
 ### `.unfold(points)`
 
@@ -158,16 +153,19 @@ names a NEW scene; `kwargs` are those of `add_to_viz`.
 
 ### `.write_html(filename, title=None, **kwargs)`
 
-Writes the self-contained HTML page of this object. Returns the path written.
+`write_view`, in the directory `x.view` for `x.html`
 
 ### `.write_pvd(filename, title=None, axes=(0, 1, 2), **kwargs)`
 
-Writes this object for ParaView as a `.pvd` collection ( with its `.vtu` beside it ),
-the entry point one opens. Returns the `.pvd` path.
+Writes this object for ParaView, as a `.pvd` and the `.vtu` it names. Returns the path of the `.pvd`.
+
+### `.write_view(path, title=None, page=None, **kwargs)`
+
+Writes the page of this object, a directory. `page`: the options of `Visualizer.write_view`, as a dict. Returns the directory.
 
 ### `.write_vtk(filename, title=None, axes=(0, 1, 2), **kwargs)`
 
-Writes this object for ParaView, as a `.vtu`. Returns the path written.
+Writes this object for ParaView, as a `.vtu`. Returns its path.
 
 ## `Groups`
 
@@ -270,7 +268,7 @@ A convex polytope, possibly unbounded, possibly batched ( `PowerDiagram.cells` i
 
 ### `.add_to_viz(viz, color=None, opacity=1.0, faces=True, edges=True, points=False, owners=None, nb_colors=None, frames=True, edge_opacity=1.0)`
 
-Draws itself into a `Visualizer` ( see `sdot.viz.Visualizer`, and `cell_viz` for what an
+Draws itself into a `Visualizer` ( see `sdot.Visualizer`, and `cell_viz` for what an
 unbounded cell drops ). Each item takes its color from its RANK IN THE BATCH,
 on a block reserved in advance : the color of a cell of a diagram says WHICH seed.
 `owners`: the rank to take the color from, per item, on a block of `nb_colors` -- the
@@ -299,18 +297,13 @@ The whole space, in dimension `nb_dims`, to cut from.
 A copy of the cell moved by the affine map `x -> M x + V` -- `maps`: `[ d, d + 1 ]` ( `[ M | V ]` ), or one per item
 `[ nb_items, d, d + 1 ]`. `M` orthogonal: the cell stays a cell, its topology and cut identifiers unchanged.
 
-### `.show(filename=None, title=None, height=500, **kwargs)`
+### `.show(title=None, height=500, **kwargs)`
 
-In a notebook ( Jupyter, VS Code, Colab, ... ): displays the page inline, in an iframe
-`height` pixels high -- the wheel and touch gestures are then left to the notebook, they
-can be switched back on from the menu. Elsewhere, or when `filename` is given: writes the
-HTML page ( `filename`, or a temporary file ) and opens it in the browser. Returns the
-path written ( None when nothing was written ).
+The page of this object, at once: in the notebook, in a frame of `height` pixels, else in the browser. Returns the directory of the view.
 
 ### `.to_viz(viz=None, title=None, **kwargs)`
 
-A `Visualizer` holding this object ( `viz`, when given: it is then completed ). `title`
-names a NEW scene; `kwargs` are those of `add_to_viz`.
+A `Visualizer` with this object in it: `viz`, or a new one called `title`
 
 ### `.vertices(item=0)`
 
@@ -319,16 +312,19 @@ of a batch.
 
 ### `.write_html(filename, title=None, **kwargs)`
 
-Writes the self-contained HTML page of this object. Returns the path written.
+`write_view`, in the directory `x.view` for `x.html`
 
 ### `.write_pvd(filename, title=None, axes=(0, 1, 2), **kwargs)`
 
-Writes this object for ParaView as a `.pvd` collection ( with its `.vtu` beside it ),
-the entry point one opens. Returns the `.pvd` path.
+Writes this object for ParaView, as a `.pvd` and the `.vtu` it names. Returns the path of the `.pvd`.
+
+### `.write_view(path, title=None, page=None, **kwargs)`
+
+Writes the page of this object, a directory. `page`: the options of `Visualizer.write_view`, as a dict. Returns the directory.
 
 ### `.write_vtk(filename, title=None, axes=(0, 1, 2), **kwargs)`
 
-Writes this object for ParaView, as a `.vtu`. Returns the path written.
+Writes this object for ParaView, as a `.vtu`. Returns its path.
 
 ## `CellComplex`
 
@@ -442,13 +438,9 @@ The `j`-faces of each of these faces, as a CSR `( offsets, ids )` ( see `CellCom
 
 `incident( dim + 1 )`: the faces that contain each one, one dimension above.
 
-### `.show(filename=None, title=None, height=500, **kwargs)`
+### `.show(title=None, height=500, **kwargs)`
 
-In a notebook ( Jupyter, VS Code, Colab, ... ): displays the page inline, in an iframe
-`height` pixels high -- the wheel and touch gestures are then left to the notebook, they
-can be switched back on from the menu. Elsewhere, or when `filename` is given: writes the
-HTML page ( `filename`, or a temporary file ) and opens it in the browser. Returns the
-path written ( None when nothing was written ).
+The page of this object, at once: in the notebook, in a frame of `height` pixels, else in the browser. Returns the directory of the view.
 
 ### `.simplices(ids=None)`
 
@@ -457,21 +449,23 @@ path written ( None when nothing was written ).
 
 ### `.to_viz(viz=None, title=None, **kwargs)`
 
-A `Visualizer` holding this object ( `viz`, when given: it is then completed ). `title`
-names a NEW scene; `kwargs` are those of `add_to_viz`.
+A `Visualizer` with this object in it: `viz`, or a new one called `title`
 
 ### `.write_html(filename, title=None, **kwargs)`
 
-Writes the self-contained HTML page of this object. Returns the path written.
+`write_view`, in the directory `x.view` for `x.html`
 
 ### `.write_pvd(filename, title=None, axes=(0, 1, 2), **kwargs)`
 
-Writes this object for ParaView as a `.pvd` collection ( with its `.vtu` beside it ),
-the entry point one opens. Returns the `.pvd` path.
+Writes this object for ParaView, as a `.pvd` and the `.vtu` it names. Returns the path of the `.pvd`.
+
+### `.write_view(path, title=None, page=None, **kwargs)`
+
+Writes the page of this object, a directory. `page`: the options of `Visualizer.write_view`, as a dict. Returns the directory.
 
 ### `.write_vtk(filename, title=None, axes=(0, 1, 2), **kwargs)`
 
-Writes this object for ParaView, as a `.vtu`. Returns the path written.
+Writes this object for ParaView, as a `.vtu`. Returns its path.
 
 ## `Face`
 
@@ -508,13 +502,9 @@ The `j`-faces of this one, as `Face`s ( contained for `j < dim`, containing for 
 
 The numbers of the `j`-faces of this one ( contained for `j < dim`, containing for `j > dim` ), an int array.
 
-### `.show(filename=None, title=None, height=500, **kwargs)`
+### `.show(title=None, height=500, **kwargs)`
 
-In a notebook ( Jupyter, VS Code, Colab, ... ): displays the page inline, in an iframe
-`height` pixels high -- the wheel and touch gestures are then left to the notebook, they
-can be switched back on from the menu. Elsewhere, or when `filename` is given: writes the
-HTML page ( `filename`, or a temporary file ) and opens it in the browser. Returns the
-path written ( None when nothing was written ).
+The page of this object, at once: in the notebook, in a frame of `height` pixels, else in the browser. Returns the directory of the view.
 
 ### `.simplices()`
 
@@ -522,21 +512,23 @@ path written ( None when nothing was written ).
 
 ### `.to_viz(viz=None, title=None, **kwargs)`
 
-A `Visualizer` holding this object ( `viz`, when given: it is then completed ). `title`
-names a NEW scene; `kwargs` are those of `add_to_viz`.
+A `Visualizer` with this object in it: `viz`, or a new one called `title`
 
 ### `.write_html(filename, title=None, **kwargs)`
 
-Writes the self-contained HTML page of this object. Returns the path written.
+`write_view`, in the directory `x.view` for `x.html`
 
 ### `.write_pvd(filename, title=None, axes=(0, 1, 2), **kwargs)`
 
-Writes this object for ParaView as a `.pvd` collection ( with its `.vtu` beside it ),
-the entry point one opens. Returns the `.pvd` path.
+Writes this object for ParaView, as a `.pvd` and the `.vtu` it names. Returns the path of the `.pvd`.
+
+### `.write_view(path, title=None, page=None, **kwargs)`
+
+Writes the page of this object, a directory. `page`: the options of `Visualizer.write_view`, as a dict. Returns the directory.
 
 ### `.write_vtk(filename, title=None, axes=(0, 1, 2), **kwargs)`
 
-Writes this object for ParaView, as a `.vtu`. Returns the path written.
+Writes this object for ParaView, as a `.vtu`. Returns its path.
 
 ## `CellGeometry`
 

@@ -1537,7 +1537,7 @@ class PowerDiagram( Aggregate, Displayable ):
 
     def add_to_viz( self, viz, seeds = True, seed_color = "#000000", support_only = None, threshold = 0.0,
                     nb_periodicity_rings = 1, opacity_periodicity_rings = 0.25, fit_periodicity_rings = False, domain = None,
-                    domain_color = "#000000", opacity_beyond_balls = 0.2, ball_resolution = 96, virtual_seeds = False, virtual_color = "#888888",
+                    domain_color = ( "#000000", "#ffffff" ), opacity_beyond_balls = 0.2, ball_resolution = 96, virtual_seeds = False, virtual_color = "#888888",
                     **kwargs ):
         """Draws itself into a `Visualizer`: all the cells, in one call ( see `cells` ), and the
         seeds as points when `seeds` ( `seed_color` ). `kwargs` are those of `Cell.add_to_viz`

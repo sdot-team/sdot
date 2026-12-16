@@ -74,7 +74,7 @@ ones when `None`. Starts from the last solution of this problem unless `settings
 ## `Iterative`
 
 ```python
-Iterative(tol=1e-08, max_iter=100, ot_plan=None, weights0=None, continuation='auto', precision='auto', aggregate=True, keep_weights=False, tuning=None, on_failure='raise', differentiable='auto', duplicates='split')
+Iterative(tol=1e-08, max_iter=100, ot_plan=None, weights0=None, continuation='auto', precision='auto', aggregate=True, keep_weights=False, tuning=None, on_failure='raise', differentiable='auto', duplicates='split', potential_integrals=False)
 ```
 
 The settings of the solver in 2D and more ( a damped Newton method ), for `OtProblem.solve` -- `ot_solve` takes
@@ -96,6 +96,8 @@ the same names as keywords.
 * `on_failure`: `"raise"` an `OtNotConverged`, or `"ignore"` and read `converged`.
 * `differentiable`: attach the derivatives of the outputs -- `"auto"` when an input is traced ( `jax.grad`... ).
 * `tuning`: the settings of the benchmarks -- unstable, not for use.
+* `potential_integrals`: ask the solve for what `plan.potential_integrals()` returns ( a dedicated 2D grid solver on an
+  `Image( degree = 1 )` then computes it from its own cells, without a second diagram ).
 
 ## `Direct`
 
@@ -136,7 +138,7 @@ dirac: the plan sends each cell onto its dirac. `cost` is `W_2^2`, `barycenters`
 | `cost` | the transport cost, `W_2^2` |
 | `groups` | The groups of the plan ( `sdot.Groups`: seeds that share a cell and split it, `Iterative( duplicates = "split" )` ), else `None`. |
 | `history` | one dict per Newton step ( the first is the starting point ): `t` the step length, `residual_l2`, `max_abs_residual`, `min_measure`, `nb_diag`... and `weights` with `Iterative( keep_weights = True )` |
-| `problem` | the problem this is the solution of |
+| `problem` | the problem this is the solution of, as it is now |
 | `sphere_areas` | With a sink ( partial transport ): the measure of the sphere inside each cell, where the target is not zero -- a length in 2D, an area in 3D, `[ n ]` ( `PowerDiagram.sphere_areas` ). What a surface energy counts: differentiable with respect to the positions and the masses of the diracs when they are traced, through the weights ( the implicit function theorem ). |
 | `stats` | how the solve went, a dict: `status`, `nb_iter`, `residual`, `nb_diag` ( the power diagrams computed ), timings... |
 | `target_masses` | The mass each cell must reach ( `[ n ]` ): the masses of the diracs, normalized. |
@@ -148,12 +150,19 @@ Draws the plan into a `Visualizer`: the power diagram at the FITTED weights ( `w
 to see another one ), its seeds, and -- when `transport` -- the segment from each seed to
 the barycenter of its cell ( only with the fitted weights ). `target`: the target density
 adds what it knows of itself ( `Distribution.add_to_viz` ). `kwargs` are those of
-`PowerDiagram.add_to_viz`. For the quick ways to look at it -- `write_html`, `write_pvd`,
+`PowerDiagram.add_to_viz`. For the quick ways to look at it -- `write_view`, `write_pvd`,
 `show` -- see `Displayable`.
 
 ### `.cost_and_position_grad()`
 
 `( cost, grad )`: `W_2^2` and its derivative with respect to the positions of the diracs, `2 m_i ( p_i - b_i )` ( `[ n, d ]` ).
+
+### `.potential_integrals()`
+
+per Bernstein coefficient of the target ( an `Image` ), the integral against its basis function of the Kantorovich
+potential `|x - p_i|^2 - w_i`, at the weights of the plan ( `PowerDiagram.potential_integrals` ): the derivative of the cost
+with respect to the image's values, for an image of fixed mass. From the solve itself when it was asked
+( `Iterative( potential_integrals = True )`, a dedicated 2D grid solver on an `Image( degree = 1 )` ), else one more diagram
 
 ### `.power_diagram(weights=None)`
 
@@ -163,18 +172,13 @@ The `PowerDiagram` of the plan, at its weights ( or at `weights` ): to inspect o
 
 The mass error of each cell, `[ n ]`, at the weights of the plan ( or at `weights` ). Costs one more power diagram.
 
-### `.show(filename=None, title=None, height=500, **kwargs)`
+### `.show(title=None, height=500, **kwargs)`
 
-In a notebook ( Jupyter, VS Code, Colab, ... ): displays the page inline, in an iframe
-`height` pixels high -- the wheel and touch gestures are then left to the notebook, they
-can be switched back on from the menu. Elsewhere, or when `filename` is given: writes the
-HTML page ( `filename`, or a temporary file ) and opens it in the browser. Returns the
-path written ( None when nothing was written ).
+The page of this object, at once: in the notebook, in a frame of `height` pixels, else in the browser. Returns the directory of the view.
 
 ### `.to_viz(viz=None, title=None, **kwargs)`
 
-A `Visualizer` holding this object ( `viz`, when given: it is then completed ). `title`
-names a NEW scene; `kwargs` are those of `add_to_viz`.
+A `Visualizer` with this object in it: `viz`, or a new one called `title`
 
 ### `.transport()`
 
@@ -187,16 +191,19 @@ same C++ and with the same scratch. An empty cell keeps its seed as barycenter.
 
 ### `.write_html(filename, title=None, **kwargs)`
 
-Writes the self-contained HTML page of this object. Returns the path written.
+`write_view`, in the directory `x.view` for `x.html`
 
 ### `.write_pvd(filename, title=None, axes=(0, 1, 2), **kwargs)`
 
-Writes this object for ParaView as a `.pvd` collection ( with its `.vtu` beside it ),
-the entry point one opens. Returns the `.pvd` path.
+Writes this object for ParaView, as a `.pvd` and the `.vtu` it names. Returns the path of the `.pvd`.
+
+### `.write_view(path, title=None, page=None, **kwargs)`
+
+Writes the page of this object, a directory. `page`: the options of `Visualizer.write_view`, as a dict. Returns the directory.
 
 ### `.write_vtk(filename, title=None, axes=(0, 1, 2), **kwargs)`
 
-Writes this object for ParaView, as a `.vtu`. Returns the path written.
+Writes this object for ParaView, as a `.vtu`. Returns its path.
 
 ## `SdotPlan1d`
 
@@ -255,14 +262,16 @@ whose height grows with its weight.
 ## `quantization`
 
 ```python
-quantization(target, positions, masses=None, *, periodicity=None, radial_func=None, target_mass=1.0, tol=0.02, max_iter=200, callback=None, verbose=False, ot_tol=None, seed=None, **settings)
+quantization(target, positions, masses=None, *, start='random', periodicity=None, radial_func=None, target_mass=1.0, tol=0.02, max_iter=200, callback=None, verbose=False, ot_tol=None, seed=None, **settings)
 ```
 
 Positions of diracs that quantize `target` optimally, by Lloyd iterations: each dirac moves to the barycenter of its
 cell until the moves are small. Returns the positions, `[ n, d ]`.
 
-* `positions`: the starting positions `[ n, d ]`, or a number of diracs, then drawn uniformly in the support of
-  `target` ( with `seed` ).
+* `positions`: the starting positions `[ n, d ]`, or a number of diracs, then placed by `start`.
+* `start`: for a number of diracs, `"random"` ( uniformly in the support of `target`, with `seed` ), `"lebesgue"` ( a rough
+  quantization of the uniform density on the support: no close pairs, worth it for large numbers ) or a function
+  `( target, n, seed ) -> [ n, d ]`.
 * `masses`: the mass of each dirac `[ n ]`, equal by default.
 * `periodicity`, `radial_func`: those of the transport ( see `OtProblem` ) -- Lloyd on a torus, a Klein bottle...; the
   positions then stay next to where they started, possibly outside the support.
