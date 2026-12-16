@@ -1,7 +1,3 @@
-<script setup>
-import { withBase } from 'vitepress'
-</script>
-
 # Ground Metrics
 
 SDOT transports with the cost $c( x, y ) = |x - y|^2$. Three independent choices change it, each in its own place:
@@ -27,14 +23,7 @@ Each dirac takes the part of its cell that lies in a ball around it, in full col
 The space is a torus, so the cells are drawn whole around their diracs, and again, fainter, moved by the translations of the
 torus: a ball that crosses a side of the square ( dashed ) comes back on the other one.
 
-<iframe
-  :src="withBase('/guide/ground-metrics-axes.html') + '?wheel=0&touch=0'"
-  title="A partial transport on a torus"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/guide/ground-metrics-axes.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/guide/ground-metrics-axes.view" title="A partial transport on a torus" />
 
 | Page | |
 |---|---|

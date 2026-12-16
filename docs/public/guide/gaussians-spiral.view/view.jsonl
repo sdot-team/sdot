@@ -1,0 +1,7 @@
+{"sviz":1,"id":"98052706fa3b"}
+{"id":1,"window":"scene","title":"a spiral of 200 gaussians","opacity":0.5}
+{"id":2,"item":"faces","of":1,"name":"faces"}
+{"to":2,"set":{"corner":{"file":"data/98052706fa3b.bin","from":0,"bytes":29360,"type":"i4","shape":[230400],"pack":true},"start":{"file":"data/98052706fa3b.bin","from":29360,"bytes":1326,"type":"i4","shape":[57601],"pack":true},"position":{"file":"data/98052706fa3b.bin","from":30686,"bytes":122227,"type":"u2","shape":[61081,2],"lo":[-0.10000000149011612,-0.10000000149011612],"step":[1.8311106072145362e-05,1.8311106072145362e-05],"pack":true},"box":[[-0.10000000149011612,-0.10000000149011612],[1.100000023841858,1.100000023841858]],"color":{"file":"data/98052706fa3b.bin","from":152913,"bytes":473,"type":"u1","shape":[57600,4],"pack":true},"dark":{"file":"data/98052706fa3b.bin","from":153386,"bytes":475,"type":"u1","shape":[57600,4],"pack":true}}}
+{"id":3,"item":"cloud","of":1,"name":"points"}
+{"to":3,"set":{"radius":{"file":"data/98052706fa3b.bin","from":153861,"bytes":29,"type":"u2","shape":[3000],"lo":[0.00279999990016222],"step":[1.0],"pack":true},"position":{"file":"data/98052706fa3b.bin","from":153890,"bytes":12011,"type":"u2","shape":[3000,2],"lo":[0.09712669998407364,0.04315482825040817],"step":[1.381388018844831e-05,1.233996971284306e-05],"pack":true},"box":[[-0.10000000149011612,-0.10000000149011612],[1.100000023841858,1.100000023841858]],"color":{"file":"data/98052706fa3b.bin","from":165901,"bytes":41,"type":"u1","shape":[3000,4],"pack":true}}}
+{"end":true}

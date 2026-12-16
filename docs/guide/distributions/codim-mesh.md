@@ -6,10 +6,6 @@ image: /examples/img/codim-mesh.png
 order: 5
 ---
 
-<script setup>
-import { withBase } from 'vitepress'
-</script>
-
 # Lines and Surfaces
 
 A target can be carried by a mesh $M$ of **lower dimension** than the space: segments in 2D or 3D, triangles in 3D. The
@@ -78,14 +74,7 @@ target = sdot.Mesh( nodes, triangles )
 x = sdot.quantization( target, 6000, seed = 0 )
 ```
 
-<iframe
-  :src="withBase('/guide/codim-mesh-klein.html') + '?wheel=0&touch=0'"
-  title="Lloyd quantization of a Klein bottle"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/guide/codim-mesh-klein.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/guide/codim-mesh-klein.view" title="Lloyd quantization of a Klein bottle" />
 
 The viewer starts from the random draw ( iteration 0 ). The first transport is then shown Newton step by Newton step, as the
 barycenters of the cells for the weights of each step ( fractional iterations between 0 and 1: three steps here, five with the density below ): the Voronoi cells first, since the weights
@@ -105,14 +94,7 @@ target = sdot.Mesh( nodes, triangles, values = 0.1 + 0.9 * h ** 2 )
 x = sdot.quantization( target, 6000, seed = 0 )
 ```
 
-<iframe
-  :src="withBase('/guide/codim-mesh-klein-rho.html') + '?wheel=0&touch=0'"
-  title="Lloyd quantization of a Klein bottle with a varying density"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/guide/codim-mesh-klein-rho.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/guide/codim-mesh-klein-rho.view" title="Lloyd quantization of a Klein bottle with a varying density" />
 
 ## Reproducing the pages
 

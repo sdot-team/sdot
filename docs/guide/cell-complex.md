@@ -6,10 +6,6 @@ image: /examples/img/cell-complex.png
 order: 8
 ---
 
-<script setup>
-import { withBase } from 'vitepress'
-</script>
-
 # The Cell Complex
 
 `PowerDiagram.cells` gives each cell on its own: the facet between two seeds is stored twice, and a vertex is stored once in every cell that meets there. To work on the geometry of the diagram itself — its facets, its graph of neighbors, the edges where three cells meet — `cell_complex()` glues the cells along the faces they share:
@@ -50,14 +46,7 @@ A facet on the boundary of the domain has a single seed. Its second side is nega
 
 Below, starting from the cell at the center (black), its neighbors are the other sides of its facets (grey). Its longest edge (red) is a child of three facets, its `parents` (solid). Those facets are shared by the three cells around the edge, whose seeds are drawn in red.
 
-<iframe
-  :src="withBase('/guide/cell-complex-walk-3d.html') + '?wheel=0&touch=0'"
-  title="Walking the cell complex"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/guide/cell-complex-walk-3d.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/guide/cell-complex-walk-3d.view" title="Walking the cell complex" />
 
 ## All the faces at once
 
@@ -73,16 +62,9 @@ inner = sides[ :, 1 ] >= 0                       # the facets between two seeds
 trans = cx.facets.measures[ inner ] / np.linalg.norm( cx.facets.seed_vectors[ inner ], axis = 1 )
 ```
 
-<iframe
-  :src="withBase('/guide/cell-complex-laguerre-graph.html') + '?wheel=0&touch=0'"
-  title="The Laguerre graph of a power diagram"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/guide/cell-complex-laguerre-graph.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/guide/cell-complex-laguerre-graph.view" title="The Laguerre graph of a power diagram" />
 
-The facets on the domain are drawn in red, with `cx.facets.add_to_viz( viz, ids = ..., color = ... )`. Each `Face` and each `Faces` can draw itself (`add_to_viz`, `show`, `write_html`); `faces = False` draws only the edges.
+The facets on the domain are drawn in red, with `cx.facets.add_to_viz( viz, ids = ..., color = ... )`. Each `Face` and each `Faces` can draw itself (`add_to_viz`, `show`, `write_view`); `faces = False` draws only the edges.
 
 ## Simplices, point location and distances
 
@@ -100,14 +82,7 @@ dist, facets = cx.boundary_distances( X )        # its distance to the boundary 
 
 Below, the cells are cut into triangles (grey) and points are coloured by their distance to the boundary of their cell. For some of them, a red segment goes to the nearest facet.
 
-<iframe
-  :src="withBase('/guide/cell-complex-simplices.html') + '?wheel=0&touch=0'"
-  title="Simplices and distances"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/guide/cell-complex-simplices.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/guide/cell-complex-simplices.view" title="Simplices and distances" />
 
 ## With a periodicity
 
@@ -117,14 +92,7 @@ The geometry of each face (`points`, `centroid`, `normal`) is read from one of i
 
 The complex of a torus has Euler characteristic $V - E + F = 0$, and a cone has $1$. Below, each facet across the period is drawn in red once, on the copy of one of its cells. The black segments link each seed to the image of its neighbor across each facet.
 
-<iframe
-  :src="withBase('/guide/cell-complex-torus.html') + '?wheel=0&touch=0'"
-  title="The cell complex of a torus"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/guide/cell-complex-torus.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/guide/cell-complex-torus.view" title="The cell complex of a torus" />
 
 ## Differentiable numbers
 

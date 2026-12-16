@@ -6,10 +6,6 @@ image: /examples/img/tomography-tents.png
 order: 6
 ---
 
-<script setup>
-import { withBase } from 'vitepress'
-</script>
-
 # Projected Sources
 
 A cloud of points $x_i$ of $\mathbb{R}^d$, seen along a **batch of directions**: for each unit vector $n_a$, the 1D measure
@@ -207,14 +203,7 @@ The page shows the iterations recorded by the callback ( one in twenty ), from t
 Each tent is drawn as a disk of its half-width, which shrinks from level to level, then as the outline of its ellipse in the last
 stage.
 
-<iframe
-  :src="withBase('/examples/tomography-tents.html') + '?wheel=0&touch=0'"
-  title="Tents, coarse to fine"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 70vh; min-height: 420px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/examples/tomography-tents.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/examples/tomography-tents.view" title="Tents, coarse to fine" height="70vh" min-height="420px" />
 
 The whole takes a little over a minute on a laptop once the kernels are compiled. The card and 3D from 2D projections are on the
 [roadmap](../roadmap). The complete script is

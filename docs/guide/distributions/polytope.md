@@ -6,10 +6,6 @@ image: /examples/img/polytope.png
 order: 1
 ---
 
-<script setup>
-import { withBase } from 'vitepress'
-</script>
-
 # Convex Polytopes
 
 The simplest target: the **Lebesgue measure** on a convex polytope, a constant density inside and zero outside. Three ways to
@@ -30,7 +26,7 @@ diagram. Nothing lies outside it, so no cell is unbounded.
 points inside the hull are ignored, and a flat hull ( all the points in a hyperplane ) raises a `ValueError`.
 
 300 diracs gathered in the middle of a heptagon, and their cells: first with zero weights ( the Voronoi diagram cut by the
-polygon ), then with the weights of the transport, where each cell holds $1 / 300$ of the area ( the slider at the top
+polygon ), then with the weights of the transport, where each cell holds $1 / 300$ of the area ( the slider below
 switches between them ):
 
 ```python
@@ -38,14 +34,7 @@ target = sdot.ConvexHull( vertices )                    # 7 vertices on an ellip
 p = sdot.plan( sdot.SumOfDiracs( x ), target )
 ```
 
-<iframe
-  :src="withBase('/guide/polytope-plan.html') + '?wheel=0&touch=0'"
-  title="The cells of 300 diracs in a heptagon: Voronoi, then transport"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/guide/polytope-plan.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/guide/polytope-plan.view" title="The cells of 300 diracs in a heptagon: Voronoi, then transport" />
 
 ## Polytope
 
@@ -64,19 +53,12 @@ offsets = np.r_[ np.full( 9, 0.5 ), 0.2 ]
 x = sdot.quantization( sdot.Polytope( directions, offsets ), 2000, seed = 0 )
 ```
 
-<iframe
-  :src="withBase('/guide/polytope-halfspaces.html') + '?wheel=0&touch=0'"
-  title="Lloyd quantization of a polytope given by its half-spaces"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/guide/polytope-halfspaces.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/guide/polytope-halfspaces.view" title="Lloyd quantization of a polytope given by its half-spaces" />
 
 ## In 3D
 
 Nothing changes but the dimension. An icosahedron from its 12 vertices, and 4000 diracs colored by their depth in the view
-( warm in front; `c` switches it ):
+( warm in front; the panel switches it ):
 
 ```python
 phi = ( 1 + 5 ** 0.5 ) / 2
@@ -86,14 +68,7 @@ vertices = np.array( [ p[ k: ] + p[ :k ] for p in v for k in range( 3 ) ], dtype
 x = sdot.quantization( sdot.ConvexHull( vertices ), 4000, seed = 0 )
 ```
 
-<iframe
-  :src="withBase('/guide/polytope-icosahedron.html') + '?wheel=0&touch=0'"
-  title="Lloyd quantization of an icosahedron"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/guide/polytope-icosahedron.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/guide/polytope-icosahedron.view" title="Lloyd quantization of an icosahedron" />
 
 The cells of a transport from 60 random diracs to the unit cube cut by two oblique planes:
 
@@ -104,14 +79,7 @@ offsets = np.r_[ np.ones( 3 ), np.zeros( 3 ), 2.4, -0.25 ]
 p = sdot.plan( sdot.SumOfDiracs( x ), sdot.Polytope( directions, offsets ) )
 ```
 
-<iframe
-  :src="withBase('/guide/polytope-cells3d.html') + '?wheel=0&touch=0'"
-  title="The cells of a transport to a cut cube"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/guide/polytope-cells3d.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/guide/polytope-cells3d.view" title="The cells of a transport to a cut cube" />
 
 ## Box
 

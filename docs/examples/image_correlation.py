@@ -18,6 +18,7 @@ import numpy as np
 import sdot
 
 OUT = Path( __file__ ).resolve().parents[ 1 ] / "public" / "examples"
+PAGE = dict( compact = True, modules_from = [ "../../sviz/" ] )       # what the figures have in common: their JavaScript, `make figures-js`
 N = 128                                     # pixels along each side of the images ( the unit square )
 H = 1 / N                                   # the size of a pixel
 CENTER = np.array( [ 0.5, 0.5 ] )
@@ -407,18 +408,27 @@ def table():
 PAGE_PHOTONS = 100       # the noise of the pages
 
 
-def write_page( kind ):
-    """the second image ( noisy ) under the mesh and its diracs, at each iteration of Newton, coarse to fine; the first image and
-    the true position of the mesh in layers of their own"""
+def page_images():
+    """the two images of the pages, with their noise"""
     rng = np.random.default_rng( 1000 )
-    f0, g0 = images()
-    f, g = noisy( f0, PAGE_PHOTONS, rng ), noisy( g0, PAGE_PHOTONS, rng )
+    return [ noisy( image, PAGE_PHOTONS, rng ) for image in images() ]
+
+
+def write_page( kind ):
+    """Newton, coarse to fine, on the images of the pages, and its page"""
+    f, g = page_images()
     X, m = diracs_of( kind, f )
     history = [ ]
     mesh, U = coarse_to_fine( newton, X, m, g, on_step = lambda mesh, U: history.append( ( mesh, U.copy() ) ) )
     print( f"{ kind }: { len( history ) } iterations, error { error_px( mesh, U ) :.3f} px" )
+    draw_page( kind, f, g, X, history )
+    return f, g, X, m, mesh, U
 
-    viz = sdot.Visualizer( title = f"Image correlation ( { kind } )", frame_axis = "iteration", background = "#000000" )
+
+def draw_page( kind, f, g, X, history ):
+    """the second image ( noisy ) under the mesh and its diracs, at each iteration ( `history`: mesh and displacements ); the first
+    image and the true position of the mesh in layers of their own"""
+    viz = sdot.Visualizer( title = f"Image correlation ( { kind } )", frame_axis = "iteration" )
     viz.add_layer( "first image", visible = False )
     viz.add_layer( "true mesh", visible = False )
     viz.add_image( f, [ 0, 0 ], [ 1, 1 ], layer = "first image" )
@@ -433,8 +443,7 @@ def write_page( kind ):
         viz.add_edges( mesh.nodes + displacement( mesh.nodes ), edges_of( mesh ), color = "#2ca02c", layer = "true mesh" )
         errors.append( error_px( mesh, U ) )
     viz.add_curve( "nodal error ( px )", errors, log_y = True )
-    viz.write_html( OUT / f"image-correlation-{ kind }.html" )
-    return f, g, X, m, mesh, U
+    viz.write_view( OUT / f"image-correlation-{ kind }.view", **PAGE )
 
 
 def write_png( g, X, mesh, U ):
@@ -577,7 +586,7 @@ def write_speckle_page( photons = 1000, nb_frames = 30 ):
     kept = np.unique( np.geomspace( 1, len( history ), nb_frames ).astype( int ) - 1 )
     frames = [ ( history[ 0 ][ 0 ], 0 * history[ 0 ][ 1 ] ) ] + [ history[ k ] for k in kept ]
     shown = np.arange( len( X ) ) % 4 == 0
-    viz = sdot.Visualizer( title = "Image correlation ( speckle )", frame_axis = "iteration", background = "#000000" )
+    viz = sdot.Visualizer( title = "Image correlation ( speckle )", frame_axis = "iteration" )
     viz.add_layer( "first image", visible = False )
     viz.add_layer( "true mesh", visible = False )
     viz.add_image( f, [ 0, 0 ], [ 1, 1 ], layer = "first image" )
@@ -597,7 +606,7 @@ def write_speckle_page( photons = 1000, nb_frames = 30 ):
         viz.add_edges( mesh.nodes + speckle_displacement( mesh.nodes ), edges_of( mesh ), color = "#2ca02c", layer = "true mesh" )
         errors.append( speckle_error( mesh, U ) )
     viz.add_curve( "nodal error ( px )", errors, log_y = True )
-    viz.write_html( OUT / "image-correlation-speckle.html" )
+    viz.write_view( OUT / "image-correlation-speckle.view", **PAGE )
 
 
 if __name__ == "__main__":

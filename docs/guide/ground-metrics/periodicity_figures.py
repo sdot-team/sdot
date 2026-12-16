@@ -1,5 +1,5 @@
 """The figures of `periodicity.md`: pictures ( `docs/public/guide/img/periodicity-*.png` ) and interactive pages of the HTML
-viewer ( `sdot.Visualizer`, `docs/public/guide/periodicity-*.html` ).
+viewer ( `sdot.Visualizer`, `docs/public/guide/periodicity-*.view` ).
 
     python docs/guide/ground-metrics/periodicity_figures.py [ gluings walls unfolded crossing torus klein moebius cone p4 hexagonal domain cylinder ]
 
@@ -14,7 +14,7 @@ import numpy as np
 import sdot
 
 OUT = Path( __file__ ).resolve().parents[ 2 ] / "public" / "guide"
-BACKGROUND = "#ffffff"                                    # the outlines of the domain and the diracs are dark
+PAGE = dict( compact = True, modules_from = [ "../../sviz/" ] )       # what the figures have in common: their JavaScript, `make figures-js`
 
 UNIT = sdot.Box( nb_dims = 2 )
 FLIP = np.diag( [ 1.0, -1.0 ] )
@@ -96,7 +96,7 @@ def walls():
     n = 24
     pos = rng.uniform( 0, 1, size = ( n, 2 ) )
     mass = rng.uniform( 0.3, 2.0, size = n )
-    viz = sdot.Visualizer( title = "Walls, then a torus", frame_axis = "periodic", playable = False, background = BACKGROUND )
+    viz = sdot.Visualizer( title = "Walls, then a torus", frame_axis = "periodic", playable = False )
 
     # with walls there is no group: its cells are moved by hand by the torus's ( `Cell.moved` ), to show that they do not glue
     rings = sdot.PowerDiagram( pos, distribution = UNIT, periodicity = True ).periodicity_rings( 1 )
@@ -108,7 +108,7 @@ def walls():
     viz.new_frame( 1 )
     p = sdot.plan( sdot.SumOfDiracs( pos, mass ), UNIT, periodicity = True )
     p.power_diagram().add_to_viz( viz )
-    viz.write_html( OUT / "periodicity-walls.html" )
+    viz.write_view( OUT / "periodicity-walls.view", **PAGE )
 
 
 def unfolded():
@@ -120,11 +120,11 @@ def unfolded():
     mass = rng.uniform( 0.3, 2.0, size = n )
     mass[ 5 ] = 6.0                                                    # a big cell, across a side
     pd = sdot.plan( sdot.SumOfDiracs( pos, mass ), UNIT, periodicity = True ).power_diagram()
-    viz = sdot.Visualizer( title = "Periodic cells, as computed", frame_axis = "ring", playable = False, background = BACKGROUND )
+    viz = sdot.Visualizer( title = "Periodic cells, as computed", frame_axis = "ring", playable = False )
     pd.add_to_viz( viz, nb_periodicity_rings = 0 )
     viz.new_frame( 1 )
     pd.add_to_viz( viz )
-    viz.write_html( OUT / "periodicity-unfolded.html" )
+    viz.write_view( OUT / "periodicity-unfolded.view", **PAGE )
 
 
 def lloyd_page( name, title, target, periodicity, x, nb_iter, nb_frames = 20 ):
@@ -132,7 +132,7 @@ def lloyd_page( name, title, target, periodicity, x, nb_iter, nb_frames = 20 ):
     crossed ), recorded on `nb_frames` frames, each with the first ring of the group"""
     pb = sdot.OtProblem( sdot.SumOfDiracs( x ), target, periodicity = periodicity )
     kept = set( np.unique( np.geomspace( 1, nb_iter, nb_frames ).astype( int ) - 1 ).tolist() )
-    viz = sdot.Visualizer( title = title, frame_axis = "iteration", background = BACKGROUND )
+    viz = sdot.Visualizer( title = title, frame_axis = "iteration" )
     first = True
     for it in range( nb_iter ):
         pb.source = sdot.SumOfDiracs( x )
@@ -143,7 +143,7 @@ def lloyd_page( name, title, target, periodicity, x, nb_iter, nb_frames = 20 ):
             first = False
             p.power_diagram().add_to_viz( viz )
         x = np.asarray( p.barycenters ).reshape( x.shape )
-    viz.write_html( OUT / f"periodicity-{ name }.html" )
+    viz.write_view( OUT / f"periodicity-{ name }.view", **PAGE )
 
 
 def crossing( n = 12, nb_frames = 16 ):
@@ -152,7 +152,7 @@ def crossing( n = 12, nb_frames = 16 ):
     rng = np.random.default_rng( 4 )
     pos = rng.uniform( 0.05, 0.75, size = ( n, 2 ) )
     xs = np.linspace( 0.7, 1.45, nb_frames )
-    viz = sdot.Visualizer( title = "A dirac crossing a side of a torus", frame_axis = "x", background = BACKGROUND,
+    viz = sdot.Visualizer( title = "A dirac crossing a side of a torus", frame_axis = "x",
                            frame_value = float( xs[ 0 ] ) )
     for k, x in enumerate( xs ):
         if k:
@@ -161,7 +161,7 @@ def crossing( n = 12, nb_frames = 16 ):
         p = sdot.plan( sdot.SumOfDiracs( pos ), UNIT, periodicity = True )
         p.power_diagram().add_to_viz( viz )
         viz.add_points( pos[ :1 ], radius = 0.015, color = "#000000" )         # the moving dirac, bigger
-    viz.write_html( OUT / "periodicity-crossing.html" )
+    viz.write_view( OUT / "periodicity-crossing.view", **PAGE )
 
 
 def torus():

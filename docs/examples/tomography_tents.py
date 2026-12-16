@@ -1,6 +1,6 @@
 """The outputs of the tomography example of `guide/distributions/projected.md`: a cylinder of material pierced by packed bubbles,
 reconstructed from its projections with tents, coarse to fine, every iteration of the L-BFGS recorded
-( `docs/public/examples/tomography-tents.html` and the card of the gallery `docs/public/examples/img/tomography-tents.png` ).
+( `docs/public/examples/tomography-tents.view` and the card of the gallery `docs/public/examples/img/tomography-tents.png` ).
 
 The `# region` blocks are what the page shows; the rest ( the reference object, the page ) is not the point of the example.
 
@@ -19,6 +19,7 @@ from sdot.device_optim import lbfgs
 jax.config.update( "jax_enable_x64", True )        # the transport sums masses of very different sizes
 
 OUT = Path( __file__ ).resolve().parents[ 1 ] / "public" / "examples"
+PAGE = dict( compact = True, modules_from = [ "../../sviz/" ] )       # what the figures have in common: their JavaScript, `make figures-js`
 R = 0.5                                             # the cylinder: its section is the disk of radius R
 GAP = 2 * R / 120                                   # between two balls: 1/120 of the diameter of the cylinder
 
@@ -221,7 +222,7 @@ if __name__ == "__main__":
     print( f"matrices: median semi-axes { np.median( np.linalg.eigvalsh( np.asarray( M ) ) / dw, axis = 0 ) } bins: loss { float( loss_M( x, M ) ):.3e}, { max( f[ 1 ] for f in frames if f[ 0 ] == 2 ) } iterations" )
     print( f"{ len( frames ) } frames, { time.perf_counter() - t0:.1f} s" )
 
-    viz = sdot.Visualizer( title = "Tents, coarse to fine", frame_axis = "iteration", fps = 8.0, flat_points = True )
+    viz = sdot.Visualizer( title = "Tents, coarse to fine", frame_axis = "iteration", fps = 8.0 )
     done, total = {}, 0                                 # the abscissa: the iterations since the start, all levels together
     for i, ( level, k, p, width ) in enumerate( frames ):
         total += k - done.get( level, 0 )
@@ -229,7 +230,7 @@ if __name__ == "__main__":
         if i:
             viz.new_frame( total )
         draw_tents( viz, p, width )
-    viz.write_html( OUT / "tomography-tents.html" )
+    viz.write_view( OUT / "tomography-tents.view", **PAGE )
 
     import matplotlib
     matplotlib.use( "Agg" )

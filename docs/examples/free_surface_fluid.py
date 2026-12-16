@@ -1,5 +1,5 @@
 """The outputs of `free-surface-fluid.md`: a fluid with a free surface, Gallouët-Mérigot scheme with partial transport. One
-animated page per case ( `docs/public/examples/free-surface-*.html` ) and the card of the gallery
+animated page per case ( `docs/public/examples/free-surface-*.view` ) and the card of the gallery
 ( `docs/public/examples/img/free-surface-fluid.png` ).
 
     python docs/examples/free_surface_fluid.py [ dam_break dam_break_3d ]
@@ -12,6 +12,7 @@ import numpy as np
 import sdot
 
 OUT = Path( __file__ ).resolve().parents[ 1 ] / "public" / "examples"
+PAGE = dict( compact = True, modules_from = [ "../../sviz/" ] )       # what the figures have in common: their JavaScript, `make figures-js`
 
 
 class Fluid:
@@ -171,7 +172,7 @@ class Fluid:
                 viz.new_frame( round( t, 3 ) )
             self.plan( p, weights0 = w ).add_to_viz( viz, seeds = False, opacity_beyond_balls = 0, ball_resolution = ball_resolution,
                                                      support_only = False, domain = True, domain_color = "#888888" )
-        viz.write_html( OUT / f"free-surface-{ name }.html" )
+        viz.write_view( OUT / f"free-surface-{ name }.view", **PAGE )
 
 
 def hexagonal( a, inside ):

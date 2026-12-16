@@ -1,0 +1,7 @@
+{"sviz":1,"id":"09843156efb1"}
+{"id":1,"window":"scene","title":"Mesh.from_contours: a gear","opacity":0.5}
+{"id":2,"item":"faces","of":1,"name":"faces"}
+{"to":2,"set":{"corner":{"file":"data/09843156efb1.bin","from":0,"bytes":21774,"type":"i4","shape":[15006],"pack":true},"start":{"file":"data/09843156efb1.bin","from":21774,"bytes":512,"type":"i4","shape":[5003],"pack":true},"position":{"file":"data/09843156efb1.bin","from":22286,"bytes":31571,"type":"u2","shape":[7928,2],"lo":[-0.08608213067054749,-0.08129961043596268],"step":[1.7910740539014556e-05,1.7837762844465394e-05],"pack":true},"box":[[-0.08608213067054749,-0.08129961043596268],[1.0876803398132324,1.0876803398132324]],"color":{"file":"data/09843156efb1.bin","from":53857,"bytes":46,"type":"u1","shape":[5002,4],"pack":true},"dark":{"file":"data/09843156efb1.bin","from":53903,"bytes":45,"type":"u1","shape":[5002,4],"pack":true}}}
+{"id":3,"item":"cloud","of":1,"name":"points"}
+{"to":3,"set":{"radius":{"file":"data/09843156efb1.bin","from":53948,"bytes":27,"type":"u2","shape":[2000],"lo":[0.006000000052154064],"step":[1.0],"pack":true},"position":{"file":"data/09843156efb1.bin","from":53975,"bytes":8011,"type":"u2","shape":[2000,2],"lo":[0.08877386897802353,0.09496907889842987],"step":[1.2592641873148234e-05,1.2483400608668355e-05],"pack":true},"box":[[-0.08608213067054749,-0.08129961043596268],[1.0876803398132324,1.0876803398132324]],"color":{"file":"data/09843156efb1.bin","from":61986,"bytes":37,"type":"u1","shape":[2000,4],"pack":true}}}
+{"end":true}

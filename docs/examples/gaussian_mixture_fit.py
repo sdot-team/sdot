@@ -1,6 +1,6 @@
 """The outputs of `gaussian-mixture-fit.md`: a `SumOfGaussians` fitted to a point cloud by minimizing W2 with L-BFGS, with
 JAX and with PyTorch, one animated page per framework, the gaussians at each iteration
-( `docs/public/examples/gaussian-mixture-fit-*.html` ), and the picture of the gallery, the last iteration on a transparent
+( `docs/public/examples/gaussian-mixture-fit-*.view` ), and the picture of the gallery, the last iteration on a transparent
 background ( `docs/public/examples/img/gaussian-mixture-fit.png` ).
 
     python docs/examples/gaussian_mixture_fit.py [ jax torch ]
@@ -13,6 +13,7 @@ import numpy as np
 import sdot
 
 OUT = Path( __file__ ).resolve().parents[ 1 ] / "public" / "examples"
+PAGE = dict( compact = True, modules_from = [ "../../sviz/" ] )       # what the figures have in common: their JavaScript, `make figures-js`
 MAX_ITER = 200      # L-BFGS runs until it converges; `settled` then cuts the frames that no longer move on screen
 NB_POINTS = 1000
 VISUAL_TOL = 2e-3   # what "no longer moves on screen" means, relative to the size of the point cloud
@@ -147,7 +148,7 @@ def write_page( name, points, history ):
             viz.add_points( c[ None ], radius = 0.04, color = color, opacity = opacity )
             viz.add_edges( c + s * circle, closed = True, color = color, opacity = opacity )
             viz.add_edges( c + 2 * s * circle, closed = True, color = color, opacity = opacity, dashed = True, nb_dashes = 1 )
-    viz.write_html( OUT / f"gaussian-mixture-fit-{ name }.html" )
+    viz.write_view( OUT / f"gaussian-mixture-fit-{ name }.view", **PAGE )
 
 
 def write_png( points, history ):

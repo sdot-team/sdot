@@ -5,10 +5,6 @@ tags: [learning, ot-plan, 2d, wasserstein]
 order: 3
 ---
 
-<script setup>
-import { withBase } from 'vitepress'
-</script>
-
 # Linearized OT
 
 We have many point clouds, each drawn from a member of a family of shapes. The aims are to **find the family back** from the clouds alone, and then to **say which member a new cloud comes from**, in the Wasserstein sense.
@@ -39,16 +35,9 @@ def transport_map( y ):
 
 The `argmin` over all the diracs is the power cell of each reading point. For many diracs, the [cell complex](/guide/cell-complex) finds it with a tree: `cells, _ = sdot.PowerDiagram( y, w, boundaries = ... ).cell_complex().locate( x )`.
 
-The family of the example is a **ring**, centered in the square. Its inner and outer boundaries each go from a circle ($s = 0$) to a square ($s = 1$), by interpolating the polar radius: two parameters, $s_\text{in}$ and $s_\text{out}$ in $[ 0, 1 ]$. Below are the power cells of four draws (of 1000 diracs), at the four corners of the family. Use the slider at the top of the viewer to go from one draw to the next.
+The family of the example is a **ring**, centered in the square. Its inner and outer boundaries each go from a circle ($s = 0$) to a square ($s = 1$), by interpolating the polar radius: two parameters, $s_\text{in}$ and $s_\text{out}$ in $[ 0, 1 ]$. Below are the power cells of four draws (of 1000 diracs), at the four corners of the family. Use the slider under the figure to go from one draw to the next.
 
-<iframe
-  :src="withBase('/examples/lot-cells.html') + '?wheel=0&touch=0'"
-  title="The power cells of four draws"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/examples/lot-cells.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/examples/lot-cells.view" title="The power cells of four draws" />
 
 The star in the middle is where the map **tears**. The square has no hole and the ring has one, so no continuous map goes from one to the other. The center of the square is split between all the diracs of the inner boundary. This tear decides most of what follows.
 
@@ -71,14 +60,7 @@ The first mode is the outer boundary, $s_\text{out}$: it moves the most mass, th
 
 A point of the learned space is a measure: $\big( \bar T + \sum_k c_k v_k \big)_\# \rho$, the image of the reading points by the reconstructed map. Below, the first two coordinates, the others at 0. Far from the training draws, the reconstruction extrapolates and folds onto itself: it is no longer a transport map. The sliders therefore span the range of the training draws, shrunk towards the mean until the reconstruction folds nowhere. The dashed lines are the circles and squares the family moves between. $c_1$ turns the outside from a circle into a square, while $c_2$ mostly pushes the hole aside.
 
-<iframe
-  :src="withBase('/examples/lot-modes.html') + '?wheel=0&touch=0'"
-  title="The learned modes"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/examples/lot-modes.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/examples/lot-modes.view" title="The learned modes" />
 
 ## Identifying a new draw
 
@@ -86,14 +68,7 @@ A new cloud is identified by its map. Its 4 coordinates $c = V^T ( T - \bar T )$
 
 On 10 new draws, the mean error is **0.039** on $s_\text{in}$ and **0.007** on $s_\text{out}$, and the distance to the learned space ranges from 0.0079 to 0.0104. Each frame shows the diracs of a draw (grey), its reconstruction (red), and its true boundaries:
 
-<iframe
-  :src="withBase('/examples/lot-identify.html') + '?wheel=0&touch=0'"
-  title="Identifying new draws"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/examples/lot-identify.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/examples/lot-identify.view" title="Identifying new draws" />
 
 <!-- ### How many diracs?
 
@@ -111,14 +86,7 @@ At $n = 1000$, $s_\text{in}$ is not found at all: 0.25 is the error of a guess a
 
 A ring whose outer square is **turned by 45°** is not a member of the family. Its distance to the learned space, 0.057, is more than five times that of the test draws (at most 0.0104), while its unturned twin is at 0.0097. Reading its coordinates as parameters would give $( 0.68, -0.03 )$, a meaningless answer that the distance flags. Use the slider to compare the twin and the turned square:
 
-<iframe
-  :src="withBase('/examples/lot-outlier.html') + '?wheel=0&touch=0'"
-  title="A ring outside of the family"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/examples/lot-outlier.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/examples/lot-outlier.view" title="A ring outside of the family" />
 
 ## The script
 

@@ -1,5 +1,5 @@
 """The outputs of `finite-volumes.md`: the heat equation on a torus, by finite volumes on the cells of a power diagram -- the
-animated page ( `docs/public/examples/finite-volumes-heat.html` ), the card of the gallery
+animated page ( `docs/public/examples/finite-volumes-heat.view` ), the card of the gallery
 ( `docs/public/examples/img/finite-volumes.png` ), and the decay of a Fourier mode against the exact one ( printed ).
 
     python docs/examples/finite_volumes.py [ heat mode png ]
@@ -13,6 +13,7 @@ import scipy.sparse.linalg as spl
 import sdot
 
 OUT = Path( __file__ ).resolve().parents[ 1 ] / "public" / "examples"
+PAGE = dict( compact = True, modules_from = [ "../../sviz/" ] )       # what the figures have in common: their JavaScript, `make figures-js`
 LEVELS = 64
 
 
@@ -76,7 +77,7 @@ def heat( n = 1500 ):
             starts = np.cumsum( [ 0 ] + [ len( polys[ i ] ) for i in ids ] )
             viz.add_faces( pts, [ list( range( starts[ j ], starts[ j + 1 ] ) ) for j in range( len( ids ) ) ], color = _color( l ) )
         viz.add_edges( np.array( [ [ 0, 0 ], [ 1, 0 ], [ 1, 1 ], [ 0, 1 ] ], float ), color = "#ffffff", closed = True, dashed = True )
-    viz.write_html( OUT / "finite-volumes-heat.html" )
+    viz.write_view( OUT / "finite-volumes-heat.view", **PAGE )
 
 
 def mode( sizes = ( 250, 1000, 4000 ), k = 1, t = 0.01 ):
@@ -111,7 +112,7 @@ def write_png( n = 1500 ):
     cmap = matplotlib.colormaps[ "inferno" ]
     fig = plt.figure( figsize = ( 8, 6 ) )
     ax = fig.add_axes( [ 0, 0, 1, 1 ] )
-    polys = [ c.points + [ ox, oy ] for ox in ( -1, 0, 1 ) for oy in ( -1, 0, 1 ) for c in cx.cells ]
+    polys = [ np.asarray( c.points ) + [ ox, oy ] for ox in ( -1, 0, 1 ) for oy in ( -1, 0, 1 ) for c in cx.cells ]
     cols = np.tile( cmap( 0.08 + 0.9 * np.clip( ( u + 0.8 ) / 1.8, 0, 1 ) ), ( 9, 1 ) )
     ax.add_collection( PolyCollection( polys, facecolors = cols, edgecolors = "#00000033", linewidths = 0.3 ) )
     ax.set_xlim( 0, 1 )

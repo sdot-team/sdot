@@ -1,5 +1,5 @@
 """The outputs of `lloyd-quantization.md`: one animated page per density, the diracs at each Lloyd
-iteration ( `docs/public/examples/lloyd-*.html` ).
+iteration ( `docs/public/examples/lloyd-*.view` ).
 
     python docs/examples/lloyd_quantization.py [ pentagon gaussians-2d gaussians-3d potato ]
 """
@@ -10,6 +10,7 @@ import numpy as np
 import sdot
 
 OUT = Path( __file__ ).resolve().parents[ 1 ] / "public" / "examples"
+PAGE = dict( compact = True, modules_from = [ "../../sviz/" ] )       # what the figures have in common: their JavaScript, `make figures-js`
 NB_FRAMES = 40
 
 
@@ -28,7 +29,7 @@ def quantize( name, target, n, background = None, color = None ):
         if k:
             viz.new_frame( int( it ) )
         viz.add_points( history[ it ], color = color )
-    viz.write_html( OUT / f"lloyd-{ name }.html" )
+    viz.write_view( OUT / f"lloyd-{ name }.view", **PAGE )
     return x
 
 

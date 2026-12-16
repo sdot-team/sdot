@@ -6,10 +6,6 @@ image: /examples/img/sum_gaussians.png
 order: 3
 ---
 
-<script setup>
-import { withBase } from 'vitepress'
-</script>
-
 # Sums of Gaussians
 
 A mixture of isotropic gaussians, as a continuous density:
@@ -44,19 +40,12 @@ target = sdot.SumOfGaussians( centers, sigmas = 0.008 + 0.03 * s, weights = 0.3 
 x = sdot.quantization( target, 3000, seed = 0 )
 ```
 
-<iframe
-  :src="withBase('/guide/gaussians-spiral.html') + '?wheel=0&touch=0'"
-  title="3000 diracs on a spiral of 200 gaussians"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; aspect-ratio: 1 / 1; max-height: 75vh; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/guide/gaussians-spiral.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/guide/gaussians-spiral.view" title="3000 diracs on a spiral of 200 gaussians" ratio="1 / 1" />
 
 ## In 3D
 
 The same, with centers in 3D. 240 gaussians along a trefoil knot, and 4000 diracs colored by their depth in the view ( warm in
-front; `c` switches it ):
+front; the panel switches it ):
 
 ```python
 u = 2 * np.pi * np.arange( 240 ) / 240
@@ -66,14 +55,7 @@ target = sdot.SumOfGaussians( centers, sigmas = np.full( 240, 0.06 ) )
 x = sdot.quantization( target, 4000, seed = 0 )
 ```
 
-<iframe
-  :src="withBase('/guide/gaussians-trefoil.html') + '?wheel=0&touch=0'"
-  title="4000 diracs on a trefoil knot of gaussians"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/guide/gaussians-trefoil.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/guide/gaussians-trefoil.view" title="4000 diracs on a trefoil knot of gaussians" />
 
 ## The support
 

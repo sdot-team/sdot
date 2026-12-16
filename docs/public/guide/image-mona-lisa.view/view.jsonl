@@ -1,0 +1,7 @@
+{"sviz":1,"id":"d829aed5bcb1"}
+{"id":1,"window":"scene","title":"the Mona Lisa, 20000 diracs"}
+{"id":2,"item":"faces","of":1,"name":"faces"}
+{"to":2,"set":{"corner":[0,1,2,3],"start":[0,4],"position":{"file":"data/d829aed5bcb1.bin","from":0,"bytes":79995,"type":"u2","shape":[20004,2],"lo":[0.0,0.0],"step":[1.0172836795173217e-05,1.5259254737998596e-05],"pack":true},"box":[[0.0,0.0],[0.6666666865348816,1.0]],"color":[[255,255,255,255]],"dark":[[236,232,223,255]]}}
+{"id":3,"item":"cloud","of":1,"name":"points"}
+{"to":3,"set":{"radius":{"file":"data/d829aed5bcb1.bin","from":79995,"bytes":61,"type":"u2","shape":[20000],"lo":[0.0034000000450760126],"step":[1.0],"pack":true},"position":{"file":"data/d829aed5bcb1.bin","from":80056,"bytes":79964,"type":"u2","shape":[20000,2],"lo":[0.0017108136089518666,0.001403873902745545],"step":[1.0121640967973202e-05,1.5193709915004588e-05],"pack":true},"box":[[0.0,0.0],[0.6666666865348816,1.0]],"color":{"file":"data/d829aed5bcb1.bin","from":160020,"bytes":104,"type":"u1","shape":[20000,4],"pack":true}}}
+{"end":true}

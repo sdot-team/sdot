@@ -5,10 +5,6 @@ tags: [geometry, cells, periodic, pde, 2d]
 order: 5
 ---
 
-<script setup>
-import { withBase } from 'vitepress'
-</script>
-
 # Heat on a Torus
 
 The cells of a power diagram make a mesh for **finite volumes**: one unknown per cell, and one flux per facet. On a torus, the facets across the period are fluxes like the others. The [cell complex](/guide/cell-complex) gives everything the scheme needs:
@@ -61,16 +57,9 @@ M = sp.diags( [ cx.cells.measures ], [ 0 ] )
 
 Below, a hot disc and a cold band diffuse. The disc sits across the corner of the square, so it is a single disc on the torus. Each flux leaves one cell and enters another, so the total heat $\sum_i |C_i| \, u_i$ is conserved exactly: $0.029209$ at every step.
 
-<iframe
-  :src="withBase('/examples/finite-volumes-heat.html') + '?wheel=0&touch=0'"
-  title="Heat on a torus, by finite volumes on power cells"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/examples/finite-volumes-heat.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/examples/finite-volumes-heat.view" title="Heat on a torus, by finite volumes on power cells" />
 
-Use the slider at the top of the viewer (or the play button) to go through time.
+Use the slider under the figure (or the play button) to go through time.
 
 ## Convergence
 

@@ -6,10 +6,6 @@ image: /examples/img/partial-transport.png
 order: 7
 ---
 
-<script setup>
-import { withBase } from 'vitepress'
-</script>
-
 # Partial Transport
 
 When the source weighs less than the target, only part of the target is transported, and the rest goes to a **sink**. The masses
@@ -30,14 +26,7 @@ masses *= 0.45 / masses.sum()
 p = sdot.plan( sdot.SumOfDiracs( positions, masses, target_mass = None ), sdot.Box() )
 ```
 
-<iframe
-  :src="withBase('/guide/partial-own-masses.html') + '?wheel=0&touch=0'"
-  title="30 diracs of uneven masses against the unit square"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/guide/partial-own-masses.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/guide/partial-own-masses.view" title="30 diracs of uneven masses against the unit square" />
 
 ## What each dirac takes
 
@@ -59,23 +48,16 @@ faded ( `opacity_beyond_balls` ), with what each dirac transports in full color 
 ```python
 viz = sdot.Visualizer()
 p.add_to_viz( viz )
-viz.write_html( "partial.html" )
+viz.write_view( "partial.view" )
 ```
 
 ## The mass of the source
 
-40 diracs on a density in bands, the same positions, a source whose mass goes from 0.15 to 1 ( the slider at the top of the
-viewer ). At low mass the balls are disjoint, smaller where the density is high ( the same mass on a smaller area ). As the mass
+40 diracs on a density in bands, the same positions, a source whose mass goes from 0.15 to 1 ( the slider under
+the figure ). At low mass the balls are disjoint, smaller where the density is high ( the same mass on a smaller area ). As the mass
 grows they meet, and the Laguerre facets split them; at a mass of 1 the transport is balanced, and the cells fill the square.
 
-<iframe
-  :src="withBase('/guide/partial-masses.html') + '?wheel=0&touch=0'"
-  title="Partial transport: the mass of the source, from 0.15 to 1"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/guide/partial-masses.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/guide/partial-masses.view" title="Partial transport: the mass of the source, from 0.15 to 1" />
 <!-- 
 ## Lloyd
 
@@ -95,14 +77,7 @@ for it in range( 40 ):
     x = np.asarray( pb.solve().barycenters )
 ```
 
-<iframe
-  :src="withBase('/guide/partial-lloyd.html') + '?wheel=0&touch=0'"
-  title="Partial transport: Lloyd"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/guide/partial-lloyd.html')" target="_blank">Open in a separate page ↗</a></p> -->
+<SceneView src="/guide/partial-lloyd.view" title="Partial transport: Lloyd" /> -->
 
 ## Under the hood
 

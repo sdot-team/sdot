@@ -1,0 +1,9 @@
+{"sviz":1,"id":"d49c0451e03a"}
+{"id":1,"window":"scene","title":"A partial transport on a torus"}
+{"id":2,"item":"faces","of":1,"name":"faces"}
+{"to":2,"set":{"corner":{"file":"data/d49c0451e03a.bin","from":0,"bytes":656,"type":"i4","shape":[15966],"pack":true},"start":{"file":"data/d49c0451e03a.bin","from":656,"bytes":741,"type":"i4","shape":[541],"pack":true},"position":{"file":"data/d49c0451e03a.bin","from":1397,"bytes":53783,"type":"u2","shape":[16776,2],"lo":[-1.0876803398132324,-1.0890452861785889],"step":[4.7562873028426796e-05,5.00966643495461e-05],"pack":true},"box":[[-0.08768036961555481,-0.08904533833265305],[1.0293048620224,1.1939893960952759]],"color":{"file":"data/d49c0451e03a.bin","from":55180,"bytes":898,"type":"u1","shape":[540,4],"pack":true}}}
+{"id":3,"item":"edges","of":1,"name":"edges"}
+{"to":3,"set":{"edge":{"file":"data/d49c0451e03a.bin","from":56078,"bytes":3489,"type":"i4","shape":[16218,2],"pack":true},"position":{"file":"data/d49c0451e03a.bin","from":1397,"bytes":53783,"type":"u2","shape":[16776,2],"lo":[-1.0876803398132324,-1.0890452861785889],"step":[4.7562873028426796e-05,5.00966643495461e-05],"pack":true},"box":[[-0.08768036961555481,-0.08904533833265305],[1.0293048620224,1.1939893960952759]],"color":{"file":"data/d49c0451e03a.bin","from":59567,"bytes":1085,"type":"u1","shape":[16218,4],"pack":true},"dark":{"file":"data/d49c0451e03a.bin","from":60652,"bytes":1094,"type":"u1","shape":[16218,4],"pack":true}}}
+{"id":4,"item":"cloud","of":1,"name":"points"}
+{"to":4,"set":{"position":{"file":"data/d49c0451e03a.bin","from":61746,"bytes":1091,"type":"u2","shape":[270,2],"lo":[-0.9854637384414673,-0.9988003373146057],"step":[4.39945890443109e-05,4.5746886836062504e-05],"pack":true},"box":[[-0.08768036961555481,-0.08904533833265305],[1.0293048620224,1.1939893960952759]],"color":{"file":"data/d49c0451e03a.bin","from":62837,"bytes":23,"type":"u1","shape":[270,4],"pack":true}}}
+{"end":true}

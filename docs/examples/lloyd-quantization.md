@@ -5,10 +5,6 @@ tags: [quantization, lloyd, 2d, 3d]
 order: 1
 ---
 
-<script setup>
-import { withBase } from 'vitepress'
-</script>
-
 # Lloyd Quantization
 
 An **optimal quantization** of a density $\rho$ is a set of $n$ Diracs $\mu = \frac{1}{n} \sum_i \delta_{x_i}$ that is as close as possible to $\rho$ in the Wasserstein sense:
@@ -65,16 +61,9 @@ target = sdot.ConvexHull( np.stack( [ np.cos( angles ), np.sin( angles ) ], axis
 x = sdot.quantization( target, 1000, seed = 0 )
 ```
 
-<iframe
-  :src="withBase('/examples/lloyd-pentagon.html') + '?wheel=0&touch=0'"
-  title="Lloyd quantization of a pentagon"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/examples/lloyd-pentagon.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/examples/lloyd-pentagon.view" title="Lloyd quantization of a pentagon" />
 
-Use the slider at the top of the viewer (or the play button) to go through the iterations.
+Use the slider under the figure (or the play button) to go through the iterations.
 
 ## A sum of three Gaussians
 
@@ -90,14 +79,7 @@ target = sdot.SumOfGaussians( centers, sigmas = np.array( [ 0.25, 0.15, 0.2 ] ),
 x = sdot.quantization( target, 2000, seed = 0 )
 ```
 
-<iframe
-  :src="withBase('/examples/lloyd-gaussians-2d.html') + '?wheel=0&touch=0'"
-  title="Lloyd quantization of three Gaussians in 2D"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/examples/lloyd-gaussians-2d.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/examples/lloyd-gaussians-2d.view" title="Lloyd quantization of three Gaussians in 2D" />
 
 ### In 3D
 
@@ -111,14 +93,7 @@ target = sdot.SumOfGaussians( centers, sigmas = np.array( [ 0.25, 0.15, 0.2 ] ),
 x = sdot.quantization( target, 4000, seed = 0 )
 ```
 
-<iframe
-  :src="withBase('/examples/lloyd-gaussians-3d.html') + '?wheel=0&touch=0'"
-  title="Lloyd quantization of three Gaussians in 3D"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/examples/lloyd-gaussians-3d.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/examples/lloyd-gaussians-3d.view" title="Lloyd quantization of three Gaussians in 3D" />
 
 ## An image
 
@@ -138,14 +113,7 @@ target = sdot.Image( values )
 x = sdot.quantization( target, 4000, seed = 0 )
 ```
 
-<iframe
-  :src="withBase('/examples/lloyd-potato.html') + '?wheel=0&touch=0'"
-  title="Lloyd quantization of an image"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/examples/lloyd-potato.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/examples/lloyd-potato.view" title="Lloyd quantization of an image" />
 
 ## On a surface
 
@@ -158,14 +126,7 @@ target = sdot.Mesh( nodes, triangles )                  # 2880 triangles in 3D
 x = sdot.quantization( target, 6000, seed = 0 )
 ```
 
-<iframe
-  :src="withBase('/guide/codim-mesh-klein.html') + '?wheel=0&touch=0'"
-  title="Lloyd quantization of a Klein bottle"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/guide/codim-mesh-klein.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/guide/codim-mesh-klein.view" title="Lloyd quantization of a Klein bottle" />
 
 ## Reproducing the pages
 

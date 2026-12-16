@@ -6,10 +6,6 @@ image: /examples/img/gaussian-mixture-fit.png
 order: 2
 ---
 
-<script setup>
-import { withBase } from 'vitepress'
-</script>
-
 # Gaussian Mixture Fit
 
 1000 points are drawn from a mixture of 4 Gaussians. We look for the mixture back: the `SumOfGaussians` $\rho_\theta$ that is closest to the point cloud $\mu = \frac{1}{n} \sum_i \delta_{x_i}$ in the Wasserstein sense,
@@ -145,16 +141,9 @@ Starting from 4 wide Gaussians of equal masses in the middle, both find the mixt
 | drawn | ( -0.90, 0.90 ) | 0.20 | 0.15 |
 | fitted | ( -0.90, 0.92 ) | 0.20 | 0.15 |
 
-<iframe
-  :src="withBase('/examples/gaussian-mixture-fit-torch.html') + '?wheel=0&touch=0'"
-  title="Gaussian mixture fit by L-BFGS on W2"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/examples/gaussian-mixture-fit-torch.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/examples/gaussian-mixture-fit-torch.view" title="Gaussian mixture fit by L-BFGS on W2" />
 
-The points in gray, and for each Gaussian its center, its circle at one sigma (solid) and at two sigmas (dashed). The opacity follows the mass. Use the slider at the top of the viewer (or the play button) to go through the L-BFGS iterations.
+The points in gray, and for each Gaussian its center, its circle at one sigma (solid) and at two sigmas (dashed). The opacity follows the mass. Use the slider under the figure (or the play button) to go through the L-BFGS iterations.
 
 ## Reproducing the pages
 

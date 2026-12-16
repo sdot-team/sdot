@@ -1,0 +1,7 @@
+{"sviz":1,"id":"9c63fbd5662a"}
+{"id":1,"window":"scene","title":"Mesh: a round hole","opacity":0.5}
+{"id":2,"item":"faces","of":1,"name":"faces"}
+{"to":2,"set":{"corner":{"file":"data/9c63fbd5662a.bin","from":0,"bytes":12686,"type":"i4","shape":[8886],"pack":true},"start":{"file":"data/9c63fbd5662a.bin","from":12686,"bytes":447,"type":"i4","shape":[2963],"pack":true},"position":{"file":"data/9c63fbd5662a.bin","from":13133,"bytes":13748,"type":"u2","shape":[3440,2],"lo":[0.0,0.0],"step":[1.5259254737998596e-05,1.5259254737998596e-05],"pack":true},"box":[[0.0,0.0],[1.0,1.0]],"color":{"file":"data/9c63fbd5662a.bin","from":26881,"bytes":108,"type":"u1","shape":[2962,4],"pack":true},"dark":{"file":"data/9c63fbd5662a.bin","from":26989,"bytes":108,"type":"u1","shape":[2962,4],"pack":true}}}
+{"id":3,"item":"cloud","of":1,"name":"points"}
+{"to":3,"set":{"radius":{"file":"data/9c63fbd5662a.bin","from":27097,"bytes":26,"type":"u2","shape":[1500],"lo":[0.006000000052154064],"step":[1.0],"pack":true},"position":{"file":"data/9c63fbd5662a.bin","from":27123,"bytes":6011,"type":"u2","shape":[1500,2],"lo":[0.01139987912029028,0.008526152931153774],"step":[1.4965296866340451e-05,1.4993541290447564e-05],"pack":true},"box":[[0.0,0.0],[1.0,1.0]],"color":{"file":"data/9c63fbd5662a.bin","from":33134,"bytes":35,"type":"u1","shape":[1500,4],"pack":true}}}
+{"end":true}

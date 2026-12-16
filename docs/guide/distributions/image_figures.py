@@ -1,4 +1,4 @@
-"""The pages and pictures of `image.md`: interactive pages of the HTML viewer ( `sdot.Visualizer`, `docs/public/guide/image-*.html` )
+"""The pages and pictures of `image.md`: interactive pages of the HTML viewer ( `sdot.Visualizer`, `docs/public/guide/image-*.view` )
 and one explanatory picture ( matplotlib, `docs/public/guide/img/image-bernstein.png` ).
 
     python docs/guide/distributions/image_figures.py [ mona degrees jumps gyroid bernstein ]
@@ -19,6 +19,7 @@ from sdot.distributions.SplineGrid import SplineGrid
 
 HERE = Path( __file__ ).resolve().parent
 OUT = HERE.parents[ 1 ] / "public" / "guide"
+PAGE = dict( compact = True, modules_from = [ "../../sviz/" ] )       # what the figures have in common: their JavaScript, `make figures-js`
 
 
 # -- densities --------------------------------------------------------------------------------------------------------------
@@ -111,7 +112,7 @@ def side_by_side( name, title, targets, n, gap = 0.08, radius = 0.008 ):
         shift = np.array( [ k * ( 1 + gap ), 0.0 ] )
         add_density( viz, density_on( target, res = 120 ), offset = shift )
         viz.add_points( x + shift, radius = radius, color = "#e8202a" )
-    viz.write_html( OUT / f"image-{ name }.html" )
+    viz.write_view( OUT / f"image-{ name }.view", **PAGE )
 
 
 # -- the cases --------------------------------------------------------------------------------------------------------------
@@ -126,7 +127,7 @@ def mona( n = 20000 ):
     # ( a stippling is ink on paper: light ink on the dark theme would give its negative. A sheet under it, ivory in the dark )
     viz.add_faces( np.array( [ [ 0, 0 ], [ 2 / 3, 0 ], [ 2 / 3, 1 ], [ 0, 1 ] ] ), [ [ 0, 1, 2, 3 ] ], color = ( "#ffffff", "#ece8df" ) )
     viz.add_points( x, radius = 0.0034, color = "#222222" )
-    viz.write_html( OUT / "image-mona-lisa.html" )
+    viz.write_view( OUT / "image-mona-lisa.view", **PAGE )
 
 
 def degrees( n = 1500 ):
@@ -156,7 +157,7 @@ def gyroid( k = 28, n = 8000 ):
     print( f"gyroid: { round( time.time() - t0, 1 ) } s" )
     viz = sdot.Visualizer( title = "a gyroid", depth_colors = True )
     viz.add_points( p, radius = 0.011 )
-    viz.write_html( OUT / "image-gyroid.html" )
+    viz.write_view( OUT / "image-gyroid.view", **PAGE )
 
 
 def bernstein():

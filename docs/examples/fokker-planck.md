@@ -60,14 +60,7 @@ $V = 0$. The particles start on $h \mathbb{Z}^2$ inside the disk of radius $1/2$
 $h = 1/30$ (one of the two discretizations of figure 6 of the paper), $\varepsilon = 8 h^2$ and $\tau = \varepsilon / 4$. The color is $\sigma$, scaled by its
 maximum at each time.
 
-<iframe
-  :src="withBase('/examples/fokker-planck-heat.html') + '?wheel=0&touch=0'"
-  title="Heat equation"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/examples/fokker-planck-heat.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/examples/fokker-planck-heat.view" title="Heat equation" />
 
 Inside the disk the cells are squares and $\sigma$ is almost flat: the particles do not move. The cells on the edge of the disk
 reach the walls, and $\sigma$ goes out along them, as far as $\sqrt{\varepsilon}$ from the particles. Their barycenters lie
@@ -108,14 +101,7 @@ $V( x ) = | x |^2 / ( 2 s^2 )$ with $s = 1/4$: the equilibrium is the gaussian $
 Ornstein-Uhlenbeck process, whose mean and second moment are known. The particles start on a disk of radius $0.3$ centered at
 $( 0.45, 0 )$, with $h = 1/40$, $\varepsilon = 8 h^2$ and $\tau = \varepsilon / 4$.
 
-<iframe
-  :src="withBase('/examples/fokker-planck-drift.html') + '?wheel=0&touch=0'"
-  title="Fokker-Planck with a quadratic potential"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/examples/fokker-planck-drift.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/examples/fokker-planck-drift.view" title="Fokker-Planck with a quadratic potential" />
 
 <img :src="withBase('/examples/img/fokker-planck-drift.png')" alt="Mean and second moment against the Ornstein-Uhlenbeck process" style="width: 100%; margin: 1rem 0;" />
 

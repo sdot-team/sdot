@@ -1,4 +1,4 @@
-"""The pages of `mesh.md`: interactive pages of the HTML viewer ( `sdot.Visualizer`, `docs/public/guide/mesh-*.html` ).
+"""The pages of `mesh.md`: interactive pages of the HTML viewer ( `sdot.Visualizer`, `docs/public/guide/mesh-*.view` ).
 
     python docs/guide/distributions/mesh_figures.py [ contours p1 bands hole tube fluid ]
 
@@ -14,6 +14,7 @@ import sdot
 from scipy.spatial import Delaunay
 
 OUT = Path( __file__ ).resolve().parents[ 2 ] / "public" / "guide"
+PAGE = dict( compact = True, modules_from = [ "../../sviz/" ] )       # what the figures have in common: their JavaScript, `make figures-js`
 
 
 # -- the meshes -------------------------------------------------------------------------------------------------------------
@@ -132,7 +133,7 @@ def quantize( name, title, target, n, under = None, **viz_kwargs ):
     if under is not None:
         under( viz )
     viz.add_points( x, radius = 0.006 if x.shape[ 1 ] == 2 else 0.012, color = "#e8202a" if x.shape[ 1 ] == 2 else None )
-    viz.write_html( OUT / f"mesh-{ name }.html" )
+    viz.write_view( OUT / f"mesh-{ name }.view", **PAGE )
 
 
 # -- the cases --------------------------------------------------------------------------------------------------------------
@@ -228,7 +229,7 @@ def fluid( a = 0.2, eps = 0.05, sigma = 0.02, damping = 2.0, duration = 6.0, nb_
         viz.add_edges( nodes, wire, color = "#888888" )         # ( a frame is a whole state; `nodes`, one array: one pool )
         fluid.plan( q, weights0 = w ).add_to_viz( viz, seeds = False, opacity_beyond_balls = 0, ball_resolution = 10,
                                                   support_only = False, domain = False )
-    viz.write_html( OUT / "mesh-fluid.html" )
+    viz.write_view( OUT / "mesh-fluid.view", **PAGE )
     np.savez( OUT / "mesh-fluid.npz", **{ f"p{ k }": f[ 1 ] for k, f in enumerate( frames ) }, **{ f"w{ k }": f[ 2 ] for k, f in enumerate( frames ) },
               t = np.array( [ f[ 0 ] for f in frames ] ), energy = np.array( [ f[ 3 ] for f in frames ] ) )
     return frames

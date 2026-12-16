@@ -50,19 +50,7 @@ Here is a simple program to test if the installation works: the Wasserstein 2 di
 `sdot.plan( f, g )` gives the whole transport plan, and `p.show()` displays it ( inline in a notebook, in the browser
 otherwise ):
 
-<script setup>
-import { withBase } from 'vitepress'
-</script>
-
-<iframe
-  :src="withBase('/examples/SdotPlanNd-start.html') + '?wheel=0&touch=0'"
-  title="SdotPlanNd interactive viewer"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 18vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0;"
-></iframe>
-
-<p style="text-align: right; margin: 0"><a :href="withBase('/examples/SdotPlanNd-start.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/examples/SdotPlanNd-start.view" title="SdotPlanNd interactive viewer" height="18vh" />
 
 ## What's Next
 

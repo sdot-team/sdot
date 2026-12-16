@@ -1,5 +1,5 @@
 """The figures of `partial.md`: pictures ( `docs/public/guide/img/partial-*.png` ) and interactive pages of the HTML viewer
-( `sdot.Visualizer`, `docs/public/guide/partial-*.html` ).
+( `sdot.Visualizer`, `docs/public/guide/partial-*.view` ).
 
     python docs/guide/ground-metrics/partial_figures.py [ power masses own_masses lloyd ]
 
@@ -14,6 +14,7 @@ import numpy as np
 import sdot
 
 OUT = Path( __file__ ).resolve().parents[ 2 ] / "public" / "guide"
+PAGE = dict( compact = True, modules_from = [ "../../sviz/" ] )       # what the figures have in common: their JavaScript, `make figures-js`
 CARD = Path( __file__ ).resolve().parents[ 2 ] / "public" / "examples" / "img" / "partial-transport.png"
 COLORS = [ "#4e79a7", "#f28e2b", "#59a14f", "#e15759", "#b07aa1" ]
 SINK = "#bbbbbb"
@@ -104,7 +105,7 @@ def masses( n = 40 ):
         p = sdot.plan( sdot.SumOfDiracs( pos, target_mass = m ), target )
         print( f"masses: { m }, converged: { p.converged }" )
         p.add_to_viz( viz )
-    viz.write_html( OUT / "partial-masses.html" )
+    viz.write_view( OUT / "partial-masses.view", **PAGE )
 
 
 def own_masses( n = 30 ):
@@ -118,7 +119,7 @@ def own_masses( n = 30 ):
     print( f"own_masses: converged: { p.converged }" )
     viz = sdot.Visualizer( title = "30 diracs of uneven masses summing to 0.45, target_mass = None" )
     p.add_to_viz( viz )
-    viz.write_html( OUT / "partial-own-masses.html" )
+    viz.write_view( OUT / "partial-own-masses.view", **PAGE )
 
 
 def lloyd():
@@ -142,7 +143,7 @@ def lloyd():
             first = False
             p.add_to_viz( viz )
         x = np.asarray( p.barycenters ).reshape( x.shape )
-    viz.write_html( OUT / "partial-lloyd.html" )
+    viz.write_view( OUT / "partial-lloyd.view", **PAGE )
     write_png( p )
 
 

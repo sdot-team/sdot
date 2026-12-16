@@ -1,0 +1,5 @@
+{"sviz":1,"id":"d76f520d8c26"}
+{"id":1,"window":"scene","title":"a trefoil knot of gaussians","by_depth":true}
+{"id":2,"item":"cloud","of":1,"name":"points"}
+{"to":2,"set":{"radius":{"file":"data/d76f520d8c26.bin","from":0,"bytes":28,"type":"u2","shape":[4000],"lo":[0.012000000104308128],"step":[1.0],"pack":true},"position":{"file":"data/d76f520d8c26.bin","from":28,"bytes":24010,"type":"u2","shape":[4000,3],"lo":[-1.0314018726348877,-1.1207646131515503,-0.4605208933353424],"step":[3.1500280760182023e-05,2.9473216233809525e-05,1.3983528523892323e-05],"pack":true},"box":[[-1.0314018726348877,-1.1207646131515503,-0.4605208933353424],[1.0329375267028809,0.8107331395149231,0.4558756649494171]],"color":{"file":"data/d76f520d8c26.bin","from":24038,"bytes":42,"type":"u1","shape":[4000,4],"pack":true}}}
+{"end":true}

@@ -6,10 +6,6 @@ image: /examples/img/image.png
 order: 2
 ---
 
-<script setup>
-import { withBase } from 'vitepress'
-</script>
-
 # Images and Splines
 
 An image is a **piecewise function** on a grid of pixels: a constant on each pixel, or a polynomial. `SplineGrid` builds a
@@ -27,26 +23,12 @@ pixel ( a camera frame quantized by as many dots ), a transport from the Voronoi
 
 The Mona Lisa as a cubic spline of 80 × 120 values ( its darkness ), quantized by 20000 diracs:
 
-<iframe
-  :src="withBase('/guide/image-mona-lisa.html') + '?wheel=0&touch=0'"
-  title="The Mona Lisa quantized by 20000 diracs"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; aspect-ratio: 3 / 4; max-height: 75vh; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/guide/image-mona-lisa.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/guide/image-mona-lisa.view" title="The Mona Lisa quantized by 20000 diracs" ratio="3 / 4" />
 
 The same 12 × 12 values, as constant pixels and as splines of degree 1 and 3 ( left to right ), with the diracs of a Lloyd
 quantization ( `sdot.quantization( target, 1500 )` ):
 
-<iframe
-  :src="withBase('/guide/image-degrees.html') + '?wheel=0&touch=0'"
-  title="The same values as constant pixels, a linear spline and a cubic spline"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; aspect-ratio: 3.2 / 1; max-height: 75vh; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/guide/image-degrees.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/guide/image-degrees.view" title="The same values as constant pixels, a linear spline and a cubic spline" ratio="3.2 / 1" />
 
 The constant pixels have edges, and the diracs see them. The splines do not, and need no finer image.
 
@@ -86,14 +68,7 @@ A density smooth by pieces, with jumps between the pieces, is thus written exact
 pixels. Here four bands, each with its own wave, alternately dark and light, as constant pixels ( their means ) and as pixels of
 degree 3, whose coefficients interpolate the function of their band:
 
-<iframe
-  :src="withBase('/guide/image-jumps.html') + '?wheel=0&touch=0'"
-  title="Four bands of waves, as constant pixels and as pixels of degree 3"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; aspect-ratio: 2.1 / 1; max-height: 75vh; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/guide/image-jumps.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/guide/image-jumps.view" title="Four bands of waves, as constant pixels and as pixels of degree 3" ratio="2.1 / 1" />
 
 The constant pixels add steps of their own inside the bands; the polynomial ones keep only the jumps between the bands.
 
@@ -119,16 +94,9 @@ end at the centers of the pixels, so the image has one more pixel along each axi
 ## In 3D
 
 The same, with `values [ nx, ny, nz ]`. A cubic spline of 28³ values carried by a gyroid, and 8000 diracs, colored by their
-depth in the view ( warm in front; `c` switches it ):
+depth in the view ( warm in front; the panel switches it ):
 
-<iframe
-  :src="withBase('/guide/image-gyroid.html') + '?wheel=0&touch=0'"
-  title="8000 diracs on a gyroid, from a 3D spline"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; aspect-ratio: 4 / 3; max-height: 75vh; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/guide/image-gyroid.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/guide/image-gyroid.view" title="8000 diracs on a gyroid, from a 3D spline" ratio="4 / 3" />
 
 ## What is computed
 

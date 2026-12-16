@@ -6,10 +6,6 @@ image: /examples/img/image-correlation.png
 order: 4
 ---
 
-<script setup>
-import { withBase } from 'vitepress'
-</script>
-
 # Image Correlation
 
 Two images show the same object, before and after it moved. Image correlation looks for the **displacement field** $u$ that sends
@@ -125,17 +121,10 @@ no regularization ( [`image_correlation_pyxel.py`](https://github.com/sdot-team/
 | 100 | 3.05 / 3.35 / 3.29 | 0.300 / 0.401 / 0.616 | 0.300 / 0.402 / 0.619 | 0.300 / 0.402 / 0.619 | 0.240 / 0.345 / 0.942 |
 | 30 | 3.08 / 3.39 / 3.34 | 0.546 / 0.839 / 1.352 | 0.546 / 0.840 / 1.355 | 0.546 / 0.840 / 1.350 | 0.844 / 1.251 / 2.552 |
 
-<iframe
-  :src="withBase('/examples/image-correlation-pixels.html') + '?wheel=0&touch=0'"
-  title="Image correlation with one dirac per pixel"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/examples/image-correlation-pixels.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/examples/image-correlation-pixels.view" title="Image correlation with one dirac per pixel" height="85vh" min-height="620px" />
 
 The second image, with 100 photons at the brightest pixel, the mesh and its diracs at each iteration of Newton, coarse to fine.
-The menu shows the first image and the true position of the mesh ( green ).
+The panel shows the first image and the true position of the mesh ( green ).
 
 - **The transport alone** misses the motion by 3 pixels whatever the noise: the optimal map does not rotate.
 - **Lloyd, L-BFGS and Newton** find the same displacement: they minimize the same function. They differ by their cost:
@@ -163,14 +152,7 @@ With 2000 diracs ( the plate covers about 3700 pixels ), the same solvers and th
 | 100 | 3.05 / 3.35 / 3.30 | 0.301 / 0.405 / 0.593 | 0.301 / 0.405 / 0.595 | 0.301 / 0.405 / 0.595 | 0.240 / 0.345 / 0.942 |
 | 30 | 3.08 / 3.39 / 3.35 | 0.548 / 0.839 / 1.279 | 0.547 / 0.840 / 1.281 | 0.527 / 0.799 / 1.191 ( 7 draws of 8 ) | 0.844 / 1.251 / 2.552 |
 
-<iframe
-  :src="withBase('/examples/image-correlation-quantized.html') + '?wheel=0&touch=0'"
-  title="Image correlation with diracs from an optimal quantization"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/examples/image-correlation-quantized.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/examples/image-correlation-quantized.view" title="Image correlation with diracs from an optimal quantization" height="85vh" min-height="620px" />
 
 With about half as many diracs, the errors are those of one dirac per pixel on the coarse meshes, and a little lower on the fine
 one, where each node sees fewer pixels. At 30 photons, one draw out of 8 stops Newton: one of its transports does not converge.
@@ -204,14 +186,7 @@ the same meshes:
 
 TABLE_SPECKLE
 
-<iframe
-  :src="withBase('/examples/image-correlation-speckle.html') + '?wheel=0&touch=0'"
-  title="Image correlation of a speckle seen through a window"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/examples/image-correlation-speckle.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/examples/image-correlation-speckle.view" title="Image correlation of a speckle seen through a window" height="85vh" min-height="620px" />
 
 The second image with 1000 photons at the brightest pixel, the region of interest ( red ), the mesh and one dirac in 4 ( those of
 the guard band in purple ), at the iterations of Lloyd, coarse to fine.

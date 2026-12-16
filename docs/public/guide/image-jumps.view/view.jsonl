@@ -1,0 +1,7 @@
+{"sviz":1,"id":"2a4b48d90c70"}
+{"id":1,"window":"scene","title":"bands of waves: constant pixels, pixels of degree 3","opacity":0.5}
+{"id":2,"item":"faces","of":1,"name":"faces"}
+{"to":2,"set":{"corner":{"file":"data/2a4b48d90c70.bin","from":0,"bytes":25551,"type":"i4","shape":[115200],"pack":true},"start":{"file":"data/2a4b48d90c70.bin","from":25551,"bytes":949,"type":"i4","shape":[28801],"pack":true},"position":{"file":"data/2a4b48d90c70.bin","from":26500,"bytes":74445,"type":"u2","shape":[32282,2],"lo":[0.0,0.0],"step":[3.173924869084833e-05,1.5259254737998596e-05],"pack":true},"box":[[0.0,0.0],[2.0799999237060547,1.0]],"color":{"file":"data/2a4b48d90c70.bin","from":100945,"bytes":435,"type":"u1","shape":[28800,4],"pack":true},"dark":{"file":"data/2a4b48d90c70.bin","from":101380,"bytes":436,"type":"u1","shape":[28800,4],"pack":true}}}
+{"id":3,"item":"cloud","of":1,"name":"points"}
+{"to":3,"set":{"radius":{"file":"data/2a4b48d90c70.bin","from":101816,"bytes":29,"type":"u2","shape":[3000],"lo":[0.00800000037997961],"step":[1.0],"pack":true},"position":{"file":"data/2a4b48d90c70.bin","from":101845,"bytes":12011,"type":"u2","shape":[3000,2],"lo":[0.018371768295764923,0.006562456022948027],"step":[3.136400962514764e-05,1.5053827501509421e-05],"pack":true},"box":[[0.0,0.0],[2.0799999237060547,1.0]],"color":{"file":"data/2a4b48d90c70.bin","from":113856,"bytes":41,"type":"u1","shape":[3000,4],"pack":true}}}
+{"end":true}

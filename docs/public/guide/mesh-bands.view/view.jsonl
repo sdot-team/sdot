@@ -1,0 +1,7 @@
+{"sviz":1,"id":"e239d28c2126"}
+{"id":1,"window":"scene","title":"Mesh: bands, a value per corner","opacity":0.5}
+{"id":2,"item":"faces","of":1,"name":"faces"}
+{"to":2,"set":{"corner":{"file":"data/e239d28c2126.bin","from":0,"bytes":5361,"type":"i4","shape":[8640],"pack":true},"start":{"file":"data/e239d28c2126.bin","from":5361,"bytes":441,"type":"i4","shape":[2881],"pack":true},"position":{"file":"data/e239d28c2126.bin","from":5802,"bytes":13593,"type":"u2","shape":[3519,2],"lo":[0.0,0.0],"step":[1.5259254737998596e-05,1.5259254737998596e-05],"pack":true},"box":[[0.0,0.0],[1.0,1.0]],"color":{"file":"data/e239d28c2126.bin","from":19395,"bytes":180,"type":"u1","shape":[2880,4],"pack":true},"dark":{"file":"data/e239d28c2126.bin","from":19575,"bytes":181,"type":"u1","shape":[2880,4],"pack":true}}}
+{"id":3,"item":"cloud","of":1,"name":"points"}
+{"to":3,"set":{"radius":{"file":"data/e239d28c2126.bin","from":19756,"bytes":27,"type":"u2","shape":[2000],"lo":[0.006000000052154064],"step":[1.0],"pack":true},"position":{"file":"data/e239d28c2126.bin","from":19783,"bytes":8011,"type":"u2","shape":[2000,2],"lo":[0.006417675409466028,0.014007537625730038],"step":[1.5075355002783742e-05,1.486182208793584e-05],"pack":true},"box":[[0.0,0.0],[1.0,1.0]],"color":{"file":"data/e239d28c2126.bin","from":27794,"bytes":37,"type":"u1","shape":[2000,4],"pack":true}}}
+{"end":true}

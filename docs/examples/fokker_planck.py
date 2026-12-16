@@ -1,6 +1,6 @@
 """The outputs of `fokker-planck.md`: the Lagrangian scheme for linear diffusion of Leclerc, Mérigot, Santambrogio and Stra
 ( *Lagrangian discretization of crowd motion and linear diffusion*, SIAM J. Numer. Anal., 2020 ). One animated page per case
-( `docs/public/examples/fokker-planck-*.html` ), the curves ( `docs/public/examples/img/fokker-planck-*.png` ) and the card
+( `docs/public/examples/fokker-planck-*.view` ), the curves ( `docs/public/examples/img/fokker-planck-*.png` ) and the card
 of the gallery ( `docs/public/examples/img/fokker-planck.png` ).
 
     python docs/examples/fokker_planck.py [ heat drift ]      ( `study`: the choice of eps and tau )
@@ -13,6 +13,7 @@ import numpy as np
 import sdot
 
 OUT = Path( __file__ ).resolve().parents[ 1 ] / "public" / "examples"
+PAGE = dict( compact = True, modules_from = [ "../../sviz/" ] )       # what the figures have in common: their JavaScript, `make figures-js`
 
 
 class Diffusion:
@@ -158,7 +159,7 @@ def write_viewer( sim, frames, name, title, nb_levels = 48 ):
                                   for q, e in zip( polys, ends ) ] )
         viz.add_edges( pts, edges, color = "#ffffff", opacity = 0.3 )
         viz.add_points( x, color = "#000000" )
-    viz.write_html( OUT / f"fokker-planck-{ name }.html" )
+    viz.write_view( OUT / f"fokker-planck-{ name }.view", **PAGE )
 
 
 def exact_heat_cdf( r, t, radius ):

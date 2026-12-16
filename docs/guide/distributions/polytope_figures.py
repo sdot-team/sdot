@@ -1,4 +1,4 @@
-"""The pages of `polytope.md`: interactive pages of the HTML viewer ( `sdot.Visualizer`, `docs/public/guide/polytope-*.html` ).
+"""The pages of `polytope.md`: interactive pages of the HTML viewer ( `sdot.Visualizer`, `docs/public/guide/polytope-*.view` ).
 
     python docs/guide/distributions/polytope_figures.py [ plan halfspaces icosahedron cells3d ]
 """
@@ -10,6 +10,7 @@ import numpy as np
 import sdot
 
 OUT = Path( __file__ ).resolve().parents[ 2 ] / "public" / "guide"
+PAGE = dict( compact = True, modules_from = [ "../../sviz/" ] )       # what the figures have in common: their JavaScript, `make figures-js`
 NB_FRAMES = 30
 
 
@@ -63,7 +64,7 @@ def quantize( name, title, target, n, outline = None, **viz_kwargs ):
         if outline is not None:
             viz.add_polytope( *outline, color = "#4e79a7", opacity = 0.08 )
         viz.add_points( history[ it ] )
-    viz.write_html( OUT / f"polytope-{ name }.html" )
+    viz.write_view( OUT / f"polytope-{ name }.view", **PAGE )
 
 
 # -- the cases --------------------------------------------------------------------------------------------------------------
@@ -81,7 +82,7 @@ def plan( n = 300 ):
     p.add_to_viz( viz, weights = np.zeros( n ) )
     viz.new_frame( 1 )
     p.add_to_viz( viz )
-    viz.write_html( OUT / "polytope-plan.html" )
+    viz.write_view( OUT / "polytope-plan.view", **PAGE )
 
 
 def halfspaces( n = 2000 ):
@@ -104,7 +105,7 @@ def cells3d( n = 60 ):
     print( f"cells3d: { round( time.time() - t0, 2 ) } s, converged: { p.converged }" )
     viz = sdot.Visualizer( title = "Polytope in 3D: the cells of a transport" )
     p.add_to_viz( viz )
-    viz.write_html( OUT / "polytope-cells3d.html" )
+    viz.write_view( OUT / "polytope-cells3d.view", **PAGE )
 
 
 CASES = {

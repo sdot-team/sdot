@@ -1,7 +1,7 @@
-"""The figures of `visualizer.md` ( `docs/public/guide/visualizer-*.html` ): each one is a case of the page, written the way
+"""The figures of `visualizer.md` ( `docs/public/guide/visualizer-*.view` ): each one is a case of the page, written the way
 the page tells it.
 
-    python docs/guide/visualizer_figures.py [ plan scene descent sweep cloud-3d slice-4d convergence ]
+    python docs/guide/visualizer_figures.py [ start plan scene descent sweep cloud-3d slice-4d convergence ]
 """
 import sys
 from pathlib import Path
@@ -10,6 +10,7 @@ import numpy as np
 import sdot
 
 OUT = Path( __file__ ).resolve().parents[ 1 ] / "public" / "guide"
+PAGE = dict( compact = True, modules_from = [ "../../sviz/" ] )       # what the figures have in common: their JavaScript, `make figures-js`
 
 
 def _target():
@@ -23,7 +24,14 @@ def plan( n = 100 ):
     """One object, one call: a plan with the segment from each seed to the barycenter of its cell."""
     rng = np.random.default_rng( 0 )
     p = sdot.plan( sdot.SumOfDiracs( rng.random( ( n, 2 ) ) ), _target() )
-    p.write_html( OUT / "visualizer-plan.html", title = "A plan and its transport", transport = True, opacity = 0.5 )
+    p.write_view( OUT / "visualizer-plan.view", title = "A plan and its transport", transport = True, opacity = 0.5, page = PAGE )
+
+
+def start( n = 100 ):
+    """The figure of `getting-started.md`: the plan of its program"""
+    rng = np.random.default_rng( 0 )
+    p = sdot.plan( sdot.SumOfDiracs( rng.random( ( n, 2 ) ) ), sdot.Image( rng.random( ( 10, 10 ) ) ) )
+    p.write_view( OUT.parent / "examples" / "SdotPlanNd-start.view", title = "100 diracs, an image", page = PAGE )
 
 
 def scene( n = 120 ):
@@ -48,7 +56,7 @@ def scene( n = 120 ):
     viz.add_edges( np.concatenate( [ x[ far ], bar[ far ] ] ),
                    np.stack( [ np.arange( far.sum() ), far.sum() + np.arange( far.sum() ) ], axis = 1 ),
                    color = "#d62728", dashed = True )
-    viz.write_html( OUT / "visualizer-scene.html" )
+    viz.write_view( OUT / "visualizer-scene.view", **PAGE )
 
 
 def descent( n = 200 ):
@@ -62,7 +70,7 @@ def descent( n = 200 ):
         if it:
             viz.new_frame( it )
         viz.add( pd, opacity = 0.35 )
-    viz.write_html( OUT / "visualizer-descent.html" )
+    viz.write_view( OUT / "visualizer-descent.view", **PAGE )
     print( f"descent: { len( frames ) } frames" )
 
 
@@ -79,7 +87,7 @@ def sweep( n = 200 ):
             first = False
             g = sdot.SumOfGaussians( np.array( [ [ c, 0.5 ] ] ), sigmas = np.array( [ s ] ), support_sigmas = 3 )
             viz.add( sdot.plan( sdot.SumOfDiracs( x ), g ), opacity = 0.4 )
-    viz.write_html( OUT / "visualizer-sweep.html" )
+    viz.write_view( OUT / "visualizer-sweep.view", **PAGE )
 
 
 def cloud_3d( n = 2000 ):
@@ -96,14 +104,14 @@ def cloud_3d( n = 2000 ):
     near = np.argsort( np.linalg.norm( x - x.mean( axis = 0 ), axis = 1 ) )[ :6 ]
     cx = p.power_diagram().cell_complex()
     cx.cells.add_to_viz( viz, ids = near, faces = False, edge_color = ( "#000000", "#ffffff" ) )
-    viz.write_html( OUT / "visualizer-cloud-3d.html" )
+    viz.write_view( OUT / "visualizer-cloud-3d.view", **PAGE )
 
 
 def slice_4d( n = 16 ):
     """4D: the cells of a power diagram in the unit hypercube -- the page shows a 3D slice, the 4th coordinate on a slider."""
     rng = np.random.default_rng( 4 )
     pd = sdot.PowerDiagram( rng.random( ( n, 4 ) ), boundaries = sdot.box_half_spaces( [ 0 ] * 4, [ 1 ] * 4 ) )
-    pd.write_html( OUT / "visualizer-slice-4d.html", title = "A slice of a 4D diagram", opacity = 0.3 )
+    pd.write_view( OUT / "visualizer-slice-4d.view", title = "A slice of a 4D diagram", opacity = 0.3, page = PAGE )
 
 
 def convergence( n = 300 ):
@@ -113,11 +121,12 @@ def convergence( n = 300 ):
         history = []
         sdot.quantization( _target(), m, seed = 0, tol = 3e-3, callback = lambda it, pos, plan: history.append( np.asarray( pos ) ) )
         series[ f"{ m } diracs" ] = [ float( np.sqrt( ( ( b - a ) ** 2 ).sum( axis = 1 ).mean() ) ) for a, b in zip( history, history[ 1: ] ) ]
-    sdot.write_convergence_html( series, OUT / "visualizer-convergence.html", title = "Lloyd: how much the diracs move",
-                                 ylabel = "root mean square move" )
+    sdot.write_convergence( series, OUT / "visualizer-convergence.view", title = "Lloyd: how much the diracs move",
+                            ylabel = "root mean square move", **PAGE )
 
 
 CASES = {
+    "start"      : start,
     "plan"       : plan,
     "scene"      : scene,
     "descent"    : descent,

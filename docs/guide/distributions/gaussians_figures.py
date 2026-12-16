@@ -1,5 +1,5 @@
 """The pages and pictures of `gaussians.md`: interactive pages of the HTML viewer ( `sdot.Visualizer`,
-`docs/public/guide/gaussians-*.html` ) and one explanatory picture ( matplotlib, `docs/public/guide/img/gaussians-widths.png` ).
+`docs/public/guide/gaussians-*.view` ) and one explanatory picture ( matplotlib, `docs/public/guide/img/gaussians-widths.png` ).
 
     python docs/guide/distributions/gaussians_figures.py [ spiral trefoil widths ]
 """
@@ -12,6 +12,7 @@ import sdot
 
 HERE = Path( __file__ ).resolve().parent
 OUT = HERE.parents[ 1 ] / "public" / "guide"
+PAGE = dict( compact = True, modules_from = [ "../../sviz/" ] )       # what the figures have in common: their JavaScript, `make figures-js`
 sys.path.insert( 0, str( HERE ) )
 from image_figures import add_density                       # ( the grays of a 2D density, under the diracs )
 
@@ -54,7 +55,7 @@ def spiral_lloyd( n = 3000 ):
     box = ( ( -0.1, 1.1 ), ( -0.1, 1.1 ) )                 # ( the outer turn goes beyond the unit square )
     add_density( viz, density_on( centers, sigmas, weights, res = 240, box = box ), offset = ( -0.1, -0.1 ), size = ( 1.2, 1.2 ) )
     viz.add_points( x, radius = 0.0028, color = "#e8202a" )
-    viz.write_html( OUT / "gaussians-spiral.html" )
+    viz.write_view( OUT / "gaussians-spiral.view", **PAGE )
 
 
 def trefoil_lloyd( n = 4000 ):
@@ -65,7 +66,7 @@ def trefoil_lloyd( n = 4000 ):
     print( f"trefoil: { round( time.time() - t0, 1 ) } s" )
     viz = sdot.Visualizer( title = "a trefoil knot of gaussians", depth_colors = True )
     viz.add_points( x, radius = 0.012 )
-    viz.write_html( OUT / "gaussians-trefoil.html" )
+    viz.write_view( OUT / "gaussians-trefoil.view", **PAGE )
 
 
 def widths():

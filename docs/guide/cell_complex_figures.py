@@ -1,4 +1,4 @@
-"""The figures of `cell-complex.md` ( `docs/public/guide/cell-complex-*.html` ) and the card of the gallery
+"""The figures of `cell-complex.md` ( `docs/public/guide/cell-complex-*.view` ) and the card of the gallery
 ( `docs/public/guide/img/cell-complex.png` ).
 
     python docs/guide/cell_complex_figures.py [ walk-3d laguerre-graph torus simplices png ]
@@ -10,6 +10,7 @@ import numpy as np
 import sdot
 
 OUT = Path( __file__ ).resolve().parents[ 1 ] / "public" / "guide"
+PAGE = dict( compact = True, modules_from = [ "../../sviz/" ] )       # what the figures have in common: their JavaScript, `make figures-js`
 
 
 def walk_3d( n = 60 ):
@@ -31,7 +32,7 @@ def walk_3d( n = 60 ):
         f.add_to_viz( viz, color = c )
     edge.add_to_viz( viz, color = "#d62728" )
     viz.add_points( positions[ [ c.seed for c in edge.cells ] ], color = "#d62728" )
-    viz.write_html( OUT / "cell-complex-walk-3d.html" )
+    viz.write_view( OUT / "cell-complex-walk-3d.view", **PAGE )
 
 
 def laguerre_graph( n = 80 ):
@@ -47,7 +48,7 @@ def laguerre_graph( n = 80 ):
     inner = sides[ :, 1 ] >= 0
     viz.add_edges( positions, sides[ inner ], color = "#000000" )
     cx.facets.add_to_viz( viz, ids = np.flatnonzero( ~inner ), color = "#d62728" )
-    viz.write_html( OUT / "cell-complex-laguerre-graph.html" )
+    viz.write_view( OUT / "cell-complex-laguerre-graph.view", **PAGE )
 
 
 def torus( n = 40 ):
@@ -66,7 +67,7 @@ def torus( n = 40 ):
     a = positions[ sides[ :, 0 ] ]
     pts = np.concatenate( [ a, a + sv ] )
     viz.add_edges( pts, np.stack( [ np.arange( len( a ) ), np.arange( len( a ) ) + len( a ) ], axis = 1 ), color = "#000000" )
-    viz.write_html( OUT / "cell-complex-torus.html" )
+    viz.write_view( OUT / "cell-complex-torus.view", **PAGE )
     print( f"torus: { cx }, { len( across ) } facets across the period" )
 
 
@@ -99,7 +100,7 @@ def simplices( n = 14 ):
     out = np.where( ( sides[ :, 0 ] == cells )[ :, None ], normals, -normals )      # ( outward of the point's cell )
     foot = X[ :m ] + dist[ :m, None ] * out
     viz.add_edges( np.concatenate( [ X[ :m ], foot ] ), np.stack( [ np.arange( m ), np.arange( m ) + m ], axis = 1 ), color = "#d62728" )
-    viz.write_html( OUT / "cell-complex-simplices.html" )
+    viz.write_view( OUT / "cell-complex-simplices.view", **PAGE )
 
 
 def write_png( n = 60 ):

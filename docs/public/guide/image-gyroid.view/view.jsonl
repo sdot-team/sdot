@@ -1,0 +1,5 @@
+{"sviz":1,"id":"c7a5de88e48c"}
+{"id":1,"window":"scene","title":"a gyroid","by_depth":true}
+{"id":2,"item":"cloud","of":1,"name":"points"}
+{"to":2,"set":{"radius":{"file":"data/c7a5de88e48c.bin","from":0,"bytes":36,"type":"u2","shape":[8000],"lo":[0.010999999940395355],"step":[1.0],"pack":true},"position":{"file":"data/c7a5de88e48c.bin","from":36,"bytes":48015,"type":"u2","shape":[8000,3],"lo":[0.009934758767485619,0.009380707517266273,0.010052816942334175],"step":[1.4955278149603793e-05,1.4971497151994413e-05,1.4955059238917137e-05],"pack":true},"box":[[0.009934758767485619,0.009380707517266273,0.010052816942334175],[0.9900139570236206,0.9905228018760681,0.9901176691055298]],"color":{"file":"data/c7a5de88e48c.bin","from":48051,"bytes":57,"type":"u1","shape":[8000,4],"pack":true}}}
+{"end":true}

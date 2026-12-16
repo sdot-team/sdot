@@ -6,10 +6,6 @@ image: /examples/img/mesh.png
 order: 4
 ---
 
-<script setup>
-import { withBase } from 'vitepress'
-</script>
-
 # Meshes
 
 A density **piecewise linear** on a mesh of simplices: triangles in 2D, tetrahedra in 3D. Zero outside the mesh, so the mesh
@@ -40,14 +36,7 @@ target = sdot.Mesh.from_contours( [ gear ], mesh_size = 0.02 )   # gear [ 72, 2 
 x = sdot.quantization( target, 2000, seed = 0 )
 ```
 
-<iframe
-  :src="withBase('/guide/mesh-contours.html') + '?wheel=0&touch=0'"
-  title="Lloyd quantization of a gear meshed from its contour"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; aspect-ratio: 1 / 1; max-height: 75vh; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/guide/mesh-contours.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/guide/mesh-contours.view" title="Lloyd quantization of a gear meshed from its contour" ratio="1 / 1" />
 
 `box` ( `( lo, hi )` ), `margin`, `inside` and `outside` ( the two values ) change the defaults.
 
@@ -63,14 +52,7 @@ triangles = scipy.spatial.Delaunay( nodes ).simplices
 target = sdot.Mesh( nodes, triangles, values = f( nodes ) )
 ```
 
-<iframe
-  :src="withBase('/guide/mesh-p1.html') + '?wheel=0&touch=0'"
-  title="Lloyd quantization of a piecewise linear density"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; aspect-ratio: 1 / 1; max-height: 75vh; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/guide/mesh-p1.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/guide/mesh-p1.view" title="Lloyd quantization of a piecewise linear density" ratio="1 / 1" />
 
 ## A value per corner
 
@@ -90,14 +72,7 @@ for b, f in enumerate( funcs ):
 target = sdot.Mesh( nodes, triangles, values = values )
 ```
 
-<iframe
-  :src="withBase('/guide/mesh-bands.html') + '?wheel=0&touch=0'"
-  title="Lloyd quantization of five wavy bands"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; aspect-ratio: 1 / 1; max-height: 75vh; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/guide/mesh-bands.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/guide/mesh-bands.view" title="Lloyd quantization of five wavy bands" ratio="1 / 1" />
 
 The diracs see the jumps, and nothing else of the mesh: inside a band they follow its function.
 
@@ -112,19 +87,12 @@ values = np.asarray( mesh.values ) * ( 1 + nodes[ triangles ][ ..., 0 ] )
 target = sdot.Mesh( nodes, triangles, values = values )
 ```
 
-<iframe
-  :src="withBase('/guide/mesh-hole.html') + '?wheel=0&touch=0'"
-  title="Lloyd quantization of a mesh with a round hole"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; aspect-ratio: 1 / 1; max-height: 75vh; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/guide/mesh-hole.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/guide/mesh-hole.view" title="Lloyd quantization of a mesh with a round hole" ratio="1 / 1" />
 
 ## In 3D
 
 The same with tetrahedra. A tube ( a hollow cylinder ) cut into tetrahedra, with a density growing with the height, and 3000
-diracs colored by their depth in the view ( warm in front; `c` switches it ):
+diracs colored by their depth in the view ( warm in front; the panel switches it ):
 
 ```python
 nodes, tetrahedra = tube()                              # see the script below
@@ -133,14 +101,7 @@ target = sdot.Mesh( nodes, tetrahedra, values = 0.2 + nodes[ :, 2 ] )
 x = sdot.quantization( target, 3000, seed = 0 )
 ```
 
-<iframe
-  :src="withBase('/guide/mesh-tube.html') + '?wheel=0&touch=0'"
-  title="Lloyd quantization of a tube of tetrahedra"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/guide/mesh-tube.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/guide/mesh-tube.view" title="Lloyd quantization of a tube of tetrahedra" />
 
 ## What is computed
 

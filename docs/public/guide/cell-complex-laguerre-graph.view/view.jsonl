@@ -1,0 +1,9 @@
+{"sviz":1,"id":"5075b709774a"}
+{"id":1,"window":"scene","title":"Laguerre graph"}
+{"id":2,"item":"faces","of":1,"name":"faces"}
+{"to":2,"set":{"corner":{"file":"data/5075b709774a.bin","from":0,"bytes":297,"type":"i4","shape":[439],"pack":true},"start":{"file":"data/5075b709774a.bin","from":297,"bytes":101,"type":"i4","shape":[80],"pack":true},"position":{"file":"data/5075b709774a.bin","from":398,"bytes":2282,"type":"u2","shape":[593,2],"lo":[0.0,0.0],"step":[1.5259254737998596e-05,1.5259254737998596e-05],"pack":true},"box":[[0.0,0.0],[1.0,1.0]],"color":{"file":"data/5075b709774a.bin","from":2680,"bytes":235,"type":"u1","shape":[79,4],"pack":true}}}
+{"id":3,"item":"edges","of":1,"name":"edges"}
+{"to":3,"set":{"edge":{"file":"data/5075b709774a.bin","from":2915,"bytes":1297,"type":"i4","shape":[677,2],"pack":true},"position":{"file":"data/5075b709774a.bin","from":398,"bytes":2282,"type":"u2","shape":[593,2],"lo":[0.0,0.0],"step":[1.5259254737998596e-05,1.5259254737998596e-05],"pack":true},"box":[[0.0,0.0],[1.0,1.0]],"color":{"file":"data/5075b709774a.bin","from":4212,"bytes":316,"type":"u1","shape":[677,4],"pack":true}}}
+{"id":4,"item":"cloud","of":1,"name":"points"}
+{"to":4,"set":{"position":{"file":"data/5075b709774a.bin","from":4528,"bytes":331,"type":"u2","shape":[80,2],"lo":[0.009954560548067093,0.0027385002467781305],"step":[1.5064780816522674e-05,1.5142643581064558e-05],"pack":true},"box":[[0.0,0.0],[1.0,1.0]],"color":{"file":"data/5075b709774a.bin","from":4859,"bytes":16,"type":"u1","shape":[80,4],"pack":true}}}
+{"end":true}

@@ -1,0 +1,9 @@
+{"sviz":1,"id":"b85cba6365a8"}
+{"id":1,"window":"scene","title":"The cell complex of a torus"}
+{"id":2,"item":"faces","of":1,"name":"faces"}
+{"to":2,"set":{"corner":{"file":"data/b85cba6365a8.bin","from":0,"bytes":397,"type":"i4","shape":[2160],"pack":true},"start":{"file":"data/b85cba6365a8.bin","from":397,"bytes":421,"type":"i4","shape":[361],"pack":true},"position":{"file":"data/b85cba6365a8.bin","from":818,"bytes":12728,"type":"u2","shape":[3350,2],"lo":[-1.0561437606811523,-1.0769356489181519],"step":[4.853725899025108e-05,4.821394740394645e-05],"pack":true},"box":[[-0.1022658497095108,-0.16700303554534912],[1.124696969985962,1.1126328706741333]],"color":{"file":"data/b85cba6365a8.bin","from":13546,"bytes":931,"type":"u1","shape":[360,4],"pack":true}}}
+{"id":3,"item":"edges","of":1,"name":"edges"}
+{"to":3,"set":{"edge":{"file":"data/b85cba6365a8.bin","from":14477,"bytes":2576,"type":"i4","shape":[2557,2],"pack":true},"position":{"file":"data/b85cba6365a8.bin","from":818,"bytes":12728,"type":"u2","shape":[3350,2],"lo":[-1.0561437606811523,-1.0769356489181519],"step":[4.853725899025108e-05,4.821394740394645e-05],"pack":true},"box":[[-0.1022658497095108,-0.16700303554534912],[1.124696969985962,1.1126328706741333]],"color":{"file":"data/b85cba6365a8.bin","from":17053,"bytes":1290,"type":"u1","shape":[2557,4],"pack":true}}}
+{"id":4,"item":"cloud","of":1,"name":"points"}
+{"to":4,"set":{"position":{"file":"data/b85cba6365a8.bin","from":18343,"bytes":1451,"type":"u2","shape":[360,2],"lo":[-0.9800892472267151,-0.9613958597183228],"step":[4.4977037922727085e-05,4.47870523240469e-05],"pack":true},"box":[[-0.1022658497095108,-0.16700303554534912],[1.124696969985962,1.1126328706741333]],"color":{"file":"data/b85cba6365a8.bin","from":19794,"bytes":25,"type":"u1","shape":[360,4],"pack":true}}}
+{"end":true}

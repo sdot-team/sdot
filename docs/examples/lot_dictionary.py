@@ -1,6 +1,6 @@
 """The outputs of `lot-dictionary.md`: draws of a family of rings are embedded by their transport map from the Lebesgue
 measure of the unit square ( linearized optimal transport ), a PCA of these maps recovers the family, and new draws are
-identified by projection. One page per figure ( `docs/public/examples/lot-*.html` ), the picture of the gallery
+identified by projection. One page per figure ( `docs/public/examples/lot-*.view` ), the picture of the gallery
 ( `docs/public/examples/img/lot-dictionary.png` ), and the numbers of the tables of the page, printed.
 
     python docs/examples/lot_dictionary.py [ cells modes identify outlier sizes png ]
@@ -15,6 +15,7 @@ import numpy as np
 import sdot
 
 OUT = Path( __file__ ).resolve().parents[ 1 ] / "public" / "examples"
+PAGE = dict( compact = True, modules_from = [ "../../sviz/" ] )       # what the figures have in common: their JavaScript, `make figures-js`
 
 R_IN, R_OUT = 0.25, 0.4     # the inner and outer "radius" of the rings ( circle radius, or half side of the square )
 NB_TRAIN = 200              # draws to learn from
@@ -159,7 +160,7 @@ def cells():
             viz.new_frame( k )
         y = ring( a, b, 1000, rng )
         sdot.plan( sdot.SumOfDiracs( y ), sdot.Box() ).add_to_viz( viz )
-    viz.write_html( OUT / "lot-cells.html" )
+    viz.write_view( OUT / "lot-cells.view", **PAGE )
 
 
 def fold( maps, radius = 0.03 ):
@@ -207,7 +208,7 @@ def modes( nb_points = 2048, nb_steps = 9, max_fold = 2e-4 ):
             viz.new_frame( tuple( nodes[ k ] ) )
         add_family_outlines( viz )
         viz.add_points( maps_at[ k ].reshape( -1, 2 )[ :nb_points ] )
-    viz.write_html( OUT / "lot-modes.html" )
+    viz.write_view( OUT / "lot-modes.view", **PAGE )
 
 
 def identify():
@@ -229,7 +230,7 @@ def identify():
         viz.add_points( y, color = GREY, opacity = 0.5 )
         viz.add_points( pca.map( ck[ None ] )[ 0 ].reshape( -1, 2 ), color = "#d62728" )
         add_ring_outline( viz, *p )
-    viz.write_html( OUT / "lot-identify.html" )
+    viz.write_view( OUT / "lot-identify.view", **PAGE )
 
 
 def outlier():
@@ -254,7 +255,7 @@ def outlier():
         viz.add_points( y, color = GREY, opacity = 0.5 )
         viz.add_points( pca.map( ck[ None ] )[ 0 ].reshape( -1, 2 ), color = "#d62728" )
         add_ring_outline( viz, 0.0, 1.0, rot )
-    viz.write_html( OUT / "lot-outlier.html" )
+    viz.write_view( OUT / "lot-outlier.view", **PAGE )
 
 
 def sizes():

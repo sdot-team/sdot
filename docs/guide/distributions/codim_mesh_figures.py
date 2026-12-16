@@ -1,5 +1,5 @@
 """The viewers of `codim-mesh.md`: the Lloyd quantization of a Klein bottle, with a constant density and with a density growing
-with the height ( `docs/public/guide/codim-mesh-*.html` ).
+with the height ( `docs/public/guide/codim-mesh-*.view` ).
 
     python docs/guide/distributions/codim_mesh_figures.py [ klein klein-rho ]
 """
@@ -12,6 +12,7 @@ import sdot
 from sdot.OtProblem import Tuning
 
 OUT = Path( __file__ ).resolve().parents[ 2 ] / "public" / "guide"
+PAGE = dict( compact = True, modules_from = [ "../../sviz/" ] )       # what the figures have in common: their JavaScript, `make figures-js`
 VISUAL_TOL = 0.05   # a change under 5 % of the spacing of the diracs no longer shows
 NB_LLOYD = 4        # the Lloyd iterations shown one by one ( the first one through its Newton steps ), then the last one
 
@@ -95,7 +96,7 @@ def quantize( name, target, n ):
         if k:
             viz.new_frame( it )
         viz.add_points( pos )
-    viz.write_html( OUT / f"codim-mesh-{ name }.html" )
+    viz.write_view( OUT / f"codim-mesh-{ name }.view", **PAGE )
     return x
 
 

@@ -5,10 +5,6 @@ tags: [pde, physics, partial, 2d, 3d]
 order: 8
 ---
 
-<script setup>
-import { withBase } from 'vitepress'
-</script>
-
 # Free-Surface Fluid
 
 A fluid in 2D is cut into $n$ particles of fixed areas $m_i$. The matter held by particle $i$ is a cell of a
@@ -98,14 +94,7 @@ $\varepsilon$ here, follows it.
 A column of 740 particles, 0.5 wide and 0.8 high, against the left wall of a $2 \times 1$ box, released at $t = 0$ (with
 $g = 1$ and $\varepsilon = 0.02$).
 
-<iframe
-  :src="withBase('/examples/free-surface-dam-break.html') + '?wheel=0&touch=0'"
-  title="Dam break"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/examples/free-surface-dam-break.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/examples/free-surface-dam-break.view" title="Dam break" />
 
 Each colored piece is what a particle holds: the part of its Laguerre cell inside its ball.
 
@@ -116,13 +105,6 @@ derivatives of these intersections are exact, as in 2D. A column of 200 particle
 $2 \times 1 \times 0.5$ box as deep as the column, over the first 1.5 time units. Only the boundary of the matter is drawn: the spheres of the free
 surface, and the faces against the walls.
 
-<iframe
-  :src="withBase('/examples/free-surface-dam-break-3d.html') + '?wheel=0&touch=0'"
-  title="Dam break in 3D"
-  loading="lazy"
-  allowfullscreen
-  style="width: 100%; height: 60vh; min-height: 380px; border: 0; display: block; margin: 1.5rem 0 0.5rem;"
-></iframe>
-<p style="text-align: right; margin: 0"><a :href="withBase('/examples/free-surface-dam-break-3d.html')" target="_blank">Open in a separate page ↗</a></p>
+<SceneView src="/examples/free-surface-dam-break-3d.view" title="Dam break in 3D" />
 
 The pages are written by [`docs/examples/free_surface_fluid.py`](https://github.com/sdot-team/sdot/blob/main/docs/examples/free_surface_fluid.py).
