@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: superseded, 2026-12-17: the viewer is now sviz, a project of its own ( its ADR 0001, 0005, 0006 ), and `sdot.viz` is gone
 date: 2026-11-20
 ---
 
