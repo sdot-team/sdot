@@ -8,6 +8,8 @@
 #include <optional>
 #include <vector>
 #include "../Convolved.h"
+#include "../spread/EmptyCells.h"
+#include "../../grid/BlurValues.h"
 
 namespace sdot {
 namespace sdotplan {
@@ -49,8 +51,8 @@ struct Convolved<Image<T...>> {
     static constexpr int D = Dist::ct_dim;
     const Dist &dist;
     std::vector<double> src, buf, tmp;                   ///< the values, flattened ( C order )
-    std::vector<TF> out;
-    std::optional<Dist> current;
+    std::vector<TF> out, floored_out;
+    std::optional<Dist> current, ramped_, floored_;     ///< ( the last two: kept beside `current`, which the matrix's densities overwrite )
     static constexpr bool possible = true;
     /// the axes blurred AROUND ( a wrapped filter, no border ): those along which a periodicity repeats the image by its whole side
     /// ( `wrap_axes`, from `Convolved<PeriodicDist>`, `convolved/Periodic.h` ) -- the blur of a periodic image is then periodic too,
@@ -148,12 +150,94 @@ struct Convolved<Image<T...>> {
             }
             buf.swap( tmp );
         }
-        out.assign( buf.begin(), buf.end() );
-        using V = DECAYED_TYPE_OF( dist.values );
-        auto view = tensor_view<typename V::MemorySpace>( out.data(), dist.values.shape(), typename V::AxisNames{} );
-        current.emplace( Dist{ dist.target_mass, dist.nb_dims, dist.shape, view, dist.origin, dist.frame, dist.knots,
-                               dist.current_mass, dist.nb_cells_cum, dist.cell_cum_mass, dist.nb_coeffs, dist.coeffs } );
+        return with_values( buf );
+    }
+
+    /// THE THREE DENSITIES OF `spread/SpreadNewton.h` ( 2D ): the image itself, the image blurred at `s` plus `floor` times its mean
+    /// ( box filters: the cost does not depend on `s` ), and the uniform density of the same mean. `side`: the largest side of the image
+    static constexpr bool can_spread = D == 2;
+    const Dist &exact() const { return dist; }
+    /// `at_least_exact`: never under the image itself ( the narrow peaks that the blur flattens stay seen )
+    const Dist &spread( double s, double floor, bool at_least_exact = false ) requires ( can_spread ) {
+        buf = src;
+        if ( s > 0 )
+            grid::blur_image_values( buf.data(), int( dist.values.shape( 0 ) ), int( dist.values.shape( 1 ) ), s / step( 0 ), s / step( 1 ) );
+        const double low = floor * mean();
+        for ( double &v : buf ) v += low;
+        if ( at_least_exact )
+            for ( PI k = 0; k < buf.size(); ++k ) buf[ k ] = std::max( buf[ k ], src[ k ] );
+        return with_values( buf );
+    }
+    /// EXPERIMENT: the image with its jumps turned into ramps of half-width `eps` ( `p / 2`: the P1 interpolation of the pixel centres )
+    const Dist &ramped( double eps ) requires ( can_spread ) {
+        if ( ! ramped_ ) { ramped_.emplace( dist ); ramped_->ramp = TF( eps ); }
+        return *ramped_;
+    }
+    /// EXPERIMENT: the image plus `floor` times its mean, what judges how far a step may go ( `SpreadOptions::keep_floor` )
+    const Dist &floored( double floor ) requires ( can_spread ) {
+        if ( ! floored_ ) {
+            const double low = floor * mean();
+            floored_out.resize( src.size() );
+            for ( PI k = 0; k < src.size(); ++k ) floored_out[ k ] = TF( src[ k ] + low );
+            floored_.emplace( with_buffer( floored_out ) );
+        }
+        return *floored_;
+    }
+    const Dist &uniform() requires ( can_spread ) {
+        buf.assign( src.size(), mean() );
+        return with_values( buf );
+    }
+    /// the centres of the pixels that hold more than `threshold` times the mean, a row per index along the first axis
+    SupportRows support( double threshold = 1e-3 ) const requires ( can_spread ) {
+        SupportRows res;
+        const SI nx = SI( dist.values.shape( 0 ) ), ny = SI( dist.values.shape( 1 ) );
+        const double low = threshold * mean();
+        dist.with_defaults( [&]( auto &&img ) {
+            auto centre = [&]( int a, SI k ) { return 0.5 * ( double( img.knots( a, k ) ) + double( img.knots( a, k + 1 ) ) ); };
+            for ( SI i = 0; i < nx; ++i ) {
+                for ( SI j = 0; j < ny; ++j ) {
+                    if ( ! ( src[ PI( i * ny + j ) ] > low ) ) continue;
+                    const double s = centre( 0, i ), t = centre( 1, j );
+                    res.x.push_back( double( img.origin( 0 ) ) + s * double( img.frame( 0, 0 ) ) + t * double( img.frame( 1, 0 ) ) );
+                    res.y.push_back( double( img.origin( 1 ) ) + s * double( img.frame( 0, 1 ) ) + t * double( img.frame( 1, 1 ) ) );
+                    res.mass.push_back( src[ PI( i * ny + j ) ] * pixel_area( img, i, j ) );
+                }
+                res.begin.push_back( SI( res.x.size() ) );
+            }
+            return 0;
+        } );
+        return res;
+    }
+    /// the area of pixel `( i, j )` ( 2D )
+    static double pixel_area( const auto &img, SI i, SI j ) {
+        const double det = std::abs( double( img.frame( 0, 0 ) ) * double( img.frame( 1, 1 ) ) - double( img.frame( 0, 1 ) ) * double( img.frame( 1, 0 ) ) );
+        return det * ( double( img.knots( 0, i + 1 ) ) - double( img.knots( 0, i ) ) ) * ( double( img.knots( 1, j + 1 ) ) - double( img.knots( 1, j ) ) );
+    }
+    double mean() const {
+        double s = 0;
+        for ( double v : src ) s += v;
+        return s / double( std::max<PI>( src.size(), 1 ) );
+    }
+    double side() const {
+        double r = 0;
+        for ( int a = 0; a < D; ++a ) r = std::max( r, step( a ) * double( dist.values.shape( a ) ) );
+        return r;
+    }
+
+private:
+    /// the image with other values ( C order ), in a buffer of our own
+    const Dist &with_values( const std::vector<double> &v ) {
+        out.assign( v.begin(), v.end() );
+        current.emplace( with_buffer( out ) );
         return *current;
+    }
+
+    /// the image whose values are `values` ( C order, kept alive by the caller )
+    Dist with_buffer( std::vector<TF> &values ) const {
+        using V = DECAYED_TYPE_OF( dist.values );
+        auto view = tensor_view<typename V::MemorySpace>( values.data(), dist.values.shape(), typename V::AxisNames{} );
+        return Dist{ dist.target_mass, dist.nb_dims, dist.shape, view, dist.origin, dist.frame, dist.knots,
+                     dist.current_mass, dist.nb_cells_cum, dist.cell_cum_mass, dist.nb_coeffs, dist.coeffs };
     }
 };
 

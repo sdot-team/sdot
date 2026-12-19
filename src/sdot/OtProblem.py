@@ -128,6 +128,11 @@ class Tuning:
                   # masses miss the linear model by more than this ( relative ) and stays short sends the solve to the jump
                   # continuation ( the ramps of an image with coarse pixels ); 0: never
                   surprise = 0.5,
+                  # ON THE CPU, 2D, towards an `Image` of degree 0 ( ignored elsewhere ): Newton with the masses of the target and the
+                  # matrix of a SPREAD version of it ( `sdotplan/spread/SpreadNewton.h` ), in place of the step, residual and
+                  # continuation above -- for targets with nothing on most of the domain ( lines, isolated pixels, narrow bumps ).
+                  # `"walls"` ( = True ) or `"cells"`: how its width reads the way asked ( `SpreadOptions::Way` )
+                  spread_matrix = False,
                   # ON A CUDA CARD: the same surprise, with blurred stages only ( no ramps: `gpu/Newton2D.cuh::run_surprised` ); `None`
                   # off ( measured: it loses on bumps3 1e6 without the ramps ), a number its threshold
                   card_surprise = None,
@@ -172,6 +177,7 @@ class Tuning:
         self.aggregation_kappa = float( aggregation_kappa )
         self.keep_start        = bool( keep_start )
         self.surprise          = float( surprise )
+        self.spread_matrix     = spread_matrix
         self.card_surprise     = card_surprise
         self.accelerator       = accelerator
         self.memory            = memory

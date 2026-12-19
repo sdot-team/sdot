@@ -184,14 +184,17 @@ SDOT_P1F_HD Profile read_profile( const VP &params, SI M, int K ) {
 
 // ── the geometries ────────────────────────────────────────────────────────────
 
-/// PARALLEL beams, the sample still: view a sees p at s = p . n_a, at its own width
+/// PARALLEL beams: view a sees p at s = p . n_a + o_a, at its own width. The offset o_a, a third column of `normals`
+/// when there is one, is a detector that is not where it is assumed: an axis of rotation off its centre ( the same o_a
+/// for every view ), or a sample that moves during the acquisition by a translation T_a ( o_a = T_a . n_a )
 struct Parallel {
-    View<double,2> normals;                                   ///< [ A, 2 ]: the detector axis of each view
+    View<double,2> normals;                                   ///< [ A, 2 ] or [ A, 3 ]: the detector axis of each view, and its offset
+    bool           offsets = false;                           ///< `normals` has the third column
 
     /// `( s, scale )` of the point p in view a, and their derivatives with respect to p
     SDOT_P1F_HD void project( SI a, double px, double py, double &s, double &scale, double ds[ 2 ], double dscale[ 2 ] ) const {
         const double nx = normals( a, 0 ), ny = normals( a, 1 );
-        s = px * nx + py * ny;
+        s = px * nx + py * ny + ( offsets ? normals( a, 2 ) : 0.0 );
         scale = 1;
         ds[ 0 ] = nx; ds[ 1 ] = ny;
         dscale[ 0 ] = 0; dscale[ 1 ] = 0;
@@ -380,7 +383,7 @@ void loss_balls( const CpuQueue &queue, const auto &points, const auto &radii, c
     const auto GM = view( grad_masses );
     const SI B = points.shape( 0 ), N = points.shape( 1 ), A = normals.shape( 0 ), M = data.shape( 2 );
     const Profile pr = read_profile( view( params ), M, K );
-    const Parallel geo{ view( normals ) };
+    const Parallel geo{ view( normals ), normals.shape( 1 ) > 2 };
     const SI rows = B * A;
     const int nt = int( std::min<SI>( std::max( queue.nb_workers(), 1 ), std::max<SI>( rows, 1 ) ) );
     std::vector<std::vector<double>> acc( nt, std::vector<double>( size_t( B * N * 4 ), 0.0 ) );
@@ -456,7 +459,7 @@ void pass_balls( const CpuQueue &queue, const auto &points, const auto &radii, c
     const Profile pr = read_profile( view( params ), M, K );
     Profile prw = pr;                                         // ( the window, for the transport )
     prw.M = W;
-    const Parallel geo{ view( normals ) };
+    const Parallel geo{ view( normals ), normals.shape( 1 ) > 2 };
     const double step = OP( 0 ), limit = OP( 1 );
     const SI passes = SI( OP( 2 ) );
     // ( 4 slices of balls per worker: the pool steals, so that slower cores -- a Mac's efficiency cores -- are not waited for )
@@ -821,7 +824,7 @@ void fields_balls( const CpuQueue &queue, const auto &points, const auto &radii,
     const auto FS = view( fs );
     const SI B = points.shape( 0 ), N = points.shape( 1 ), A = normals.shape( 0 ), M = data.shape( 2 );
     const Profile pr = read_profile( view( params ), M, K );
-    const Parallel geo{ view( normals ) };
+    const Parallel geo{ view( normals ), normals.shape( 1 ) > 2 };
     const SI rows = B * A;
     const int nt = int( std::min<SI>( std::max( queue.nb_workers(), 1 ), std::max<SI>( rows, 1 ) ) );
     std::vector<std::vector<double>> acc( nt, std::vector<double>( size_t( B * N * 5 ), 0.0 ) );
@@ -994,7 +997,7 @@ void loss_balls( const Queue &queue, const auto &points, const auto &radii, cons
     const auto GR = view( grad_radii );
     const auto GM = view( grad_masses );
     const auto PP = view( params );
-    const Parallel geo{ view( normals ) };
+    const Parallel geo{ view( normals ), normals.shape( 1 ) > 2 };
     if constexpr ( TILE < 0 ) {
         // the tiles: `-TILE` views a block, their rows in shared memory, never more than 48 kB of them
         const int TA = int( std::max<SI>( 1, std::min<SI>( -TILE, ( 48 * 1024 ) / ( 8 * M ) ) ) );
@@ -1221,7 +1224,7 @@ void pass_balls( const Queue &queue, const auto &points, const auto &radii, cons
     const auto X = view( out );
     const auto L = view( loss );
     const auto PP = view( params );
-    const Parallel geo{ view( normals ) };
+    const Parallel geo{ view( normals ), normals.shape( 1 ) > 2 };
     const SI N = points.shape( 1 ), W = data.shape( 2 ), M = W + 2 * pad, S = order.shape( 0 ), VS = order.shape( 1 ), nl = loss.shape( 0 ), passes = nl / S;
     cudaStream_t stream = queue.stream;
     double *H = nullptr;
@@ -1547,7 +1550,7 @@ void fields_balls( const Queue &queue, const auto &points, const auto &radii, co
     const auto FB = view( fb );
     const auto FS = view( fs );
     const auto PP = view( params );
-    const Parallel geo{ view( normals ) };
+    const Parallel geo{ view( normals ), normals.shape( 1 ) > 2 };
     const SI nbb = ( N + BLOCK - 1 ) / BLOCK, tiles = view_tiles( nbb * B, A );
     launch_kernel( queue, &split_deposit_kernel<K,MODE,0,BLOCK,decltype( Pt ),decltype( R ),decltype( Ms ),decltype( H )>,
                    int( B * nbb * tiles ), BLOCK, 0, PP, geo, N, A, M, nbb, tiles, Pt, R, Ms, H );

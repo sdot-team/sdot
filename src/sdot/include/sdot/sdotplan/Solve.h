@@ -88,6 +88,7 @@
 #include "Continuation.h"
 #include "Bounds.h"
 #include "Newton.h"
+#include "spread/SpreadNewton.h"
 #include "Report.h"
 #include "StartRules.h"
 #include "WarmRepair.h"
@@ -112,6 +113,7 @@ struct SolverOptions {
     SI     agg_nb_dups = 0;          ///< ... how many rows of `dups_in` are exact duplicates
     bool   keep_start = false;       ///< the given weights are kept even if they empty a cell ( a stage of a continuation run by the caller )
     double surprise = 0.5;           ///< AUTO: the surprise that sends the plain Newton to a smoothed stage ( `Newton.h`, 0: never )
+    SpreadOptions spread;            ///< Newton with the matrix of a SPREAD density instead of all of the above ( `spread/SpreadNewton.h` ), where the types allow it
     double surprise_width = SurpriseRule::WIDTH;  ///< ... the width of that stage ( blur or ramp ), in displacements of the full step
     double surprise_rtol = SurpriseRule::RTOL;    ///< ... the relative tolerance of the smoothed stages
 };
@@ -169,6 +171,14 @@ void similarity( const auto &pd, const double *lo, const double *hi, std::vector
     }
 }
 
+/// the densities `spread/SpreadNewton.h` takes ( `convolved/Image.h::can_spread` ). ( Not `requires { requires C::can_spread; }`: gcc
+/// found it false where clang found it true )
+template<class C>
+constexpr bool spreadable() {
+    if constexpr ( requires { C::can_spread; } ) return C::can_spread;
+    else return false;
+}
+
 inline double minimum( const std::vector<double> &v ) {
     double m = v.empty() ? 0 : v[ 0 ];
     for ( double x : v ) m = std::min( m, x );
@@ -203,6 +213,11 @@ void solve( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom,
     auto lin = linear_solver( o.lin, n, D, o.lin_options );
     lin->order( bal.rank_of );                           // the tree order, for the aggregation of the multigrid
     Newton<decltype( bal )> newton( bal, *lin, o.newton );
+    // ( a plain 2D transport towards an image of degree 0; not with exact duplicates, whose cells stay empty )
+    constexpr bool can_spread = spreadable<DECAYED_TYPE_OF( conv )>() && ! ground && ! decltype( bal )::groups;
+    const bool spreading = can_spread && o.spread.on && o.agg_nb_dups == 0 && ! mx;
+    if ( o.spread.on && ! spreading && o.newton.trace )
+        std::printf( "  spread matrix asked, not possible here ( types %d, duplicates %lld, mixed %d )\n", int( can_spread ), ( long long ) o.agg_nb_dups, int( mx != nullptr ) );
     newton.o.mixed = mx && ! mx->second;                 // ( the float kernel of a mixed solve: `MixedRule`, `solve_mixed` )
     // ---- the aggregation ( `Aggregation.h` ): its settings, the exact duplicates given by the caller
     newton.agg.init( nn );
@@ -418,7 +433,7 @@ void solve( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom,
         const SimilarityRule rule{ o.continuation_threshold * nu_min, ! ground && o.continuation == SolverOptions::AUTO && Convolved<Dist>::possible };
         const double small = rule.small;
         const bool boxed = has_box || double( start_box_in( 0 ) ) > 0;
-        if ( boxed && ! sink && rule.tried( min_mass( a ) ) && ! ( given && o.keep_start ) ) {
+        if ( boxed && ! sink && ! spreading && rule.tried( min_mass( a ) ) && ! ( given && o.keep_start ) ) {
             double lo[ D ], hi[ D ];
             if constexpr ( has_box )
                 for ( int d = 0; d < D; ++d ) { lo[ d ] = double( pd.box_min( d ) ); hi[ d ] = double( pd.box_max( d ) ); }
@@ -461,7 +476,7 @@ void solve( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom,
     const double admissible = o.continuation_threshold * nu_min;
     // ( and when the start passes but the plain Newton fails on it -- cells that keep a little mass at the start and lose it on the
     //   way, a density with deep valleys -- the continuation runs from the same start after it, see the stages below )
-    const bool can_continue = ! ground && o.continuation == SolverOptions::AUTO && Convolved<Dist>::possible && scales.size() == 1;
+    const bool can_continue = ! ground && ! spreading && o.continuation == SolverOptions::AUTO && Convolved<Dist>::possible && scales.size() == 1;
     auto enter_continuation = [&]() {
         adaptive = true;
         std::vector<double> ladder = continuation_steps( s0, 4.0, s_min );     // ( decreasing, 0 last )
@@ -508,11 +523,7 @@ void solve( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom,
         std::setvbuf( stdout, nullptr, _IOLBF, 0 );
     NewtonStats total;
     double domain_mass = 0;
-    // one stage: Newton at `s_current`, from `w`, whose measures at `s_current` are `a`, `fa`; what it leaves is in `newton`
-    PI nb_stages = 0;
-    double last_surprise = -1, last_t_surprise = 0;     // ( the surprise of the last stage's first step, `Newton.h` )
-    bool far_stagnated = false;                         // ( the last stage stagnated far from the tolerance: `NewtonRules.h::far_stagnation` )
-    auto run_stage = [&]( int nb_planned ) {
+    auto target_of_stage = [&]() {
         // the target mass, at the scale of what the domain contains of THIS density
         std::vector<double> nu_s = nu;
         double nu_mass = 0;
@@ -523,6 +534,38 @@ void solve( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom,
         newton.nu = nu_s;
         newton.a = a;
         newton.fa = fa;
+    };
+    PI nb_stages = 0;
+    double last_surprise = -1, last_t_surprise = 0;     // ( the surprise of the last stage's first step, `Newton.h` )
+    bool far_stagnated = false;                         // ( the last stage stagnated far from the tolerance: `NewtonRules.h::far_stagnation` )
+    // the counters of a stage ( a stage tried and abandoned costs as much as an accepted one )
+    auto account = [&]() {
+        nb_steps_before = nb_steps > 0 ? int( double( hist.rows( nb_steps - 1, int( H_STEP ) ) ) ) + 1 : 0;
+        total.nb_iter += newton.st.nb_iter;
+        total.nb_backtracks += newton.st.nb_backtracks;
+        total.nb_cell_lim += newton.st.nb_cell_lim;
+        total.nb_limit_rounds += newton.st.nb_limit_rounds;
+        total.t_asm += newton.st.t_asm;
+        total.t_lim += newton.st.t_lim;
+        total.nb_polish += newton.st.nb_polish;
+        if ( nb_stages == 0 ) { total.residual0 = newton.st.residual0; total.eps = newton.st.eps; total.it_switch = newton.st.it_switch; }
+        total.status = newton.st.status;
+        if ( newton.st.status == NewtonStats::SWITCH ) total.switch_why = newton.st.switch_why;
+        total.residual = newton.st.residual;
+        ++nb_stages;
+        const bool ok = newton.st.status == NewtonStats::CONVERGED || newton.st.status == NewtonStats::STAGNATION;
+        far_stagnated = newton.st.status == NewtonStats::STAGNATION &&
+                        far_stagnation( newton.st.residual, newton.st.residual_rel, newton.o.tol_abs, newton.o.tol_rel );
+        if ( o.newton.trace && far_stagnated )
+            std::printf( "  stagnation far from the tolerance ( max|a-nu| %.3e, relative %.3e )\n", newton.st.residual, newton.st.residual_rel );
+        last_surprise = newton.st.surprise;
+        last_t_surprise = newton.st.t_surprise;
+        newton.st = NewtonStats{};
+        return ok;
+    };
+    // one stage: Newton at `s_current`, from `w`, whose measures at `s_current` are `a`, `fa`; what it leaves is in `newton`
+    auto run_stage = [&]( int nb_planned ) {
+        target_of_stage();
         newton.o.crush_residual = crush_of_stage( o.newton.crush_residual, nb_planned );   // ( off in a width continuation: `NewtonRules.h` )
         if ( o.newton.trace && nb_planned > 0 )
             std::printf( "  stage %d / %d : s = %.4e, domain mass %.6f, smallest mass %.3e\n",
@@ -560,30 +603,19 @@ void solve( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom,
             newton.solves( w, true );
         }
         newton.bounds = nullptr;
-
-        // its counters ( a stage tried and abandoned costs as much as an accepted one )
-        nb_steps_before = nb_steps > 0 ? int( double( hist.rows( nb_steps - 1, int( H_STEP ) ) ) ) + 1 : 0;
-        total.nb_iter += newton.st.nb_iter;
-        total.nb_backtracks += newton.st.nb_backtracks;
-        total.nb_cell_lim += newton.st.nb_cell_lim;
-        total.nb_limit_rounds += newton.st.nb_limit_rounds;
-        total.t_asm += newton.st.t_asm;
-        total.t_lim += newton.st.t_lim;
-        total.nb_polish += newton.st.nb_polish;
-        if ( nb_stages == 0 ) { total.residual0 = newton.st.residual0; total.eps = newton.st.eps; total.it_switch = newton.st.it_switch; }
-        total.status = newton.st.status;
-        if ( newton.st.status == NewtonStats::SWITCH ) total.switch_why = newton.st.switch_why;
-        total.residual = newton.st.residual;
-        ++nb_stages;
-        const bool ok = newton.st.status == NewtonStats::CONVERGED || newton.st.status == NewtonStats::STAGNATION;
-        far_stagnated = newton.st.status == NewtonStats::STAGNATION &&
-                        far_stagnation( newton.st.residual, newton.st.residual_rel, newton.o.tol_abs, newton.o.tol_rel );
-        if ( o.newton.trace && far_stagnated )
-            std::printf( "  stagnation far from the tolerance ( max|a-nu| %.3e, relative %.3e )\n", newton.st.residual, newton.st.residual_rel );
-        last_surprise = newton.st.surprise;
-        last_t_surprise = newton.st.t_surprise;
-        newton.st = NewtonStats{};
-        return ok;
+        return account();
+    };
+    // ... or the Newton of two densities, in one stage
+    auto run_spread = [&]() {
+        target_of_stage();
+        if constexpr ( can_spread ) {
+            SpreadOptions so = o.spread;
+            so.from_environment();
+            SpreadNewton<DECAYED_TYPE_OF( bal ),DECAYED_TYPE_OF( conv )> two{ newton, conv, so, s_current };
+            two.solves( w );
+        }
+        s_current = 0;
+        return account();
     };
     auto accept = [&]() { w = newton.w; a = newton.a; fa = newton.fa; };
 
@@ -760,7 +792,10 @@ void solve( const CpuQueue &queue, auto &pd, const auto &pd_in, const auto &dom,
         } else
             accept();
     };
-    if ( ! adaptive ) {
+    if ( spreading ) {
+        run_spread();
+        accept();
+    } else if ( ! adaptive ) {
         // the given widths, one after the other
         bool ok = true;
         for ( PI step = 0; step < scales.size(); ++step ) {

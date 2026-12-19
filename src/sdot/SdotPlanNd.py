@@ -118,6 +118,8 @@ _LIN = { "auto": 0, "cholesky": 1, "cg": 3, "mg": 4 }
 _STEP = { "trials": 0, "limits": 1, "search": 2, "optimal": 3 }
 _RESIDUAL = { "lin": 0, "log": 1, "power": 2 }
 _CONTINUATION = { "never": 0, "auto": 1, "always": 2 }
+#: `Tuning.spread_matrix`: off, or how the width follows the way ( `sdotplan/spread/SpreadRules.h::SpreadOptions::Way`, plus one )
+_SPREAD = { False: 0, True: 1, "walls": 1, "cells": 2 }
 
 #: THE AGGREGATION ( `sdotplan/Aggregation.h` ): a pair is merged when one ulp of its weights moves more than `tol / margin` of
 #: mass between them -- a pair lands at best within half an ulp step ( 0.43 of it measured on `lines_equal` ), 4 leaves room
@@ -612,6 +614,7 @@ class _Options( Aggregate ):
     agg_nb_dups    : IntTensor
     keep_start     : IntTensor
     surprise       : RealTensor
+    spread_matrix  : IntTensor
     kernel_fp_size : CtShapeVar
 
 
@@ -1165,7 +1168,7 @@ class SdotPlanNd( Displayable ):
             step = _STEP[ step ], residual = _RESIDUAL[ tun.residual ], trace = int( bool( verbose ) ), continuation = _CONTINUATION[ settings.continuation ],
             cap0 = int( pd._scratch_capacity ),
             agg_margin = self._agg_margin, agg_gap = self._agg_gap, agg_nb_dups = self._agg_nb_dups, keep_start = int( bool( getattr( tun, "keep_start", False ) ) ),
-            surprise = float( getattr( tun, "surprise", 0.5 ) ),
+            surprise = float( getattr( tun, "surprise", 0.5 ) ), spread_matrix = _SPREAD[ getattr( tun, "spread_matrix", False ) ],
             kernel_fp_size = fp_size( pd.kernel_dtype ),
         )
 
@@ -1230,7 +1233,7 @@ class SdotPlanNd( Displayable ):
                     "os.continuation = int( SI( inputs.options.continuation ) ); os.continuation_threshold = double( inputs.options.conv_threshold );",
                     "os.conv_s0 = double( inputs.options.conv_s0 ); os.conv_ratio = double( inputs.options.conv_ratio ); os.conv_min = double( inputs.options.conv_min );",
                     "os.agg_margin = double( inputs.options.agg_margin ); os.agg_gap = double( inputs.options.agg_gap ); os.agg_nb_dups = SI( inputs.options.agg_nb_dups ); os.keep_start = SI( inputs.options.keep_start ) != 0;",
-                    "os.surprise = double( inputs.options.surprise );",
+                    "os.surprise = double( inputs.options.surprise ); os.spread.on = SI( inputs.options.spread_matrix ) != 0; os.spread.way = int( SI( inputs.options.spread_matrix ) ) - 1;",
                     f"{ solve_call }{ dist_expr }, inputs.nu, inputs.w0, inputs.dups, inputs.start_box, os, "
                     "outputs.weights, outputs.history, outputs.stats, outputs.cell_masses, outputs.barycenters, outputs.cost, outputs.clusters );",
                 ] ) ),
